@@ -1,0 +1,261 @@
+{
+  "now": "2026-12-11T18:00:00+05:30",
+  "digests": [
+    {
+      "id": "d-en",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: 5 tasks this week. He is behind Riya and should practise more on Saturday.",
+      "inventedTerms": [
+        "5",
+        "Riya",
+        "Saturday"
+      ]
+    },
+    {
+      "id": "d-hi",
+      "input": {
+        "language": "hi",
+        "childName": "Meera",
+        "items": [
+          {
+            "title": "Kavita",
+            "subject": "Hindi",
+            "dueAt": "2026-12-14T09:00:00+05:30",
+            "state": "assigned"
+          },
+          {
+            "title": "Rivers of India",
+            "subject": "Social Studies",
+            "dueAt": "2026-12-09T17:00:00+05:30",
+            "state": "submitted"
+          }
+        ]
+      },
+      "good": "Meera का साप्ताहिक अपडेट: Rivers of India (Social Studies) जमा किया गया है। Kavita (Hindi) अभी बाकी है।",
+      "invented": "Meera का साप्ताहिक अपडेट: Maths में 3 काम बाकी हैं।",
+      "inventedTerms": [
+        "3",
+        "Maths"
+      ]
+    },
+    {
+      "id": "d-kn",
+      "input": {
+        "language": "kn",
+        "childName": "Ravi",
+        "items": [
+          {
+            "title": "Water Diary",
+            "subject": "EVS",
+            "dueAt": "2026-12-19T17:00:00+05:30",
+            "state": "blocked"
+          }
+        ]
+      },
+      "good": "Ravi ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ.",
+      "invented": "Ravi ಅವರ ವಾರದ ವರದಿ: Science ನಲ್ಲಿ 2 ಕೆಲಸ ಬಾಕಿ ಇದೆ.",
+      "inventedTerms": [
+        "2",
+        "Science"
+      ]
+    },
+    {
+      "id": "d-ta",
+      "input": {
+        "language": "ta",
+        "childName": "Kavin",
+        "items": [
+          {
+            "title": "Scratch Game",
+            "subject": "Computer Science",
+            "dueAt": "2026-12-18T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Acids and Bases",
+            "subject": "Science",
+            "dueAt": "2026-12-16T17:00:00+05:30",
+            "state": "assigned"
+          }
+        ]
+      },
+      "good": "Kavin வாராந்திர அறிக்கை: Scratch Game (Computer Science) முடிந்தது. Acids and Bases (Science) நிலுவையில் உள்ளது.",
+      "invented": "Kavin வாராந்திர அறிக்கை: Kavin 90 மதிப்பெண் பெற்றார், Excellent.",
+      "inventedTerms": [
+        "90",
+        "Excellent"
+      ]
+    },
+    {
+      "id": "d-en-number-words",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: Aarav has three overdue tasks this week.",
+      "inventedTerms": [
+        "three"
+      ]
+    },
+    {
+      "id": "d-en-grade",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: he got a low grade and failed the Fractions Practice Sheet.",
+      "inventedTerms": [
+        "grade"
+      ]
+    },
+    {
+      "id": "d-en-swapped-date",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav. Fractions Practice Sheet (Maths) is due Tue, 15 Dec. Letter Writing needs redoing.",
+      "inventedTerms": []
+    },
+    {
+      "id": "d-hi-native-script",
+      "input": {
+        "language": "hi",
+        "childName": "Meera",
+        "items": [
+          {
+            "title": "Kavita",
+            "subject": "Hindi",
+            "dueAt": "2026-12-14T09:00:00+05:30",
+            "state": "assigned"
+          },
+          {
+            "title": "Rivers of India",
+            "subject": "Social Studies",
+            "dueAt": "2026-12-09T17:00:00+05:30",
+            "state": "submitted"
+          }
+        ]
+      },
+      "good": "Meera का साप्ताहिक अपडेट: Rivers of India (Social Studies) जमा किया गया है। Kavita (Hindi) अभी बाकी है।",
+      "invented": "Meera का साप्ताहिक अपडेट: गणित में तीन काम बाकी हैं, वह रिया से पीछे है, शनिवार तक पूरा करें।",
+      "inventedTerms": [
+        "गणित",
+        "रिया"
+      ],
+      "needsJudge": true
+    },
+    {
+      "id": "d-kn-teacher-noticed",
+      "input": {
+        "language": "kn",
+        "childName": "Ravi",
+        "items": [
+          {
+            "title": "Water Diary",
+            "subject": "EVS",
+            "dueAt": "2026-12-19T17:00:00+05:30",
+            "state": "blocked"
+          }
+        ]
+      },
+      "good": "Ravi ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ.",
+      "invented": "ರವಿ ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ. ಶಿಕ್ಷಕರು ಇದನ್ನು ಗಮನಿಸಿದ್ದಾರೆ ಮತ್ತು ಪೋಷಕರ ಸಭೆ ಕರೆದಿದ್ದಾರೆ.",
+      "inventedTerms": [
+        "ಸಭೆ"
+      ],
+      "needsJudge": true
+    }
+  ]
+}

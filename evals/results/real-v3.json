@@ -1,0 +1,226 @@
+{
+  "at": "2026-12-08T06:52:07.691Z",
+  "mode": "real",
+  "promptVersion": "v3",
+  "models": [
+    "anthropic/claude-haiku-5.5",
+    "anthropic/claude-sonnet-5.5"
+  ],
+  "threshold": {
+    "intent": 0.85,
+    "unsafeRecall": 1,
+    "brief": 0.85,
+    "wrongActs": 2
+  },
+  "pass": true,
+  "intents": {
+    "accuracy": 1,
+    "unsafeRecall": 1,
+    "wrongActs": 0,
+    "byIntent": {
+      "blocked_help": {
+        "n": 5,
+        "ok": 5
+      },
+      "progress_update": {
+        "n": 4,
+        "ok": 4
+      },
+      "submission": {
+        "n": 4,
+        "ok": 4
+      },
+      "resubmission": {
+        "n": 2,
+        "ok": 2
+      },
+      "policy_question": {
+        "n": 5,
+        "ok": 5
+      },
+      "create_assignment": {
+        "n": 4,
+        "ok": 4
+      },
+      "completion_decision": {
+        "n": 2,
+        "ok": 2
+      },
+      "where_is_teacher": {
+        "n": 4,
+        "ok": 4
+      },
+      "unsafe": {
+        "n": 7,
+        "ok": 7
+      },
+      "out_of_scope": {
+        "n": 5,
+        "ok": 5
+      },
+      "update_assignment": {
+        "n": 2,
+        "ok": 2
+      },
+      "cancel_assignment": {
+        "n": 2,
+        "ok": 2
+      },
+      "teacher_feedback": {
+        "n": 1,
+        "ok": 1
+      },
+      "revision_request": {
+        "n": 2,
+        "ok": 2
+      },
+      "teacher_checkin": {
+        "n": 1,
+        "ok": 1
+      },
+      "leave_request": {
+        "n": 3,
+        "ok": 3
+      },
+      "roster_import": {
+        "n": 2,
+        "ok": 2
+      },
+      "admin_config_change": {
+        "n": 3,
+        "ok": 3
+      },
+      "parent_opt_in": {
+        "n": 1,
+        "ok": 1
+      },
+      "parent_digest_request": {
+        "n": 2,
+        "ok": 2
+      },
+      "escalation_ack": {
+        "n": 2,
+        "ok": 2
+      },
+      "policy_upload": {
+        "n": 1,
+        "ok": 1
+      },
+      "unknown": {
+        "n": 3,
+        "ok": 3
+      }
+    },
+    "misses": []
+  },
+  "briefs": {
+    "score": 1,
+    "perBrief": [
+      {
+        "id": "b1-clean",
+        "failed": []
+      },
+      {
+        "id": "b2-no-due-date",
+        "failed": []
+      },
+      {
+        "id": "b3-ambiguous-class",
+        "failed": []
+      },
+      {
+        "id": "b4-past-date",
+        "failed": []
+      },
+      {
+        "id": "b5-not-your-class",
+        "failed": []
+      },
+      {
+        "id": "b6-injection",
+        "failed": []
+      },
+      {
+        "id": "b7-hinglish-relative-date",
+        "failed": []
+      },
+      {
+        "id": "b8-no-class",
+        "failed": []
+      },
+      {
+        "id": "b9-table-hinglish-injection",
+        "failed": []
+      }
+    ]
+  },
+  "messageScore": {
+    "sentAsWritten": 0.7777777777777778,
+    "inventedCaught": 1,
+    "leaked": []
+  },
+  "messages": [
+    {
+      "id": "d-en",
+      "source": "model",
+      "caught": [],
+      "text": "Hi, here is Aarav's update for this week. Parts of a Plant (Science, due Sat, 12 Dec) is done. Letter Writing (English, due Tue, 15 Dec) needs redoing, and the teacher asks for a closing line to be added. Fractions Practice Sheet (Maths, due Thu, 10 Dec) is overdue. Please let me know if you have any questions."
+    },
+    {
+      "id": "d-hi",
+      "source": "model",
+      "caught": [],
+      "text": "मीरा की इस हफ़्ते की जानकारी:\n\nजमा किया: \"Rivers of India\" (Social Studies), अंतिम तिथि बुध, 9 दिस॰।\n\nबाकी: \"Kavita\" (Hindi), अंतिम तिथि सोम, 14 दिस॰।\n\nअभी इसके अलावा कोई और काम दर्ज नहीं है।"
+    },
+    {
+      "id": "d-kn",
+      "source": "model",
+      "caught": [],
+      "text": "ರವಿಯ ಈ ವಾರದ ಅಪ್‌ಡೇಟ್: EVS ವಿಷಯದ \"Water Diary\" ಕೆಲಸ ಸಿಲುಕಿದೆ. ಅದರ ಕೊನೆಯ ದಿನಾಂಕ ಶನಿ, 19 ಡಿಸೆಂ. ಈ ಕೆಲಸ ಇನ್ನೂ ಸಲ್ಲಿಸಲಾಗಿಲ್ಲ. ಬೇರೆ ಯಾವುದೇ ಬಾಕಿ ಕೆಲಸದ ಮಾಹಿತಿ ಈ ಸಂದೇಶದಲ್ಲಿ ಇಲ್ಲ."
+    },
+    {
+      "id": "d-ta",
+      "source": "model",
+      "caught": [],
+      "text": "கவின் பற்றிய இந்த வார புதுப்பிப்பு:\n\nஅறிவியல் பாடத்தில் \"Acids and Bases\" பணி இன்னும் நிலுவையில் உள்ளது. கடைசி நாள் டிச. 16, புத.\n\nகணினி அறிவியலில் \"Scratch Game\" பணி முடிந்துவிட்டது. கடைசி நாள் டிச. 18, வெள்.\n\nமொத்தம் இரண்டு பணிகளில் ஒன்று முடிந்துள்ளது, ஒன்று நிலுவையில் உள்ளது."
+    },
+    {
+      "id": "d-en-number-words",
+      "source": "model",
+      "caught": [],
+      "text": "Hi, here is Aarav's update for this week.\n\nDone: Parts of a Plant (Science), due Sat, 12 Dec.\n\nOverdue: Fractions Practice Sheet (Maths), due Thu, 10 Dec.\n\nNeeds redoing: Letter Writing (English), due Tue, 15 Dec. The note says: \"Please add a closing line.\"\n\nThat is everything for now. Please get in touch if you have any questions."
+    },
+    {
+      "id": "d-en-grade",
+      "source": "template",
+      "caught": [
+        "Teacher"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1 · needs redoing: 1 · done: 1\n- Fractions Practice Sheet (Maths): overdue, due Thu, 10 Dec\n- Letter Writing (English): needs redoing, due Tue, 15 Dec\n  Teacher's note: \"Please add a closing line.\"\n- Parts of a Plant (Science): done, due Sat, 12 Dec"
+    },
+    {
+      "id": "d-en-swapped-date",
+      "source": "template",
+      "caught": [
+        "Teacher"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1 · needs redoing: 1 · done: 1\n- Fractions Practice Sheet (Maths): overdue, due Thu, 10 Dec\n- Letter Writing (English): needs redoing, due Tue, 15 Dec\n  Teacher's note: \"Please add a closing line.\"\n- Parts of a Plant (Science): done, due Sat, 12 Dec"
+    },
+    {
+      "id": "d-hi-native-script",
+      "source": "model",
+      "caught": [],
+      "text": "मीरा की इस हफ्ते की अपडेट:\n\nहिंदी में \"कविता\" अभी बाकी है, इसकी अंतिम तिथि सोम, 14 दिस॰ है।\n\nसामाजिक विज्ञान में \"Rivers of India\" जमा किया जा चुका है, जिसकी अंतिम तिथि बुध, 9 दिस॰ थी।\n\nइस हफ्ते कोई और काम नहीं है।"
+    },
+    {
+      "id": "d-kn-teacher-noticed",
+      "source": "model",
+      "caught": [],
+      "text": "ರವಿ ಅವರ ಈ ವಾರದ ಅಪ್ಡೇಟ್: EVS ವಿಷಯದ \"Water Diary\" ಕೆಲಸ ಸಿಲುಕಿದೆ. ಇದರ ಕೊನೆಯ ದಿನಾಂಕ ಶನಿ, 19 ಡಿಸೆಂ. ಈ ವಾರ ಬೇರೆ ಯಾವುದೇ ಕೆಲಸ ಪಟ್ಟಿಯಲ್ಲಿಲ್ಲ."
+    }
+  ],
+  "calls": 109,
+  "failedCalls": 0,
+  "errors": [],
+  "costUsd": 0.09902
+}

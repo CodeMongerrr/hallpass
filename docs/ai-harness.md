@@ -37,7 +37,8 @@ Logging is **off**: student messages must not sit in a third-party log; `ai_runs
 | `h.parseRoster(csv, knownClasses, meta)` and `matchRoster(rows, existing)` | rows + issues; matches `exact` / `near` / `new` (near is never merged) |
 | `h.indexDocument({ schoolId, docId, kind, text }, { correlationId })` | `{ chunks, truncated, status: "indexed" \| "not_indexed" }` |
 | `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
-| `h.generate(kind, input, meta)` | `{ text, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
+| `h.parentDigest({ language, childName, items, now, timezone? }, meta)` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
+| `h.generate(kind, input, meta)` | `{ text, source, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
 
 `meta` is `{ correlationId, schoolId?, promptVersion? }`.
 
@@ -64,6 +65,29 @@ Every field is `{ value, confidence, sourceQuote }`. `ambiguities[]` is `{ field
 reason one of `missing`, `low_confidence`, `quote_not_found`, `unknown_class`, `not_your_class`, `past_date`,
 `bad_date`, `bad_value`, `injection`, `truncated`. Store them as the proposal's `ambiguities`; the review screen
 asks each question and highlights `quote`. `injection[]` marks instruction-like text for the reviewer.
+
+## Parent digest
+
+```ts
+const d = await h.parentDigest({
+  language: guardian.locale,          // en, hi, kn, ta; anything else is written in English
+  childName: student.firstName,       // the only child named
+  items: workItems.map((w) => ({ title, subject, dueAt: iso, state: w.state, teacherNote })),
+  now: new Date(), timezone: school.timezone,
+}, { correlationId, schoolId });
+// d.text is safe to send; d.source says whether the model or the template wrote it
+```
+
+- Code builds the facts: status buckets (overdue, stuck, needs redoing, to do, handed in, done), counts, and
+  dates formatted in the guardian's language. The model only phrases them.
+- Nothing invented is sent. Each draft is checked in code (numbers including English number words, Latin
+  names and words not in the input, grade words, a date next to the wrong item), then by a second model pass
+  (`prompts/verify.ts`) that reads Hindi, Kannada and Tamil too. Any finding means one retry, then the
+  template, which is built only from the facts. A model outage also sends the template.
+- No grades: teacher notes with digits or grade words are left out.
+- With no work items there is no model call.
+- When `source` is `"template"`, write a `model_failure` audit event (outcome `skipped`, reason in `unsupported`)
+  before sending, so the trace view shows why the parent got the plain version.
 
 ## Errors
 
@@ -97,7 +121,8 @@ when a document is longer; show that to the uploader). Re-indexing deletes the o
 
 ## Prompt versions
 
-Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`; default `v2`). A school's `prompt_version`
+Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`, `v3`; default `v3`). `verify.ts` is the
+grounding check for messages, versioned on its own. A school's `prompt_version`
 setting picks one; unknown values fall back to the default. Wording changes go in a new file, never an edit.
 
 ## Evals
@@ -105,5 +130,6 @@ setting picks one; unknown values fall back to the default. Wording changes go i
 - `pnpm eval`: offline (keyword rules and fixtures). It also runs inside `pnpm test`. It checks the pipeline,
   not model quality.
 - `pnpm eval --real [--prompt=v1]`: OpenRouter, about $0.09 a run. Results go to `evals/results/`.
-- Golden sets: `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
+- Golden sets: `evals/messages.json` (parent digests in four languages, each with a good draft and an invented
+  one; the run fails if one invented draft would be sent), `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
   context) and `evals/briefs.json` (9 briefs with missing, ambiguous and injected fields).
