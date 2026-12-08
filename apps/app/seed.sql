@@ -1,9 +1,11 @@
 -- Owner: Backend. Demo school so the app opens with data: `pnpm db:migrate && pnpm db:seed`.
 -- Safe to re-run: it resets the demo school's staff links, timetable and people to the rows below, and leaves
 -- anything else (new assignments, check-ins, audit) alone. Classes 7-B and 8-A match the Telegram test groups.
--- Web logins (demo only, all password "hallpass-demo"):
---   admin@hallpass.test, coord@hallpass.test (admins), rao@hallpass.test (7-B), das@hallpass.test (8-A),
---   riya@hallpass.test, aarav@hallpass.test, meera@hallpass.test (students), sunita@hallpass.test (Riya's parent)
+-- Web logins (demo only, all password "hallpass-demo"; staging uses its rotated password):
+--   admin@hallpass.test, coord@hallpass.test (admins), rao@hallpass.test (7-B Maths), das@hallpass.test (8-A Science),
+--   khan@hallpass.test (Maths in 7-B and 8-A), riya@, aarav@ (7-B), meera@, kabir@ (8-A) students,
+--   sunita@hallpass.test (parent of Riya and Meera), neha@hallpass.test (parent of Kabir).
+-- POST /ops/demo/reset (ops token, dev and staging only) puts the demo school back to this file's state.
 -- Test personas for `/as <persona>` in chat (ENVIRONMENT=dev only) use these stable user ids; see PERSONAS in api/repo.ts.
 -- Join codes for /link in the groups: 7-B = HP7B42, 8-A = HP8A42.
 
@@ -17,10 +19,8 @@ INSERT OR IGNORE INTO policies (id, school_id, version, quiet_start, quiet_end, 
 -- Converge an older seed: drop links that changed shape, and rows from an earlier version of this file.
 DELETE FROM teacher_classes WHERE school_id = 'sch_demo';
 DELETE FROM timetable_slots WHERE school_id = 'sch_demo' AND id LIKE 'tt_%';
-DELETE FROM work_items WHERE id = 'wi_kabir_pl';
-DELETE FROM student_guardians WHERE school_id = 'sch_demo' AND student_id = 'stu_kabir';
-DELETE FROM students WHERE id = 'stu_kabir';
-DELETE FROM users WHERE id = 'usr_g_kabir';
+DELETE FROM student_guardians WHERE school_id = 'sch_demo';
+DELETE FROM users WHERE id = 'usr_g_meera';
 
 INSERT OR IGNORE INTO grades (id, school_id, name) VALUES ('grd_7', 'sch_demo', 'Grade 7'), ('grd_8', 'sch_demo', 'Grade 8');
 INSERT OR IGNORE INTO classes (id, school_id, grade_id, name, join_code) VALUES
@@ -34,9 +34,11 @@ INSERT OR REPLACE INTO users (id, school_id, role, name, email, phone, locale, c
   ('usr_das', 'sch_demo', 'teacher', 'Mr. Das', 'das@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_riya', 'sch_demo', 'student', 'Riya Sharma', 'riya@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_aarav', 'sch_demo', 'student', 'Aarav Shah', 'aarav@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('usr_meera', 'sch_demo', 'student', 'Meera Iyer', 'meera@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('usr_khan', 'sch_demo', 'teacher', 'Mr. Khan', 'khan@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('usr_meera', 'sch_demo', 'student', 'Meera Sharma', 'meera@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('usr_kabir', 'sch_demo', 'student', 'Kabir Mehta', 'kabir@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_g_riya', 'sch_demo', 'guardian', 'Sunita Sharma', 'sunita@hallpass.test', '9876543210', 'hi', CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('usr_g_meera', 'sch_demo', 'guardian', 'Ravi Iyer', NULL, '9123456780', 'ta', CAST(strftime('%s','now') AS INTEGER) * 1000);
+  ('usr_g_kabir', 'sch_demo', 'guardian', 'Neha Mehta', 'neha@hallpass.test', '9123456780', 'en', CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 -- Better Auth credentials. Hash is scrypt of "hallpass-demo" from better-auth/crypto.
 INSERT OR IGNORE INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt)
@@ -48,15 +50,18 @@ INSERT OR IGNORE INTO auth_account (id, userId, accountId, providerId, password,
   FROM auth_user WHERE id IN (SELECT id FROM users WHERE school_id = 'sch_demo');
 
 INSERT OR IGNORE INTO teacher_classes (school_id, teacher_id, class_id, subject) VALUES
-  ('sch_demo', 'usr_rao', 'cls_7b', 'Maths'), ('sch_demo', 'usr_das', 'cls_8a', 'Science');
+  ('sch_demo', 'usr_rao', 'cls_7b', 'Maths'), ('sch_demo', 'usr_das', 'cls_8a', 'Science'),
+  ('sch_demo', 'usr_khan', 'cls_7b', 'Maths'), ('sch_demo', 'usr_khan', 'cls_8a', 'Maths');
 
 INSERT OR REPLACE INTO students (id, school_id, class_id, user_id, name, roster_key) VALUES
   ('stu_riya', 'sch_demo', 'cls_7b', 'usr_riya', 'Riya Sharma', 'riya sharma|cls_7b|9876543210'),
   ('stu_aarav', 'sch_demo', 'cls_7b', 'usr_aarav', 'Aarav Shah', 'aarav shah|cls_7b|'),
-  ('stu_meera', 'sch_demo', 'cls_8a', 'usr_meera', 'Meera Iyer', 'meera iyer|cls_8a|9123456780');
+  ('stu_meera', 'sch_demo', 'cls_8a', 'usr_meera', 'Meera Sharma', 'meera sharma|cls_8a|9876543210'),
+  ('stu_kabir', 'sch_demo', 'cls_8a', 'usr_kabir', 'Kabir Mehta', 'kabir mehta|cls_8a|9123456780');
 INSERT OR IGNORE INTO student_guardians (school_id, student_id, guardian_id, relation, opted_in_at) VALUES
   ('sch_demo', 'stu_riya', 'usr_g_riya', 'mother', CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('sch_demo', 'stu_meera', 'usr_g_meera', 'father', CAST(strftime('%s','now') AS INTEGER) * 1000);
+  ('sch_demo', 'stu_meera', 'usr_g_riya', 'mother', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('sch_demo', 'stu_kabir', 'usr_g_kabir', 'mother', CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 -- Floor plan in map units (0..1000). Main block on the left, science block on the right.
 INSERT OR IGNORE INTO buildings (id, school_id, name, lat, lng) VALUES
@@ -80,7 +85,9 @@ INSERT OR IGNORE INTO timetable_slots (id, school_id, teacher_id, class_id, room
     ('usr_rao', 'cls_7b', 'rm_7b', 'Maths', '13:00', '13:45'),
     ('usr_das', 'cls_8a', 'rm_lab1', 'Science', '09:45', '10:30'),
     ('usr_das', 'cls_8a', 'rm_lab2', 'Science', '11:30', '12:15'),
-    ('usr_das', 'cls_8a', 'rm_lab1', 'Science', '13:45', '14:30'))
+    ('usr_das', 'cls_8a', 'rm_lab1', 'Science', '13:45', '14:30'),
+    ('usr_khan', 'cls_8a', 'rm_8a', 'Maths', '09:00', '09:45'),
+    ('usr_khan', 'cls_7b', 'rm_7b', 'Maths', '11:30', '12:15'))
   SELECT 'tt_' || t || '_' || d || '_' || replace(st, ':', ''), 'sch_demo', t, c, r, s, d, st, en FROM days, periods;
 
 -- Assignments in every state, and work in every state across the three students:
@@ -94,7 +101,8 @@ INSERT OR IGNORE INTO assignments (id, school_id, class_id, created_by, title, s
   ('asg_plants', 'sch_demo', 'cls_8a', 'usr_das', 'Plant cell diagram', 'Science', 'Draw and label a plant cell. Photo or PDF is fine.', CAST(strftime('%s','now','+4 days') AS INTEGER) * 1000, 'published', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('asg_circuits', 'sch_demo', 'cls_8a', 'usr_das', 'Simple circuits', 'Science', 'Build the circuit on page 88 and explain each part.', CAST(strftime('%s','now','-2 days') AS INTEGER) * 1000, 'published', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('asg_acids', 'sch_demo', 'cls_8a', 'usr_das', 'Acids and bases', 'Science', 'Answer the five questions at the end of chapter 5.', CAST(strftime('%s','now','+6 days') AS INTEGER) * 1000, 'published', CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('asg_magnets', 'sch_demo', 'cls_8a', 'usr_das', 'Magnets lab report', 'Science', 'Lab report from Friday, waiting for approval.', CAST(strftime('%s','now','+8 days') AS INTEGER) * 1000, 'pending_approval', CAST(strftime('%s','now') AS INTEGER) * 1000);
+  ('asg_magnets', 'sch_demo', 'cls_8a', 'usr_das', 'Magnets lab report', 'Science', 'Lab report from Friday, waiting for approval.', CAST(strftime('%s','now','+8 days') AS INTEGER) * 1000, 'pending_approval', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('asg_algebra', 'sch_demo', 'cls_8a', 'usr_khan', 'Algebra basics', 'Maths', 'Exercise 3.1, questions 1 to 12.', CAST(strftime('%s','now','+3 days') AS INTEGER) * 1000, 'published', CAST(strftime('%s','now') AS INTEGER) * 1000);
 INSERT OR IGNORE INTO assignment_targets (assignment_id, kind, target_id) VALUES ('asg_fractions', 'class', 'cls_7b'),
 ('asg_geometry', 'class', 'cls_7b'),
 ('asg_decimals', 'class', 'cls_7b'),
@@ -103,7 +111,8 @@ INSERT OR IGNORE INTO assignment_targets (assignment_id, kind, target_id) VALUES
 ('asg_plants', 'class', 'cls_8a'),
 ('asg_circuits', 'class', 'cls_8a'),
 ('asg_acids', 'class', 'cls_8a'),
-('asg_magnets', 'class', 'cls_8a');
+('asg_magnets', 'class', 'cls_8a'),
+('asg_algebra', 'class', 'cls_8a');
 INSERT OR IGNORE INTO work_items (id, school_id, assignment_id, student_id, state, blocked_reason, last_activity_at) VALUES
   ('wi_riya_fr', 'sch_demo', 'asg_fractions', 'stu_riya', 'in_progress', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('wi_aarav_fr', 'sch_demo', 'asg_fractions', 'stu_aarav', 'blocked', 'Stuck on Q3, does not know how to find a common denominator', CAST(strftime('%s','now') AS INTEGER) * 1000),
@@ -115,14 +124,20 @@ INSERT OR IGNORE INTO work_items (id, school_id, assignment_id, student_id, stat
   ('wi_aarav_men', 'sch_demo', 'asg_mental', 'stu_aarav', 'submitted', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('wi_meera_pl', 'sch_demo', 'asg_plants', 'stu_meera', 'assigned', NULL, NULL),
   ('wi_meera_ci', 'sch_demo', 'asg_circuits', 'stu_meera', 'submitted', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('wi_meera_ac', 'sch_demo', 'asg_acids', 'stu_meera', 'blocked', 'Not sure what counts as a base at home', CAST(strftime('%s','now') AS INTEGER) * 1000);
+  ('wi_meera_ac', 'sch_demo', 'asg_acids', 'stu_meera', 'blocked', 'Not sure what counts as a base at home', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('wi_meera_al', 'sch_demo', 'asg_algebra', 'stu_meera', 'in_progress', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('wi_kabir_pl', 'sch_demo', 'asg_plants', 'stu_kabir', 'in_progress', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('wi_kabir_ci', 'sch_demo', 'asg_circuits', 'stu_kabir', 'assigned', NULL, NULL),
+  ('wi_kabir_ac', 'sch_demo', 'asg_acids', 'stu_kabir', 'assigned', NULL, NULL),
+  ('wi_kabir_al', 'sch_demo', 'asg_algebra', 'stu_kabir', 'submitted', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000);
 INSERT OR IGNORE INTO submissions (id, school_id, work_item_id, attempt, text, file_key, transcript, created_at) VALUES
   ('sub_riya_geo', 'sch_demo', 'wi_riya_geo', 1, 'Answers attached, part c was hard.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('sub_riya_dec', 'sch_demo', 'wi_riya_dec', 1, 'Done all 15.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('sub_aarav_dec', 'sch_demo', 'wi_aarav_dec', 1, 'All done.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('sub_riya_men', 'sch_demo', 'wi_riya_men', 1, '9 out of 10 I think.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('sub_aarav_men', 'sch_demo', 'wi_aarav_men', 1, 'Finished.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('sub_meera_ci', 'sch_demo', 'wi_meera_ci', 1, 'Bulb lit up, explanation below.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000);
+  ('sub_meera_ci', 'sch_demo', 'wi_meera_ci', 1, 'Bulb lit up, explanation below.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('sub_kabir_al', 'sch_demo', 'wi_kabir_al', 1, 'All twelve done.', NULL, NULL, CAST(strftime('%s','now') AS INTEGER) * 1000);
 INSERT OR IGNORE INTO feedback (id, school_id, submission_id, teacher_id, decision, body, created_at) VALUES
   ('fb_riya_dec', 'sch_demo', 'sub_riya_dec', 'usr_rao', 'revision', 'Q7 to Q9: line up the decimal points and redo.', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('fb_aarav_dec', 'sch_demo', 'sub_aarav_dec', 'usr_rao', 'complete', 'Neat work.', CAST(strftime('%s','now') AS INTEGER) * 1000),

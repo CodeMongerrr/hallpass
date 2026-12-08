@@ -144,19 +144,24 @@ export async function proposalApprover(db: DB, schoolId: string, proposalId: str
 
 // ---------- dev-only test personas ----------
 // Seeded users a linked chat identity can act as on dev or staging, so one tester covers every role.
+// Exactly ten, so the list fits a WhatsApp list message (10 rows at most).
 export const PERSONAS: Record<string, { userId: string; label: string }> = {
-  admin: { userId: "usr_admin", label: "Admin Anita Menon" },
-  coordinator: { userId: "usr_coord", label: "Coordinator Priya Nair" },
-  teacher7b: { userId: "usr_rao", label: "Teacher Ms. Rao (7-B)" },
-  teacher8a: { userId: "usr_das", label: "Teacher Mr. Das (8-A)" },
   riya: { userId: "usr_riya", label: "Student Riya (7-B)" },
   aarav: { userId: "usr_aarav", label: "Student Aarav (7-B)" },
   meera: { userId: "usr_meera", label: "Student Meera (8-A)" },
-  parentriya: { userId: "usr_g_riya", label: "Parent of Riya" },
+  kabir: { userId: "usr_kabir", label: "Student Kabir (8-A)" },
+  rao: { userId: "usr_rao", label: "Teacher Ms. Rao (7-B Maths)" },
+  das: { userId: "usr_das", label: "Teacher Mr. Das (8-A Science)" },
+  khan: { userId: "usr_khan", label: "Teacher Mr. Khan (Maths, 7-B and 8-A)" },
+  coord: { userId: "usr_coord", label: "Coordinator Priya Nair" },
+  admin: { userId: "usr_admin", label: "Admin Anita Menon" },
+  sunita: { userId: "usr_g_riya", label: "Parent Sunita (Riya and Meera)" },
 };
+// Older and looser names still land on a persona: "student" -> riya, "parent of riya" -> sunita, and so on.
+const ALIASES: Record<string, string> = { "": "riya", teacher: "rao", teacher7b: "rao", teacher8a: "das", parent: "sunita", parentriya: "sunita", coordinator: "coord" };
 const personaKey = (s: string) => {
   const k = s.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^student/, "").replace(/^parentof/, "parent");
-  return ({ teacher: "teacher7b", "": "riya", parent: "parentriya" } as Record<string, string>)[k] ?? k; // "", from a bare "student"
+  return ALIASES[k] ?? k;
 };
 // Exact values only: production, unset, or anything else ("Dev", "prod") keeps personas off.
 export const personaEnabled = (env: { ENVIRONMENT?: string }) => env.ENVIRONMENT === "dev" || env.ENVIRONMENT === "staging";

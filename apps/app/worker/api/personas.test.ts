@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { ForbiddenError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { loadSeed, testDb } from "./test-db";
-import { channelUser, loadActor, repo, switchPersona } from "./repo";
+import { PERSONAS, channelUser, loadActor, repo, switchPersona } from "./repo";
 import { deps } from "../channels/deps";
 import { personaOn } from "../channels/persona";
 import "./wire";
@@ -94,7 +94,7 @@ describe("persona switch", () => {
     expect(await deps.switchPersona(env({}), a)).toEqual({ ok: false, reason: "unknown_command" });
     expect(await deps.switchPersona(env({ ENVIRONMENT: "prod" }), a)).toEqual({ ok: false, reason: "unknown_command" });
     expect(await deps.switchPersona(env({ ENVIRONMENT: "dev" }), a)).toMatchObject({ ok: true, testingAs: "Student Riya (7-B)" });
-    expect(await deps.switchPersona(env({ ENVIRONMENT: "dev" }), { ...a, persona: "parent" })).toMatchObject({ ok: true, testingAs: "Parent of Riya" });
+    expect(await deps.switchPersona(env({ ENVIRONMENT: "dev" }), { ...a, persona: "parent" })).toMatchObject({ ok: true, testingAs: "Parent Sunita (Riya and Meera)" });
   });
 
   it("seeds every persona and every work state", async () => {
@@ -102,7 +102,8 @@ describe("persona switch", () => {
     expect(states.results.map((x) => x.state).sort()).toEqual(["assigned", "blocked", "completed", "in_progress", "revision_requested", "submitted"]);
     const asg = await env.d1.prepare("SELECT DISTINCT state FROM assignments WHERE school_id = 'sch_demo'").all<{ state: string }>();
     expect(asg.results.map((x) => x.state).sort()).toEqual(["draft", "pending_approval", "published"]);
-    for (const id of ["usr_admin", "usr_coord", "usr_rao", "usr_das", "usr_riya", "usr_aarav", "usr_meera", "usr_g_riya"]) expect(await loadActor(db, id)).not.toBeNull();
+    expect(Object.keys(PERSONAS)).toHaveLength(10); // a WhatsApp list holds ten rows
+    for (const { userId } of Object.values(PERSONAS)) expect(await loadActor(db, userId)).not.toBeNull();
     expect((await loadActor(db, "usr_das"))!.classIds).toEqual(["cls_8a"]);
   });
 });

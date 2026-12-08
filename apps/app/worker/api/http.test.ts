@@ -170,7 +170,10 @@ describe("guardian and assignment views", SLOW, () => {
     expect(JSON.stringify(w)).not.toMatch(/Sharma|line up the decimal|Done all 15/);
     expect((await call("/work/wi_riya_dec/submissions", { headers: { cookie } })).status).toBe(403);
     expect((await call("/work/wi_aarav_fr", { headers: { cookie } })).status).toBe(403);
-    expect((await (await call("/guardian/children", { headers: { cookie } })).json()) as GuardianChild[]).toEqual([{ studentId: "stu_riya", firstName: "Riya", classId: "cls_7b", className: "7-B" }]);
+    expect(((await (await call("/guardian/children", { headers: { cookie } })).json()) as GuardianChild[]).sort((a, b) => a.studentId.localeCompare(b.studentId))).toEqual([
+      { studentId: "stu_riya", firstName: "Riya", classId: "cls_7b", className: "7-B" },
+      { studentId: "stu_meera", firstName: "Meera", classId: "cls_8a", className: "8-A" },
+    ].sort((a, b) => a.studentId.localeCompare(b.studentId)));
     expect((await call("/guardian/children", { headers: { cookie: await signIn("rao@hallpass.test") } })).status).toBe(403);
   });
 
