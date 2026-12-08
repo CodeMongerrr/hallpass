@@ -88,7 +88,9 @@ app.post("/ops/run", async (c) => {
   const now = Date.now();
   const out: Record<string, unknown> = {};
   if (job === "sweep" || job === "all") out.sweep = await reminderSweep(c.env, now, schoolId);
-  if (job === "briefing" || job === "all") out.briefing = await morningBriefing(c.env, now, true, schoolId);
+  // Outside 07:30-07:59 the briefing only goes out with an explicit force=1: a routine "all" run must not send it
+  // early and use up the day's one briefing.
+  if (job === "briefing" || job === "all") out.briefing = await morningBriefing(c.env, now, c.req.query("force") === "1", schoolId);
   if (job === "checkins" || job === "all") out.checkins = await expireCheckins(c.env, now);
   return c.json(out);
 });
