@@ -283,3 +283,25 @@ export const briefs = sqliteTable("briefs", {
   createdAt: createdAt(), updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (t) => [index("briefs_class_state").on(t.schoolId, t.classId, t.state)]);
 
+
+// #89: privacy work a school runs on its own data: a retention cleanup, a student's export, or a staff member's
+// offboarding. Every job is previewed first (plan, no changes) and run as a separate, authorised step; the row is
+// the durable receipt. An export's file lives in R2 until expires_at.
+export const dataJobs = sqliteTable("data_jobs", {
+  id: id(), schoolId: schoolId(),
+  kind: text("kind", { enum: ["cleanup", "export", "offboard"] }).notNull(),
+  state: text("state", { enum: ["previewed", "done", "failed"] }).notNull().default("previewed"),
+  scope: text("scope", { mode: "json" }).$type<Record<string, unknown>>().notNull(), // what was asked: { studentId } / { userId } / {}
+  plan: text("plan", { mode: "json" }).$type<Record<string, unknown>>().notNull(), // counts and cutoffs shown at preview
+  result: text("result", { mode: "json" }).$type<Record<string, unknown>>(), // per-part outcome after the run
+  fileKey: text("file_key"),
+  requestedBy: text("requested_by").notNull(), runBy: text("run_by"),
+  createdAt: createdAt(), ranAt: integer("ran_at", { mode: "timestamp_ms" }),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(), // preview: must run before this; export: download until this
+}, (t) => [index("data_jobs_school").on(t.schoolId, t.createdAt)]);
+
+// A hold stops a retention category from being cleaned up (an investigation, an exam appeal) until it is released.
+export const retentionHolds = sqliteTable("retention_holds", {
+  id: id(), schoolId: schoolId(), category: text("category").notNull(), reason: text("reason").notNull(),
+  createdBy: text("created_by").notNull(), createdAt: createdAt(), releasedAt: integer("released_at", { mode: "timestamp_ms" }),
+}, (t) => [index("retention_holds_school").on(t.schoolId, t.category)]);

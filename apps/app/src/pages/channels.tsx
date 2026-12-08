@@ -13,7 +13,7 @@ const LABEL: Record<State, string> = { connected: "Connected", needs_setup: "Nee
 const TONE: Record<State, "go" | "bus" | "pen"> = { connected: "go", needs_setup: "pen", check_link: "bus", restricted: "bus" };
 
 export function SettingsTabs() {
-  return <Tabs items={[["/admin/settings", "Policy"], ["/admin/settings/channels", "Channels"], ["/admin/settings/library", "Library"]]} label="Settings sections" />;
+  return <Tabs items={[["/admin/settings", "Policy"], ["/admin/settings/channels", "Channels"], ["/admin/settings/library", "Library"], ["/admin/settings/privacy", "Data & privacy"]]} label="Settings sections" />;
 }
 
 export function AdminChannels() {
