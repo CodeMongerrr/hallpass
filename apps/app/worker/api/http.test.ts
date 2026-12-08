@@ -61,6 +61,6 @@ describe("HTTP API on the seed", () => {
     const cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
     expect(me).toMatchObject({ user: { role: "admin" }, school: { name: "New School" } });
-    expect((await call("/classes", { headers: { cookie } }).then((x) => x.json())) as unknown[]).toEqual([]);
+    expect(await (await call("/classes", { headers: { cookie } })).json()).toEqual([]);
   });
 });
