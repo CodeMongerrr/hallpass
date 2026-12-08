@@ -142,7 +142,7 @@ export async function proposalApprover(db: DB, schoolId: string, proposalId: str
 }
 
 // ---------- dev-only test personas ----------
-// Seeded users a linked chat identity can act as while ENVIRONMENT=dev, so one tester covers every role.
+// Seeded users a linked chat identity can act as on dev or staging, so one tester covers every role.
 export const PERSONAS: Record<string, { userId: string; label: string }> = {
   admin: { userId: "usr_admin", label: "Admin Anita Menon" },
   coordinator: { userId: "usr_coord", label: "Coordinator Priya Nair" },
@@ -157,7 +157,8 @@ const personaKey = (s: string) => {
   const k = s.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^student/, "").replace(/^parentof/, "parent");
   return ({ teacher: "teacher7b", "": "riya", parent: "parentriya" } as Record<string, string>)[k] ?? k; // "", from a bare "student"
 };
-export const personaEnabled = (env: { ENVIRONMENT?: string }) => env.ENVIRONMENT === "dev";
+// Exact values only: production, unset, or anything else ("Dev", "prod") keeps personas off.
+export const personaEnabled = (env: { ENVIRONMENT?: string }) => env.ENVIRONMENT === "dev" || env.ENVIRONMENT === "staging";
 
 export type PersonaResult =
   | { ok: true; testingAs: string | null; userId: string; schoolId: string } // testingAs null = back to the real link

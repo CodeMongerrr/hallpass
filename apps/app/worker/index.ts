@@ -3,7 +3,6 @@ import { AppError, AuthError, ForbiddenError, RateLimited, ValidationError, isRe
 import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
-import { personaOn } from "./channels/persona";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncRoles } from "./channels/discord-guild";
 import { loadActor, processInbound, retryable } from "./channels/inbound";
@@ -95,7 +94,7 @@ async function opsActor(c: { req: { header(n: string): string | undefined; raw: 
 
 // Demo trigger: POST /ops/run?job=sweep|briefing|checkins|all
 app.post("/ops/run", async (c) => {
-  const { schoolId } = await opsActor(c, personaOn(c.env));
+  const { schoolId } = await opsActor(c, c.env.ENVIRONMENT === "dev"); // admin sessions run ops in dev only, never on staging
   if (c.env.TICKER) await ticker(c.env).ensure();
   const job = c.req.query("job") ?? "all";
   const now = Date.now();
@@ -110,7 +109,7 @@ app.post("/ops/run", async (c) => {
 
 // Discord server build and role sync without a slash command: POST /ops/discord/setup?guild=<id>[&school=<id>]
 app.post("/ops/discord/setup", async (c) => {
-  const { userId, schoolId } = await opsActor(c, personaOn(c.env));
+  const { userId, schoolId } = await opsActor(c, c.env.ENVIRONMENT === "dev");
   const guild = c.req.query("guild") ?? "";
   if (!schoolId || !/^\d{5,25}$/.test(guild)) throw new ValidationError("school_and_guild_required");
   const setup = await setupGuild(c.env, guild, schoolId, userId);
