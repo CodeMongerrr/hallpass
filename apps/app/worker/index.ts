@@ -5,7 +5,8 @@ import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
-import { processInbound, retryable } from "./channels/inbound";
+import { loadActor, processInbound, retryable } from "./channels/inbound";
+import type { LiveScope } from "./live/school-live";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
 import { reconcile } from "./jobs/reconcile";
@@ -46,8 +47,14 @@ app.get("/live", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") return c.text("expected websocket", 426);
   const s = await deps.session(c.req.raw, c.env);
   if (!s) throw new AuthError("no_session");
+  // The viewer's scope travels to the Durable Object, which filters every broadcast by it. Built here from the
+  // session and the database; any client-sent copy of these headers is overwritten.
+  const a = await loadActor(c.env, s);
+  const scope: LiveScope = { userId: s.userId, role: s.role, classIds: a.classIds ?? [],
+    studentIds: s.role === "student" ? (a.studentId ? [a.studentId] : []) : (a.childIds ?? []) };
   const headers = new Headers(c.req.raw.headers);
   headers.set("X-Hallpass-User", s.userId);
+  headers.set("X-Hallpass-Scope", JSON.stringify(scope));
   return c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(s.schoolId)).fetch(new Request(c.req.raw, { headers }));
 });
 

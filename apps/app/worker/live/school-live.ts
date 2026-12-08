@@ -2,14 +2,30 @@ import { DurableObject } from "cloudflare:workers";
 
 // One instance per school. Dashboards hold a hibernating WebSocket; writers call broadcast().
 // Not reachable from the internet: the Worker checks the session and picks the instance from the
-// session's school (never from the URL) before forwarding the upgrade here.
+// session's school (never from the URL) before forwarding the upgrade here, with the viewer's scope.
+
+// Who is on the socket, as the Worker resolved it from the session (never from the client).
+export type LiveScope = { userId: string; role: "admin" | "teacher" | "student" | "guardian"; classIds: string[]; studentIds: string[] };
+type Event = { type: string; classId?: string; studentId?: string; [k: string]: unknown };
+
+// What a viewer may receive. Admins: everything in their school. Teachers: their classes' events, plus staff-wide
+// tracker and cover events. Students and guardians: only events about their own (or their children's) work,
+// which must name the student; anything else, including class-wide and staff events, is not sent.
+export function visible(s: LiveScope, e: Event): boolean {
+  if (s.role === "admin") return true;
+  if (s.role === "teacher") return e.type.startsWith("tracker.") || e.type.startsWith("cover.") || (!!e.classId && s.classIds.includes(e.classId));
+  return !!e.studentId && s.studentIds.includes(e.studentId);
+}
+
 export class SchoolLive extends DurableObject<Env> {
   async fetch(req: Request) {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
-    const userId = req.headers.get("X-Hallpass-User");
-    if (!userId) return new Response("forbidden", { status: 403 });
+    let scope: LiveScope;
+    try { scope = JSON.parse(req.headers.get("X-Hallpass-Scope") ?? ""); } catch { return new Response("forbidden", { status: 403 }); }
+    if (!scope?.userId || !scope.role) return new Response("forbidden", { status: 403 });
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server!, [userId]); // tag: lets us drop one user's sockets on logout later
+    this.ctx.acceptWebSocket(server!, [scope.userId]); // tag: lets us drop one user's sockets on logout later
+    server!.serializeAttachment(scope); // survives hibernation
     return new Response(null, { status: 101, webSocket: client });
   }
   // Hibernation API: the DO sleeps between messages. Clients only listen; a ping keeps proxies happy.
@@ -19,9 +35,11 @@ export class SchoolLive extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket, code: number) {
     ws.close(code, "bye");
   }
-  async broadcast(event: unknown) {
+  async broadcast(event: Event) {
     const msg = JSON.stringify(event);
     for (const ws of this.ctx.getWebSockets()) {
+      const scope = ws.deserializeAttachment() as LiveScope | null;
+      if (!scope || !visible(scope, event)) continue; // a socket without a scope gets nothing
       try { ws.send(msg); } catch { /* socket already gone */ }
     }
   }
