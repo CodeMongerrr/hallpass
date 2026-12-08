@@ -20,10 +20,10 @@ function ticker(env: unknown = {}) {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("runTick", () => {
-  it("runs the reconciler and lesson prompts every minute and the rest on quarter hours", async () => {
+  it("runs the reconciler, doubt replies and lesson prompts every minute and the rest on quarter hours", async () => {
     const h = makeEnv(); seed(h.sql);
-    expect(await tick.runTick(h.env, T(10, 7), false)).toEqual(["reconcile", "lesson_prompt"]);
-    expect(await tick.runTick(h.env, T(10, 15), true)).toEqual(["reconcile", "lesson_prompt", "reminders", "briefing", "checkins", "discord_roles", "idempotency_purge"]);
+    expect(await tick.runTick(h.env, T(10, 7), false)).toEqual(["reconcile", "doubt_replies", "lesson_prompt"]);
+    expect(await tick.runTick(h.env, T(10, 15), true)).toEqual(["reconcile", "doubt_replies", "lesson_prompt", "reminders", "briefing", "checkins", "discord_roles", "idempotency_purge"]);
   });
   it("one failing job doesn't stop the others or throw", async () => {
     const h = makeEnv(); seed(h.sql);

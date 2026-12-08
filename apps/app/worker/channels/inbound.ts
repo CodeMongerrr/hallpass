@@ -289,6 +289,24 @@ async function lessonForReply(env: Env, e: Envelope) {
   return r ? r.idem_key.slice(LESSON_ASK.length) : null;
 }
 
+// "Got it" / "Still stuck" under a teacher's reply (jobs/doubt-replies.ts): p:doubt:<id>:<resolve|reopen>.
+// Backend's repo checks it is the student's own doubt and that the step is legal; a refusal is a plain reply.
+async function onDoubtButton(env: Env, ctx: IntentCtx, choice: string) {
+  const m = /^([\w-]{1,40}):(resolve|reopen)$/.exec(choice);
+  if (!m) return;
+  const r = chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId);
+  try { await r.transitionDoubt(m[1]!, { event: m[2] as "resolve" | "reopen" }); }
+  catch (err) {
+    if (err instanceof AppError && !isRetryable(err)) {
+      const d = await env.DB.prepare(`SELECT state FROM doubts WHERE id = ? AND school_id = ?`).bind(m[1], ctx.actor.schoolId).first<{ state: string }>();
+      if (d && ((m[2] === "resolve" && d.state === "resolved") || (m[2] === "reopen" && d.state === "open"))) return; // a second tap
+      return ctx.reply(m[2] === "reopen" ? "Your teacher already has this one. They'll get back to you." : "I couldn't close that doubt.", { dm: true });
+    }
+    throw err;
+  }
+  await ctx.reply(m[2] === "resolve" ? "Great. I've marked it as sorted." : "I've told your teacher it's still not clear. Add what's unclear on the doubt page, or send /stuck with details.", { dm: true });
+}
+
 // /start and /link are where codes get guessed. Count attempts from this Telegram user in the last hour.
 async function tooManyAttempts(env: Env, e: Envelope) {
   const r = await env.DB.prepare(
@@ -378,6 +396,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
   if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
+  if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)
     .first<{ id: string; schoolId: string; intent: string; state: string; workflowId: string | null; payload: string }>();
   if (!p || !["approve", "reject"].includes(b.choice)) return deps.button(ctx);
