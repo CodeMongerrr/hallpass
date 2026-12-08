@@ -6,7 +6,7 @@ import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
-import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const meId = (s: State) => s.me?.userId ?? "t_rao";
@@ -28,38 +28,25 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
   }, [enabled, assignmentId, onMove]);
 }
 
-export function TeacherBoard() {
+/** One assignment's board: who is where, live. Reached from Academic work or a class. */
+export function TeacherAssignment() {
   const s = useStore();
-  const classes = myClasses(s);
-  // Open on the class where this teacher has live work, not just the first one alphabetically.
-  const [classId, setClassId] = useState(() => (classes.find((c) => s.assignments.some((a) => a.classId === c.id && a.createdBy === meId(s) && a.state === "published")) ?? classes[0])?.id ?? "");
-  const list = s.assignments.filter((a) => a.classId === classId && a.state === "published").sort((a, b) => a.dueAt - b.dueAt);
-  const [assignmentId, setAssignmentId] = useState(list.find((a) => a.createdBy === meId(s))?.id ?? list[0]?.id ?? "");
+  const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
   const onMove = useMemo(() => (m: string) => setToast(m), []);
   useDemoActivity(s.liveStatus === "mock", assignmentId, onMove);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); }, [toast]);
 
-  const a = s.assignments.find((x) => x.id === assignmentId);
+  const a = mine(s).find((x) => x.id === assignmentId); // only the teacher's own classes
   const items = s.workItems.filter((w) => w.assignmentId === assignmentId);
   const toMark = items.filter((w) => w.state === "submitted").length;
-  const waiting = s.proposals.filter((p) => p.requestedBy === meId(s) && (p.state === "pending" || p.state === "needs_clarification"));
+  const cls = s.classes.find((c) => c.id === a?.classId)?.name;
 
   return (
     <>
-      <PageHeader kicker="Class board" title={a ? a.title : "No work yet"}>
-        <LinkButton to="/teacher/new" tone="bus">New assignment</LinkButton>
-      </PageHeader>
-      {waiting.length > 0 && (
-        <Link to={`/teacher/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
-          <span>{waiting[0]!.documentName}: {waiting[0]!.questions.filter((q) => !q.answer).length} questions before it can go out</span><span aria-hidden>→</span>
-        </Link>
-      )}
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="Class"><Select value={classId} onChange={(e) => { setClassId(e.target.value); setAssignmentId(s.assignments.find((x) => x.classId === e.target.value && x.state === "published")?.id ?? ""); }}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-        <Field label="Assignment"><Select value={assignmentId} onChange={(e) => setAssignmentId(e.target.value)}>{list.map((x) => <option key={x.id} value={x.id}>{x.subject}: {x.title}</option>)}</Select></Field>
-        {a && <p className="pb-2 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
-      </div>
+      <p className="mb-2"><Link to="/teacher/work" className="inline-flex items-center text-sm underline">← Academic work</Link></p>
+      <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
+      {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {!a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
@@ -80,7 +67,7 @@ export function TeacherBoard() {
                     return (
                       <li key={w.id}>
                         {col === "submitted" || col === "revision_requested" || col === "completed"
-                          ? <Link to={`/teacher/submissions/${w.id}`} className="block rounded-md border-2 border-ink bg-white p-2.5 shadow-slip-sm hover:bg-bus-soft">{body}{col === "submitted" && <span className="mt-1 inline-block text-sm font-semibold underline">Mark it</span>}</Link>
+                          ? <Link to={`/teacher/work/submission/${w.id}`} className="block rounded-md border-2 border-ink bg-white p-2.5 shadow-slip-sm hover:bg-bus-soft">{body}{col === "submitted" && <span className="mt-1 inline-block text-sm font-semibold underline">Mark it</span>}</Link>
                           : <div className="rounded-md border-2 border-ink bg-white p-2.5">{body}</div>}
                       </li>
                     );
@@ -98,15 +85,15 @@ export function TeacherBoard() {
 
 export function TeacherReviewList() {
   const s = useStore();
-  if (!DEMO) return <><PageHeader title="Review" /><NotYet what="Reviewing briefs read from documents" needs={MISSING.proposals} /></>;
+  if (!DEMO) return <><WorkHeader /><NotYet what="Reviewing briefs read from documents" needs={MISSING.proposals} /></>;
   const mine = s.proposals.filter((p) => p.requestedBy === meId(s));
   return (
     <>
-      <PageHeader kicker="Read from documents you sent" title="Review" />
+      <WorkHeader />
       {mine.length === 0 ? <Empty title="Nothing to review">Forward a brief to @hallpass_aibot and it shows up here.</Empty> : (
         <ul className="space-y-3">
           {mine.map((p) => (
-            <li key={p.id}><Link to={`/teacher/review/${p.id}`} className="flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+            <li key={p.id}><Link to={`/teacher/work/review/${p.id}`} className="flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
               <span><span className="block font-semibold">{p.documentName}</span><span className="text-sm text-ink-2">{ago(p.createdAt)} · {p.fields.length} fields</span></span>
               <Tag tone={p.state === "committed" ? "go" : p.state === "rejected" ? "plain" : "pen"}>{p.state === "needs_clarification" ? "questions" : p.state === "committed" ? "published" : p.state}</Tag>
             </Link></li>
@@ -170,10 +157,10 @@ function ProposalReview() {
 
   return (
     <>
-      <p className="mb-2"><Link to="/teacher/review" className="inline-flex items-center text-sm underline">← Review</Link></p>
+      <p className="mb-2"><Link to="/teacher/work/briefs" className="inline-flex items-center text-sm underline">← Briefs to review</Link></p>
       <PageHeader kicker={`${p.documentName} · trace ${p.correlationId}`} title="Check what I read">
         {!done && <>
-          <Button tone="ghost" disabled={m.pending} onClick={async () => { if (await m.run(p.id, false)) nav("/teacher/review"); }}>Discard</Button>
+          <Button tone="ghost" disabled={m.pending} onClick={async () => { if (await m.run(p.id, false)) nav("/teacher/work/briefs"); }}>Discard</Button>
           <Button tone="go" disabled={open > 0 || m.pending} onClick={() => void m.run(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : m.pending ? "Publishing…" : "Approve and publish"}</Button>
         </>}
       </PageHeader>
@@ -244,7 +231,7 @@ export function TeacherNew() {
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
-      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await m.run({ classId, subject, title, instructions, dueAt: due })) nav("/teacher"); }}>
+      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await m.run({ classId, subject, title, instructions, dueAt: due })) nav("/teacher/work"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
@@ -309,7 +296,7 @@ export function TeacherSubmission() {
   if (!DEMO && !real.subs) return <p aria-busy="true" className="text-ink-2">Loading the submission…</p>;
   return (
     <>
-      <p className="mb-2"><Link to="/teacher" className="inline-flex items-center text-sm underline">← Class board</Link></p>
+      <p className="mb-2"><Link to={`/teacher/work/${w?.assignmentId ?? ""}`} className="inline-flex items-center text-sm underline">← Back to the assignment</Link></p>
       <PageHeader kicker={`${a.subject} · ${a.title}`} title={st.name}><StatePill state={w.state} /></PageHeader>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.3fr_1fr]">
         <Card className="p-5">
@@ -345,9 +332,10 @@ export function TeacherSubmission() {
   );
 }
 
-export function TeacherBriefing() {
+/** The 07:30 DM, previewed in a drawer on the overview. */
+function BriefingPreview() {
   const s = useStore(), me = meId(s);
-  const t = s.teachers.find((x) => x.id === me)!;
+  const t = s.teachers.find((x) => x.id === me);
   const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
   const myAssignments = s.assignments.filter((a) => a.createdBy === me).map((a) => a.id);
   const blocked = s.workItems.filter((w) => w.state === "blocked" && myAssignments.includes(w.assignmentId));
@@ -358,12 +346,12 @@ export function TeacherBriefing() {
   const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
   return (
     <>
-      <PageHeader kicker="Arrives in your Telegram DM at 07:30" title="Morning briefing" />
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
+      <p className="mb-3 text-sm text-ink-2">Arrives in your Telegram DM at 07:30.</p>
+      <div className="grid grid-cols-1 gap-6">
         <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip">
           <div className="rounded-xl border-2 border-ink bg-white p-4 text-[15px] leading-relaxed">
             <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · 07:30</p>
-            <p className="mt-1">Good morning, {t.name.split(" ")[0]}. Here's {new Date().toLocaleDateString([], { weekday: "long" })}.</p>
+            <p className="mt-1">Good morning{t ? `, ${t.name}` : ""}. Here's {new Date().toLocaleDateString([], { weekday: "long" })}.</p>
             <p className="mt-3 font-bold">Your periods</p>
             <ul>{slots.map((x) => <li key={x.id} className="tabular-nums">{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul>
             {covers.length > 0 && <><p className="mt-3 font-bold text-pen">Cover today</p><ul>{covers.map((x) => <li key={x.id}>{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul></>}
@@ -384,6 +372,205 @@ export function TeacherBriefing() {
           <Button tone="ghost" className="mt-4">Send me a test now</Button>
         </Card>
       </div>
+    </>
+  );
+}
+
+// ---------- navigation: Overview · Classes · Academic work · Inbox (plan section 3) ----------
+
+const mine = (s: State) => { const ids = new Set(myClasses(s).map((c) => c.id)); return s.assignments.filter((a) => ids.has(a.classId) && a.state === "published"); };
+const counts = (s: State, assignmentId: string) => {
+  const w = s.workItems.filter((x) => x.assignmentId === assignmentId);
+  return { total: w.length, toMark: w.filter((x) => x.state === "submitted").length, stuck: w.filter((x) => x.state === "blocked").length, done: w.filter((x) => x.state === "completed").length };
+};
+
+function Tile({ to, label, value, hint, alert, onClick }: { to?: string; label: string; value: ReactNode; hint?: ReactNode; alert?: boolean; onClick?: () => void }) {
+  const body = (
+    <>
+      <span className="block text-sm font-medium text-ink-2">{label}</span>
+      <span className={cx("block font-display text-4xl font-black tabular-nums", alert && "text-pen")}>{value}</span>
+      {hint && <span className="mt-1 block text-sm text-ink-2">{hint}</span>}
+    </>
+  );
+  const cls = cx("block rounded-lg border-2 border-ink p-4 text-left shadow-slip hover:bg-bus-soft", alert ? "bg-pen-soft" : "bg-white");
+  return to ? <Link to={to} className={cls}>{body}</Link> : <button type="button" onClick={onClick} className={cls}>{body}</button>;
+}
+
+export function TeacherOverview() {
+  const s = useStore(), me = meId(s);
+  const [briefing, setBriefing] = useState(false);
+  const list = mine(s);
+  const workIds = new Set(list.map((a) => a.id));
+  const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).length;
+  const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).length;
+  const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
+  const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
+  const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
+  return (
+    <>
+      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title={`Good to see you, ${s.me?.name ?? ""}`}>
+        <Button tone="ghost" onClick={() => setBriefing(true)}>Morning briefing</Button>
+        <LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton>
+      </PageHeader>
+      {waiting.length > 0 && (
+        <Link to={`/teacher/work/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
+          <span>{waiting[0]!.documentName}: {waiting[0]!.questions.filter((q) => !q.answer).length} questions before it can go out</span><span aria-hidden>→</span>
+        </Link>
+      )}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Tile to="/teacher/inbox" label="Students stuck" value={stuck} alert={stuck > 0} hint={stuck ? "they told you what" : "nobody right now"} />
+        <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
+        <Tile to="/teacher/classes" label="Classes" value={myClasses(s).length} hint={`${list.length} live assignments`} />
+        <Tile to="/tracker" label="Where is everyone" value={<span aria-hidden>→</span>} hint="staff map and cover" />
+      </div>
+      <Card className="mt-6 p-5">
+        <h2 className="text-lg font-extrabold">Today</h2>
+        {slots.length === 0 ? <p className="mt-2 text-ink-2">No periods on your timetable today.</p> : (
+          <ol className="mt-3 divide-y divide-rule">
+            {slots.map((x) => (
+              <li key={x.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <span className="tabular-nums"><strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}</span>
+                <span className="text-sm text-ink-2">{s.rooms.find((r) => r.id === x.roomId)?.name}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Card>
+      <Drawer open={briefing} onClose={() => setBriefing(false)} title="Morning briefing"><BriefingPreview /></Drawer>
+    </>
+  );
+}
+
+export function TeacherClasses() {
+  const s = useStore();
+  const classes = myClasses(s);
+  return (
+    <>
+      <PageHeader title="Classes" />
+      {classes.length === 0 ? <Empty title="No classes yet">An admin adds you to a class; it shows up here.</Empty> : (
+        <ul className="grid gap-4 md:grid-cols-2">
+          {classes.map((c) => {
+            const live = s.assignments.filter((a) => a.classId === c.id && a.state === "published");
+            const stuck = live.reduce((t, a) => t + counts(s, a.id).stuck, 0);
+            return (
+              <li key={c.id}>
+                <Link to={`/teacher/classes/${c.id}`} className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft">
+                  <span className="block text-sm text-ink-2">{c.grade}</span>
+                  <span className="block font-display text-3xl font-black">{c.name}</span>
+                  <span className="mt-2 block text-sm">{c.studentCount} students · {live.length} live assignments{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** A class: its roster (attendance lands here next) and its work in progress. */
+export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
+  const s = useStore();
+  const { classId = "" } = useParams();
+  const c = myClasses(s).find((x) => x.id === classId);
+  if (!c) return <Empty title="Not one of your classes" />;
+  const students = s.students.filter((x) => x.classId === classId);
+  const live = s.assignments.filter((a) => a.classId === classId && a.state === "published").sort((a, b) => a.dueAt - b.dueAt);
+  return (
+    <>
+      <p className="mb-2"><Link to="/teacher/classes" className="inline-flex items-center text-sm underline">← Classes</Link></p>
+      <PageHeader kicker={c.grade} title={c.name} />
+      <Tabs items={[[`/teacher/classes/${classId}`, "Roster"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
+      {tab === "roster" ? (
+        students.length === 0 ? <Empty title="No students on the roster yet" /> : (
+          <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
+            {students.map((st) => {
+              const w = s.workItems.filter((x) => x.studentId === st.id && live.some((a) => a.id === x.assignmentId));
+              const stuck = w.filter((x) => x.state === "blocked").length;
+              return (
+                <li key={st.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <span className="font-semibold">{st.name}{!st.linked && <span className="ml-2 text-xs font-normal text-pen">not on Telegram</span>}</span>
+                  <span className="text-sm text-ink-2">{w.filter((x) => x.state === "completed").length}/{w.length} done{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : (
+        live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />
+      )}
+    </>
+  );
+}
+
+function AssignmentList({ s, list }: { s: State; list: State["assignments"] }) {
+  return (
+    <ul className="space-y-3">
+      {list.map((a) => {
+        const n = counts(s, a.id);
+        return (
+          <li key={a.id}>
+            <Link to={`/teacher/work/${a.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+              <span><span className="block text-sm text-ink-2">{s.classes.find((c) => c.id === a.classId)?.name} · {a.subject}</span><span className="block font-semibold">{a.title}</span><span className="text-sm text-ink-2">Due {fmtDue(a.dueAt)}</span></span>
+              <span className="flex flex-wrap gap-2 text-sm">
+                {n.stuck > 0 && <Tag tone="pen">{n.stuck} stuck</Tag>}
+                {n.toMark > 0 && <Tag tone="bus">{n.toMark} to mark</Tag>}
+                <Tag>{n.done}/{n.total} done</Tag>
+              </span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function WorkHeader() {
+  const s = useStore();
+  const briefs = s.proposals.filter((p) => p.requestedBy === meId(s) && (p.state === "pending" || p.state === "needs_clarification")).length;
+  return (
+    <>
+      <PageHeader title="Academic work"><LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton></PageHeader>
+      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs]]} />
+    </>
+  );
+}
+
+export function TeacherWork() {
+  const s = useStore();
+  const list = mine(s).sort((a, b) => a.dueAt - b.dueAt);
+  return (
+    <>
+      <WorkHeader />
+      {list.length === 0 ? <Empty title="Nothing published yet">Forward a brief to @hallpass_aibot, or create one here.</Empty> : <AssignmentList s={s} list={list} />}
+    </>
+  );
+}
+
+/** Students who said they're stuck, newest first. Doubts join this list when that API lands. */
+export function TeacherInbox() {
+  const s = useStore();
+  const workIds = new Set(mine(s).map((a) => a.id));
+  const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  return (
+    <>
+      <PageHeader title="Inbox" />
+      {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
+        <ul className="space-y-3">
+          {stuck.map((w) => {
+            const st = s.students.find((x) => x.id === w.studentId), a = s.assignments.find((x) => x.id === w.assignmentId)!;
+            return (
+              <li key={w.id}>
+                <Link to={`/teacher/work/${a.id}`} className="block rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+                  <span className="flex flex-wrap items-baseline justify-between gap-2"><span className="font-semibold">{st?.name ?? "A student"}</span><span className="text-xs text-ink-2">{ago(w.lastActivityAt)}</span></span>
+                  <span className="block text-sm text-ink-2">{s.classes.find((c) => c.id === a.classId)?.name} · {a.subject}: {a.title}</span>
+                  {w.blockedReason && <span className="mt-1 block text-pen">“{w.blockedReason}”</span>}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </>
   );
 }
