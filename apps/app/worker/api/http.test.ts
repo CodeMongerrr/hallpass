@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
-import type { Me, Whereabouts } from "./types";
+import type { AssignmentSummary, GuardianChild, Me, Whereabouts } from "./types";
 
 // The real Hono API over the seeded D1: Better Auth sign-in, cookie session, scoped endpoints.
 let env: Awaited<ReturnType<typeof testDb>>;
@@ -70,5 +70,116 @@ describe("HTTP API on the seed", () => {
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
     expect(me).toMatchObject({ user: { role: "admin" }, school: { name: "New School" } });
     expect(await (await call("/classes", { headers: { cookie } })).json()).toEqual([]);
+  });
+});
+
+describe("Idempotency-Key", () => {
+  const json = (cookie: string, key: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    return { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text };
+  };
+
+  it("replays a repeated submission instead of storing it twice", async () => {
+    const cookie = await signIn("riya@hallpass.test");
+    const send = () => {
+      const form = new FormData();
+      form.set("text", "my answers");
+      return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": "sub-key-0001", "content-length": "200" }, body: form });
+    };
+    const first = await send();
+    expect(first.status).toBe(201);
+    const again = await send();
+    expect(again.status).toBe(201);
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    expect(await again.json()).toEqual(await first.json());
+    expect(await env.d1.prepare("SELECT count(*) AS n FROM submissions WHERE work_item_id = 'wi_riya_fr'").first()).toEqual({ n: 1 });
+  });
+
+  it("rejects the same key with a different body, and keys are per user and route", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const a = { classId: "cls_7b", title: "Idem test", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" };
+    const first = await call("/assignments", json(cookie, "asg-key-0001", a));
+    expect(first.status).toBe(201);
+    expect((await call("/assignments", json(cookie, "asg-key-0001", a))).headers.get("idempotent-replayed")).toBe("true");
+    const other = await call("/assignments", json(cookie, "asg-key-0001", { ...a, title: "Changed" }));
+    expect(other.status).toBe(422);
+    expect(await other.json()).toMatchObject({ code: "idempotency_key_reused" });
+    expect(await env.d1.prepare("SELECT count(*) AS n FROM assignments WHERE title = 'Idem test'").first()).toEqual({ n: 1 });
+    const das = await signIn("das@hallpass.test");
+    expect((await call("/assignments", json(das, "asg-key-0001", { ...a, classId: "cls_8a" }))).status).toBe(201); // same key, another user
+  });
+
+  it("replays registration without creating a second school", async () => {
+    const body = { schoolName: "Idem School", adminName: "Head", email: "idem@new.test", password: "longenough1", turnstileToken: "x" };
+    const text = JSON.stringify(body);
+    const send = () => call("/register", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "reg-key-0001", "content-length": String(text.length) }, body: text });
+    const first = await send();
+    const again = await send();
+    expect(again.status).toBe(201);
+    expect(await again.json()).toEqual(await first.json());
+    expect(await env.d1.prepare("SELECT count(*) AS n FROM schools WHERE name = 'Idem School'").first()).toEqual({ n: 1 });
+  });
+
+  it("refuses a keyed write with no Content-Length, frees the key after a conflict, and recovers an abandoned claim", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const noLen = await call("/assignments", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": "nolen-key-01" }, body: "{}" });
+    expect(noLen.status).toBe(400);
+    // A 409 is not stored: the same key runs again.
+    const t1 = await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }));
+    expect(t1.status).toBe(409);
+    expect((await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }))).headers.get("idempotent-replayed")).toBeNull();
+    // A claim left pending by a dead request blocks for ten minutes only.
+    await env.d1.prepare("INSERT INTO idempotency_keys (scope, route, key, body_hash, token, created_at) VALUES ('usr_rao', 'POST /api/assignments', 'stale-key-01', 'x', 'dead', ?)").bind(Date.now() - 11 * 60_000).run();
+    const a = { classId: "cls_7b", title: "After stale", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" };
+    expect((await call("/assignments", json(cookie, "stale-key-01", a))).status).toBe(201);
+  });
+
+  it("never stores or replays an invite code", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const a = await call("/invites", json(cookie, "inv-key-0001", { role: "student", studentId: "stu_aarav" }));
+    const b = await call("/invites", json(cookie, "inv-key-0001", { role: "student", studentId: "stu_aarav" }));
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect(b.headers.get("idempotent-replayed")).toBeNull();
+    const [ca, cb] = [((await a.json()) as { code: string }).code, ((await b.json()) as { code: string }).code];
+    expect(ca).not.toBe(cb);
+    const stored = await env.d1.prepare("SELECT count(*) AS n FROM idempotency_keys WHERE response LIKE ? OR response LIKE ?").bind(`%${ca}%`, `%${cb}%`).first();
+    expect(stored).toEqual({ n: 0 });
+  });
+
+  it("replays a repeated demo request", async () => {
+    const body = { name: "Kavya Rao", school: "Sunrise Public School", role: "principal", phone: "+91 98450 12345", turnstileToken: "x" };
+    const text = JSON.stringify(body);
+    const send = () => call("/demo-requests", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "demo-key-001", "content-length": String(text.length) }, body: text });
+    const first = await send();
+    const again = await send();
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    const { id } = (await first.json()) as { id: string };
+    expect((await again.json()) as { id: string }).toEqual({ id });
+  });
+});
+
+describe("guardian and assignment views", () => {
+  it("gives a guardian the plain projection only", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const w = (await (await call("/work/wi_riya_dec", { headers: { cookie } })).json()) as Record<string, unknown>;
+    expect(w).toMatchObject({ view: "guardian", childFirstName: "Riya", title: "Decimals practice", state: "revision_requested" });
+    expect(Object.keys(w)).not.toEqual(expect.arrayContaining(["blockedReason"]));
+    expect(JSON.stringify(w)).not.toMatch(/Sharma|line up the decimal|Done all 15/);
+    expect((await call("/work/wi_riya_dec/submissions", { headers: { cookie } })).status).toBe(403);
+    expect((await call("/work/wi_aarav_fr", { headers: { cookie } })).status).toBe(403);
+    expect((await (await call("/guardian/children", { headers: { cookie } })).json()) as GuardianChild[]).toEqual([{ studentId: "stu_riya", firstName: "Riya", classId: "cls_7b", className: "7-B" }]);
+    expect((await call("/guardian/children", { headers: { cookie: await signIn("rao@hallpass.test") } })).status).toBe(403);
+  });
+
+  it("hides unpublished work from guardians", async () => {
+    await env.d1.prepare("INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wi_riya_draft', 'sch_demo', 'asg_ratios', 'stu_riya', 'assigned')").run();
+    const cookie = await signIn("sunita@hallpass.test");
+    expect((await call("/work/wi_riya_draft", { headers: { cookie } })).status).toBe(404);
+  });
+
+  it("names who created each assignment", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const list = (await (await call("/assignments?classId=cls_7b", { headers: { cookie } })).json()) as AssignmentSummary[];
+    expect(list.find((a) => a.id === "asg_fractions")!.createdBy).toEqual({ id: "usr_rao", name: "Ms. Rao" });
   });
 });
