@@ -323,3 +323,17 @@ describe("assignment audience", { timeout: 45_000 }, () => { // three scrypt sig
     expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: "Empty", studentIds: [] })).status).toBe(400);
   });
 });
+describe("briefs over HTTP", SLOW, () => {
+  it("reads a pasted brief through the harness and leaves it for review, never published", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const text = JSON.stringify({ classId: "cls_7b", text: "Fractions worksheet for 7-B. Do Q1 to Q10. Hand in by Friday." });
+    const r = await call("/briefs", { method: "POST", headers: { cookie, "content-type": "application/json", "content-length": String(text.length) }, body: text });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    const b = (await (await call(`/briefs/${id}`, { headers: { cookie } })).json()) as { state: string; classId: string; assignmentId: string | null };
+    expect(["needs_input", "ready", "failed"]).toContain(b.state);
+    expect(b).toMatchObject({ classId: "cls_7b", assignmentId: null });
+    expect((await call(`/briefs/${id}`, { headers: { cookie: await signIn("das@hallpass.test") } })).status).toBe(403);
+  });
+});
+
