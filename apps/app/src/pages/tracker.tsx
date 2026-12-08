@@ -10,23 +10,23 @@ import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../u
 
 type Status = TeacherStatus | "unknown";
 const STATUS: Record<Status, { label: string; fill: string; text: string }> = {
-  in_room: { label: "In class", fill: "#ffc41f", text: "#151515" },
-  free: { label: "Free", fill: "#dcf1e3", text: "#1d7a46" },
-  on_duty: { label: "On duty", fill: "#dde8f8", text: "#1f5fbf" },
-  off_campus: { label: "Off campus", fill: "#e7e3da", text: "#4a4740" },
-  on_leave: { label: "On leave", fill: "#fde4e1", text: "#c8201a" },
-  unknown: { label: "Unknown", fill: "#ffffff", text: "#4a4740" },
+  in_room: { label: "In class", fill: "var(--hp-yellow)", text: "var(--hp-on-yellow)" },
+  free: { label: "Free", fill: "var(--hp-success-soft)", text: "var(--hp-success)" },
+  on_duty: { label: "On duty", fill: "var(--hp-info-soft)", text: "var(--hp-info)" },
+  off_campus: { label: "Off campus", fill: "#e7e3da", text: "var(--hp-ink-muted)" },
+  on_leave: { label: "On leave", fill: "var(--hp-pen-soft)", text: "var(--hp-pen)" },
+  unknown: { label: "Unknown", fill: "#ffffff", text: "var(--hp-ink-muted)" },
 };
 const ROOM_FILL: Record<Room["kind"], string> = { classroom: "#ffffff", lab: "#f4f9ff", staff: "#fff8e1", office: "#f7f3ea", hall: "#fbf8f1", ground: "#eef6e8", other: "#f7f3ea" };
 
 /** Shape carries the status as well as colour, so it reads in greyscale. */
 function Marker({ status, x, y, r }: { status: Status; x: number; y: number; r: number }) {
-  const { fill } = STATUS[status], common = { fill, stroke: "#151515", strokeWidth: 2.5 };
+  const { fill } = STATUS[status], common = { fill, stroke: "var(--hp-ink)", strokeWidth: 2.5 };
   switch (status) {
     case "free": return <rect x={x - r} y={y - r} width={r * 2} height={r * 2} rx={4} {...common} />;
     case "on_duty": return <polygon points={`${x},${y - r * 1.25} ${x + r * 1.25},${y} ${x},${y + r * 1.25} ${x - r * 1.25},${y}`} {...common} />;
     case "off_campus": return <polygon points={`${x},${y - r * 1.2} ${x + r * 1.15},${y + r * 0.9} ${x - r * 1.15},${y + r * 0.9}`} {...common} />;
-    case "on_leave": return <><circle cx={x} cy={y} r={r} {...common} /><path d={`M${x - r * 0.7} ${y - r * 0.7}L${x + r * 0.7} ${y + r * 0.7}`} stroke="#c8201a" strokeWidth={3} /></>;
+    case "on_leave": return <><circle cx={x} cy={y} r={r} {...common} /><path d={`M${x - r * 0.7} ${y - r * 0.7}L${x + r * 0.7} ${y + r * 0.7}`} stroke="var(--hp-pen)" strokeWidth={3} /></>;
     default: return <circle cx={x} cy={y} r={r} {...common} strokeDasharray={status === "unknown" ? "4 3" : undefined} />;
   }
 }
@@ -153,8 +153,8 @@ export function Tracker() {
             <rect width="1000" height="600" fill="url(#grid)" />
             {buildingBoxes.map((bb) => bb && (
               <g key={bb.b.id}>
-                <rect x={bb.x} y={bb.y} width={bb.w} height={bb.h} fill="none" stroke="#151515" strokeWidth="3" rx="6" />
-                <text x={bb.x + 8} y={bb.y + bb.h + 18} fontFamily="IBM Plex Mono" fontSize="13" fill="#4a4740">{bb.b.name.toUpperCase()}</text>
+                <rect x={bb.x} y={bb.y} width={bb.w} height={bb.h} fill="none" stroke="var(--hp-ink)" strokeWidth="3" rx="6" />
+                <text x={bb.x + 8} y={bb.y + bb.h + 18} fontFamily="IBM Plex Mono" fontSize="13" fill="var(--hp-ink-muted)">{bb.b.name.toUpperCase()}</text>
               </g>
             ))}
             {floorRooms.map((r) => {
@@ -162,8 +162,8 @@ export function Tracker() {
               const cols = Math.max(1, Math.floor((r.w - 12) / 56));
               return (
                 <g key={r.id}>
-                  <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={ROOM_FILL[r.kind]} stroke="#151515" strokeWidth="1.5" rx="3" />
-                  <text x={r.x + 8} y={r.y + 20} fontFamily="Archivo" fontWeight="800" fontSize="17" fill="#151515">{r.name}</text>
+                  <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={ROOM_FILL[r.kind]} stroke="var(--hp-ink)" strokeWidth="1.5" rx="3" />
+                  <text x={r.x + 8} y={r.y + 20} fontFamily="Archivo" fontWeight="800" fontSize="17" fill="var(--hp-ink)">{r.name}</text>
                   {here.map((p, i) => {
                     const t = s.teachers.find((x) => x.id === p.teacherId)!;
                     const cx_ = r.x + 34 + (i % cols) * 56, cy_ = r.y + 60 + Math.floor(i / cols) * 56;
@@ -171,10 +171,10 @@ export function Tracker() {
                     return (
                       <g key={p.teacherId} role="button" tabIndex={0} aria-label={`${t.name}, ${STATUS[p.status].label}, ${r.name}, ${sourceText(p, now)}`}
                         onClick={() => setSelected(p.teacherId)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setSelected(p.teacherId)} className="cursor-pointer outline-none [&:focus-visible>circle:last-of-type]:stroke-sky">
-                        {fresh && <circle cx={cx_} cy={cy_} r={23} fill="none" stroke="#1d7a46" strokeWidth="2" className="live-ring" />}
+                        {fresh && <circle cx={cx_} cy={cy_} r={23} fill="none" stroke="var(--hp-success)" strokeWidth="2" className="live-ring" />}
                         <Marker status={p.status} x={cx_} y={cy_} r={22} />
-                        {p.source === "timetable" && <circle cx={cx_} cy={cy_} r={27} fill="none" stroke="#151515" strokeWidth="1.5" strokeDasharray="4 3" />}
-                        {selected === p.teacherId && <circle cx={cx_} cy={cy_} r={30} fill="none" stroke="#1f5fbf" strokeWidth="4" />}
+                        {p.source === "timetable" && <circle cx={cx_} cy={cy_} r={27} fill="none" stroke="var(--hp-ink)" strokeWidth="1.5" strokeDasharray="4 3" />}
+                        {selected === p.teacherId && <circle cx={cx_} cy={cy_} r={30} fill="none" stroke="var(--hp-info)" strokeWidth="4" />}
                         <text x={cx_} y={cy_ + 6} textAnchor="middle" fontFamily="Archivo" fontWeight="800" fontSize="16" fill={STATUS[p.status].text} pointerEvents="none">{t.initials}</text>
                       </g>
                     );
@@ -187,8 +187,8 @@ export function Tracker() {
             {(["in_room", "free", "on_duty", "off_campus", "on_leave"] as const).map((k) => (
               <li key={k} className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><Marker status={k} x={12} y={12} r={8} /></svg>{STATUS[k].label}</li>
             ))}
-            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="10" fill="none" stroke="#151515" strokeDasharray="3 3" /></svg>From timetable</li>
-            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="9" fill="none" stroke="#1d7a46" strokeWidth="2" /></svg>Checked in</li>
+            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="10" fill="none" stroke="var(--hp-ink)" strokeDasharray="3 3" /></svg>From timetable</li>
+            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="9" fill="none" stroke="var(--hp-success)" strokeWidth="2" /></svg>Checked in</li>
           </ul>
         </Card>
 

@@ -45,7 +45,10 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     throw new ApiProblem("Can't reach the school server. Check your connection and try again.", 0, "network");
   }
   if (!res.ok) throw await toApiProblem(res);
-  return (res.status === 204 ? undefined : await res.json()) as T;
+  if (res.status === 204) return undefined as T;
+  // A route that doesn't exist yet falls through to the SPA's index.html: say so instead of a JSON parse error.
+  if (!res.headers.get("Content-Type")?.includes("json")) throw new ApiProblem("The server sent something we didn't expect.", res.status, "bad_response");
+  return (await res.json()) as T;
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -58,7 +61,7 @@ export async function mockRequest<T>(fn: () => T, ms = 350): Promise<T> {
 }
 
 // randomUUID needs a secure context; phones testing over a LAN IP on http don't have one.
-const newKey = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+export const newKey = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
 
 /**
  * A write from a form. One Idempotency-Key per submit: retrying the same payload after a failure reuses it,

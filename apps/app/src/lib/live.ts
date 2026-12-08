@@ -36,8 +36,8 @@ export function useLive(schoolId: string | undefined) {
         clearInterval(ping);
         if (stopped) return;
         // No session or no live route yet (mock mode): say so, keep retrying quietly.
-        // A socket that was live and dropped stays "reconnecting"; "demo" only means it never connected.
-        actions.setLive(opened || attempt < 2 ? "closed" : "mock");
+        // "Reconnecting" only after a live socket dropped; one that never connected ends as "demo".
+        actions.setLive(opened ? "closed" : attempt < 2 ? "connecting" : "mock");
         retry = setTimeout(connect, backoff(attempt++));
       };
     };

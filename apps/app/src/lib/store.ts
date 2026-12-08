@@ -14,7 +14,6 @@ const initial = {
   checkins: seed.checkins, coverApprovals: {} as Record<string, string>,
   me: loadMe(),
   liveStatus: "connecting" as "connecting" | "open" | "closed" | "mock",
-  deadLetters: seed.deadLetters,
   // School data load. `at` is when the shown data was last fetched; null until the first load.
   sync: { status: "loading" as "loading" | "ready" | "error", error: null as ApiProblem | null, at: null as number | null },
 };
@@ -61,16 +60,6 @@ export const actions = {
       if (seq !== loadSeq) return;
       set((s) => ({ sync: { ...s.sync, status: "error", error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the school.", 0, "internal") } }));
     }
-  },
-  retryDelivery(id: string) {
-    set((s) => {
-      const d = s.deadLetters.find((x) => x.id === id);
-      if (!d) return {}; // already retried
-      return {
-        deadLetters: s.deadLetters.filter((x) => x.id !== id),
-        audit: [log({ correlationId: d.correlationId, actorKind: "user", actorName: myName(s), action: "outbox.redrive", outcome: "ok", channel: "web", detail: `${d.kind} to ${d.recipient}` }), ...s.audit],
-      };
-    });
   },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 

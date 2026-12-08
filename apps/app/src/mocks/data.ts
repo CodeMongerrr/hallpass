@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  DeadLetter, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -256,8 +256,8 @@ export const demoAccounts = {
 };
 export const TIME = { MIN, HOUR, DAY };
 
-export const deadLetters: DeadLetter[] = [
-  { id: "dl_1", queue: "outbox", channel: "telegram", kind: "Guardian digest", recipient: "Parent of Ishaan Gupta (7-B)", error: "403 Forbidden: bot was blocked by the user", attempts: 8, failedAt: NOW - 3 * HOUR, correlationId: "cor_d1a930" },
-  { id: "dl_2", queue: "outbox", channel: "telegram", kind: "Reminder (T-24h)", recipient: "Reyansh Kumar (7-B)", error: "400 Bad Request: chat not found", attempts: 8, failedAt: NOW - 50 * MIN, correlationId: "cor_c90d12" },
-  { id: "dl_3", queue: "inbound", channel: "telegram", kind: "Photo submission", recipient: "from Tara Fernandes (7-B)", error: "502 from file download after 5 tries", attempts: 5, failedAt: NOW - 18 * MIN, correlationId: "cor_77e01b" },
+export const deadItems: DeadItem[] = [
+  { kind: "outbox", id: "ob_91a", status: "dead", attempts: 8, error: "403 Forbidden: bot was blocked by the user", correlationId: "cor_d1a930", at: new Date(NOW - 3 * HOUR).toISOString() },
+  { kind: "outbox", id: "ob_77c", status: "dead", attempts: 8, error: "400 Bad Request: chat not found", correlationId: "cor_c90d12", at: new Date(NOW - 50 * MIN).toISOString() },
+  { kind: "inbound", id: "in_3f2", status: "failed", attempts: 5, error: "fetch file: 502 Bad Gateway", correlationId: "cor_77e01b", at: new Date(NOW - 18 * MIN).toISOString() },
 ];

@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
-import { mockWrite, useMutation } from "../lib/api";
+import { ApiProblem, MOCK, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 
-import { SUBJECTS, dailyBudgetUsd } from "../mocks/data";
-import type { AuditEvent, Policy } from "../mocks/types";
+import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
+import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
 
@@ -74,26 +74,83 @@ function CostMeter({ s }: { s: State }) {
   );
 }
 
-/** Messages that used up their retries (the DLQ). Retry puts one back on its queue under the same idempotency key. */
-function FailedDeliveries({ s }: { s: State }) {
-  const m = useMutation(mockWrite("POST /api/ops/dlq/:id/retry", actions.retryDelivery));
+/** Turn a provider error into what an admin can act on; the raw text stays one click away. */
+export function plainError(raw: string) {
+  const r = raw.toLowerCase();
+  if (r.includes("blocked by the user")) return "The person blocked the bot, so Telegram won't deliver to them. Ask them to unblock @hallpass_aibot, then retry.";
+  if (r.includes("chat not found") || r.includes("unknown channel")) return "That chat is gone or the bot was removed from it. Re-link the student or group, then retry.";
+  if (r.includes("kicked") || r.includes("not a member")) return "The bot was removed from that group. Add it back as admin, then retry.";
+  if (r.includes("429") || r.includes("too many requests")) return "The platform asked us to slow down. A retry now usually works.";
+  if (/\b5\d\d\b/.test(r) || r.includes("timeout") || r.includes("timed out")) return "The other service didn't answer. A retry usually works.";
+  if (r.includes("401") || r.includes("unauthorized")) return "Our bot token was refused. Check the channel settings before retrying.";
+  return "It couldn't be delivered.";
+}
+
+const deadKey = (d: DeadItem) => `${d.kind}/${d.id}`;
+
+/** Dead letters from GET /ops/dead. Retry removes the row at once and puts it back if the call fails. */
+function FailedDeliveries() {
+  const syncAt = useStore().sync.at;
+  const [items, setItems] = useState<DeadItem[] | null>(null);
+  const [demo, setDemo] = useState(false);
+  const [loadError, setLoadError] = useState<ApiProblem | null>(null);
+  const [retryError, setRetryError] = useState<ApiProblem | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const keys = useRef(new Map<string, string>()); // one Idempotency-Key per row, kept across failed retries
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      setItems((await api<{ items: DeadItem[] }>("/ops/dead")).items); setDemo(false);
+    } catch (e) {
+      // shortcut: the mock sign-in has no real admin session, so the endpoint refuses; show seeded rows marked as demo.
+      if (MOCK) { setItems((cur) => cur ?? deadItems); setDemo(true); }
+      else setLoadError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load failed deliveries.", 0, "internal"));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load, syncAt]); // refetch whenever school data refetches (sign-in, reconnect)
+
+  const retry = async (d: DeadItem) => {
+    const k = deadKey(d);
+    if (busy) return;
+    const idemKey = keys.current.get(k) ?? newKey();
+    keys.current.set(k, idemKey);
+    setBusy(k); setRetryError(null);
+    setItems((xs) => xs?.filter((x) => deadKey(x) !== k) ?? null);
+    try {
+      if (demo) await mockRequest(() => undefined);
+      else await api(`/ops/dead/${d.kind}/${encodeURIComponent(d.id)}/retry`, { method: "POST", idemKey });
+      keys.current.delete(k);
+    } catch (e) {
+      setItems((xs) => [d, ...(xs ?? []).filter((x) => deadKey(x) !== k)].sort((a, b) => b.at.localeCompare(a.at)));
+      setRetryError(e instanceof ApiProblem ? e : new ApiProblem("Retry failed.", 0, "internal"));
+    } finally { setBusy(null); }
+  };
+
+  const n = items?.length ?? 0;
   return (
-    <Card className={cx("mt-6 p-5", s.deadLetters.length > 0 && "border-pen")}>
+    <Card className={cx("mt-6 p-5", n > 0 && "border-pen")}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-extrabold">Failed deliveries <span className="text-pen tabular-nums">{s.deadLetters.length}</span></h2>
-        <p className="text-sm text-ink-2">Gave up after their retries. Fix the cause, then retry.</p>
+        <h2 className="text-lg font-extrabold">Failed deliveries {items && <span className="text-pen tabular-nums">{n}</span>} {demo && <Tag>demo data</Tag>}</h2>
+        <p className="text-sm text-ink-2">These gave up after their retries. Fix the cause, then retry.</p>
       </div>
-      {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
-      {s.deadLetters.length === 0 && <p className="mt-2 text-ink-2">All messages delivered. Nothing is waiting on a retry.</p>}
+      {loadError && <div className="mt-3"><ProblemNotice compact problem={loadError} onRetry={() => void load()} /></div>}
+      {retryError && <div className="mt-3"><ProblemNotice compact problem={{ ...retryError, title: `Retry didn't go through, so the message is back in the list. ${retryError.title}` }} /></div>}
+      {items === null && !loadError && <p className="mt-2 text-ink-2" aria-busy="true">Loading…</p>}
+      {items?.length === 0 && <p className="mt-2 text-ink-2">All messages delivered. Nothing is waiting on a retry.</p>}
       <ul className="mt-3 divide-y divide-rule">
-        {s.deadLetters.map((d) => (
-          <li key={d.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-            <div className="min-w-0">
-              <p className="font-semibold">{d.kind} <span className="font-normal text-ink-2">· {d.recipient}</span></p>
-              <p className="text-sm text-pen">{d.error}</p>
-              <p className="text-xs text-ink-2">{d.queue} · {d.attempts} tries · {ago(d.failedAt)} · <Link className="underline" to={`/admin/audit/${d.correlationId}`}>{d.correlationId}</Link></p>
+        {items?.map((d) => (
+          <li key={deadKey(d)} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold">{plainError(d.error)}</p>
+              <details className="text-sm text-ink-2"><summary className="tight inline-flex min-h-11 cursor-pointer items-center">What the platform said</summary><code className="font-mono break-all">{d.error}</code></details>
+              <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
+                <span>{d.kind === "outbox" ? "Outgoing message" : "Incoming message"} · {d.attempts} tries · {ago(Date.parse(d.at))}</span>
+                <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/audit/${d.correlationId}`}>{d.correlationId}</Link>
+                <button type="button" className="min-h-11 px-1 underline" onClick={() => void navigator.clipboard?.writeText(d.correlationId)}>Copy id</button>
+              </p>
             </div>
-            <Button tone="ghost" disabled={m.pending} aria-label={`Retry ${d.kind} to ${d.recipient}`} onClick={() => void m.run(d.id)}>{m.pendingArgs?.[0] === d.id ? "Retrying…" : "Retry"}</Button>
+            <Button tone="ghost" disabled={busy !== null} aria-label={`Retry ${d.kind === "outbox" ? "outgoing" : "incoming"} message ${d.correlationId}`} onClick={() => void retry(d)}>Retry</Button>
           </li>
         ))}
       </ul>
@@ -186,7 +243,7 @@ export function AdminPulse() {
         </Card>
       </div>
 
-      <FailedDeliveries s={s} />
+      <FailedDeliveries />
 
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
         <Card className="p-5">
