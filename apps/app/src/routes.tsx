@@ -6,7 +6,8 @@ import { ProblemNotice } from "./ui/kit";
 import { Allow, Shell, HOME } from "./ui/Shell";
 import { actions, getState } from "./lib/store";
 import { Join, Landing, Login, NotFound, Register } from "./pages/public";
-import { AdminAcademics, AdminAudit, AdminClasses, AdminOperations, AdminOpsAttendance, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster, AdminTrace } from "./pages/admin";
+import { AdminAcademics, AdminClasses, AdminOperations, AdminOpsAttendance, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster } from "./pages/admin";
+import { Activity, ActivityDetails } from "./pages/activity";
 import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
 import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
 import { StudentSchedule } from "./pages/student-schedule";
@@ -41,8 +42,8 @@ export const routes: RouteObject[] = [
     children: [
       ...only(["admin"], [
         ["/admin", <AdminPulse />], ["/admin/people", <AdminClasses />], ["/admin/people/roster", <AdminRoster />],
-        ["/admin/academics", <AdminAcademics />], ["/admin/operations", <AdminOperations />], ["/admin/operations/attendance", <AdminOpsAttendance />], ["/admin/operations/audit", <AdminAudit />],
-        ["/admin/operations/audit/:cid", <AdminTrace />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />],
+        ["/admin/academics", <AdminAcademics />], ["/admin/operations", <AdminOperations />], ["/admin/operations/attendance", <AdminOpsAttendance />], ["/admin/operations/activity", <Activity />],
+        ["/admin/operations/activity/:cid", <ActivityDetails />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />],
       ]),
       ...only(["coordinator"], [
         ["/coordinator", <CoordOverview />], ["/coordinator/teachers", <CoordTeachers />], ["/coordinator/teachers/map", <CoordMap />], ["/coordinator/classes", <CoordClasses />],
@@ -59,7 +60,10 @@ export const routes: RouteObject[] = [
     ],
   },
   // Old addresses from before the navigation change.
-  ...([["/admin/audit", "/admin/operations/audit"], ["/admin/roster", "/admin/people/roster"], ["/admin/classes", "/admin/people"], ["/admin/policy", "/admin/settings"],
+  ...["/admin/audit/:cid", "/admin/operations/audit/:cid"].map((path) => ({
+    path, loader: ({ params }: { params: { cid?: string } }) => redirect(`/admin/operations/activity/${encodeURIComponent(params.cid ?? "")}`),
+  })),
+  ...([["/admin/audit", "/admin/operations/activity"], ["/admin/operations/audit", "/admin/operations/activity"], ["/admin/roster", "/admin/people/roster"], ["/admin/classes", "/admin/people"], ["/admin/policy", "/admin/settings"],
     ["/teacher/new", "/teacher/work/new"], ["/teacher/review", "/teacher/work/briefs"], ["/teacher/briefing", "/teacher"]] as const).map(([from, to]) => ({ path: from, loader: () => redirect(to) })),
   { path: "*", element: <NotFound /> },
 ];

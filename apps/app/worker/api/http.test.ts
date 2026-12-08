@@ -264,6 +264,8 @@ describe("why did this happen", SLOW, () => {
     const cid = denied.headers.get("x-correlation-id")!;
     const row = await env.d1.prepare("SELECT id FROM audit_events WHERE correlation_id = ? AND outcome = 'denied'").bind(cid).first<{ id: string }>();
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toMatchObject([{ actorName: "Ms. Rao", action: "assignment.create", outcome: "denied" }]);
     const r = await call(`/trace/${cid}/why`, { headers: { cookie: admin } });
     expect(r.status).toBe(200);
     const why = (await r.json()) as TraceWhy;
@@ -278,6 +280,8 @@ describe("why did this happen", SLOW, () => {
     const reg = await call("/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ schoolName: "Other School", adminName: "Head", email: "head@other.test", password: "longenough1", turnstileToken: "x" }) });
     const cid = reg.headers.get("x-correlation-id")!;
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toEqual([]);
     expect((await call(`/trace/${cid}/why`, { headers: { cookie: admin } })).status).toBe(404);
   });
 });
@@ -321,6 +325,23 @@ describe("parent language and translations", SLOW, () => {
   });
 });
 
+
+describe("activity paging", { timeout: 45_000 }, () => {
+  it("returns only events older than before, and rejects a bad time", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    for (const title of ["One", "Two", "Three"]) {
+      await call("/assignments", { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ classId: "cls_7b", title, instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" }) });
+      await new Promise((r) => setTimeout(r, 5)); // distinct timestamps
+    }
+    const admin = await signIn("admin@hallpass.test");
+    const all = (await (await call("/audit?limit=500", { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(all.length).toBeGreaterThan(1);
+    const cut = all[Math.floor(all.length / 2)]!.at;
+    const older = (await (await call(`/audit?limit=500&before=${encodeURIComponent(cut)}`, { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(older.every((e) => e.at < cut)).toBe(true);
+    expect((await call("/audit?before=yesterday", { headers: { cookie: admin } })).status).toBe(400);
+  });
+});
 
 
 describe("Roster CSV", () => {

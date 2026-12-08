@@ -5,7 +5,7 @@ import { api } from "./api";
 import { schoolDate } from "./tracker";
 import type { AttendanceConcern, AttendanceRecord, ClassNote, CompleteLessonReq, Lesson, CreateDoubtReq, Doubt, DoubtDetail, DoubtEvent, MarkRes, MarkStudentsReq, MarkTeachersReq } from "../mocks/types";
 import { schoolDays } from "./attendance";
-import type { Assignment, AuditEvent, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
+import type { Assignment, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
 
 /** Screens whose data has no endpoint yet. They show a "not connected yet" state outside demo mode. */
 export const MISSING = {
@@ -40,14 +40,14 @@ export async function loadSchool(me: Me) {
   const weekday = () => new Date(`${schoolDate(me.timezone ?? "Asia/Kolkata")}T12:00:00Z`).getUTCDay() || 7;
   const staff = me.role === "admin" || me.role === "coordinator" || me.role === "teacher";
   const assignments: Assignment[] = [], workItems: WorkItem[] = [], submissions: Submission[] = [], feedback: Feedback[] = [];
-  let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [], audit: AuditEvent[] = [];
+  let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [];
   let rooms: Room[] = [], buildings: T.Building[] = [], timetable: TimetableSlot[] = [], coverRequests: T.CoverRequest[] = [];
   let attendance: AttendanceRecord[] = [], attendanceConcerns: AttendanceConcern[] = [], doubts: Doubt[] = [], lessons: Lesson[] = [], classNotes: ClassNote[] = [];
 
   if (staff) {
-    const [cls, grades, tlist, summaries, ev, rm, bl, tt] = await Promise.all([
+    const [cls, grades, tlist, summaries, rm, bl, tt] = await Promise.all([
       api<T.ClassSummary[]>("/api/classes"), api<T.Grade[]>("/api/grades"), api<T.Teacher[]>("/api/teachers"),
-      api<T.AssignmentSummary[]>("/api/assignments"), api<T.AuditEvent[]>("/api/audit?limit=200").catch(() => []),
+      api<T.AssignmentSummary[]>("/api/assignments"),
       api<T.Room[]>("/api/rooms"), api<T.Building[]>("/api/buildings"), api<T.TimetableSlot[]>(`/api/timetable?weekday=${weekday()}`),
     ]);
     // Teachers may read only their own classes' rosters.
@@ -73,12 +73,6 @@ export async function loadSchool(me: Me) {
         if (!students.some((s) => s.id === w.studentId)) students.push({ id: w.studentId, classId: a.classId, name: w.studentName, linked: true, guardianIds: [] });
       }
     }
-    audit = ev.map((e) => ({
-      id: e.id, correlationId: e.correlationId, at: ms(e.at), actorKind: e.actorKind,
-      actorName: e.actorId ? (tlist.find((t) => t.id === e.actorId)?.name ?? e.actorId) : e.actorKind,
-      action: e.action, resource: e.resourceKind ? `${e.resourceKind}:${e.resourceId ?? ""}` : undefined, outcome: e.outcome,
-      detail: e.detail == null ? undefined : typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail),
-    }));
     rooms = rm; buildings = bl;
     coverRequests = await remote.cover(today(me.timezone)).catch(() => []);
     // Attendance for the last 30 school days, current rows only; concerns are worked out on the server.
@@ -124,7 +118,7 @@ export async function loadSchool(me: Me) {
   }
   return {
     school: { id: me.schoolId, name: me.schoolName ?? "", timezone: me.timezone ?? "Asia/Kolkata", agentPaused: false, dutyStart: me.dutyStart, dutyEnd: me.dutyEnd },
-    classes, teachers, students, assignments, workItems, submissions, feedback, audit,
+    classes, teachers, students, assignments, workItems, submissions, feedback,
     rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests, attendance, attendanceConcerns, doubts, lessons, classNotes,
     // No endpoints yet: empty, and the screens say so.
     proposals: [], policies: [], costDays: [], checkins: [], guardians: [],

@@ -168,6 +168,7 @@ export type StudentWork = {
 // ---------- audit ----------
 export type AuditEvent = {
   id: string; correlationId: string; actorId: string | null; actorKind: "user" | "agent" | "system";
+  actorName?: string | null;
   action: string; resourceKind: string | null; resourceId: string | null;
   outcome: "ok" | "denied" | "failed" | "skipped"; detail: unknown; at: string;
 };
@@ -350,6 +351,33 @@ export type ExtractSection = { id: number; heading: string; chars: number };
 export type DocumentExtract = { documentId: string; sha256: string; extractorVersion: string; cached: boolean; sections: ExtractSection[] };
 // GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
 export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
+
+// ---------- setup, invitations and access changes ----------
+// GET /api/setup -> SetupStatus   admin. The first-run checklist; every step can be left and come back to.
+export type SetupStep = { key: "classes" | "staff" | "students" | "invites"; done: boolean; count: number; missing: string[] };
+export type SetupStatus = { steps: SetupStep[]; complete: boolean };
+
+// GET /api/invites?state= -> InviteRow[]   admin: all; teacher: student and guardian invites for their classes.
+//   Never the code. Creating an invite for the same person and class again revokes the earlier pending one.
+export type InviteState = "pending" | "accepted" | "expired" | "revoked";
+export type InviteRow = { id: string; role: Role; state: InviteState; classId: string | null; className: string | null; studentId: string | null; studentName: string | null; createdAt: string | null; expiresAt: string; usedAt: string | null };
+// POST /api/invites/:id/revoke -> InviteRow
+// GET  /api/invites/preview?code=  public, rate limited -> InvitePreview: the school and what the link is for, no names
+export type InvitePreview = { valid: true; school: string; role: Role; className: string | null; expiresAt: string } | { valid: false; message: string };
+// POST /api/invites/accept { code }  signed in: links this account (same school, same role), e.g. a parent's second child
+export type AcceptInviteReq = { code: string };
+export type AcceptInviteRes = { role: Role; classId: string | null; studentId: string | null };
+
+// Access changes, admin only. Each has a preview that changes nothing (preview: true) and an apply.
+// Work and history stay where they were made: a moved student's old work items keep their class and teacher.
+export type AccessPreview = { gains: { userId: string; name: string; role: Role }[]; loses: { userId: string; name: string; role: Role }[]; pending: { kind: "assignment" | "brief"; id: string; title: string; goesTo: string }[] };
+// POST /api/students/:id/move { classId, preview? } -> AccessPreview
+export type MoveStudentReq = { classId: string; preview?: boolean };
+// POST /api/classes/:id/teachers/:teacherId/remove { preview? } -> AccessPreview   pending drafts stay with the class
+//   (its other teachers, else the admins)
+// PUT  /api/coordinators/:id/grades { gradeIds } -> 204
+// PATCH /api/users/:id/role { role } -> 204   staff roles only; the last admin cannot step down without a successor
+export type SetRoleReq = { role: "admin" | "coordinator" | "teacher" };
 
 // ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
 // States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use
