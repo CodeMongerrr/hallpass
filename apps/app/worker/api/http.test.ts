@@ -40,10 +40,17 @@ describe("HTTP API on the seed", SLOW, () => {
   it("signs a seeded teacher in and serves their scoped data", async () => {
     const cookie = await signIn("rao@hallpass.test");
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
-    expect(me).toMatchObject({ user: { role: "teacher", locationOptIn: false }, school: { name: "Hallpass Demo School", timezone: "Asia/Kolkata", dutyStart: "07:30", dutyEnd: "15:30" } });
+    expect(me).toMatchObject({ user: { role: "teacher", locationOptIn: false }, school: { name: "Lodha World School", timezone: "Asia/Kolkata", dutyStart: "07:30", dutyEnd: "14:00" } });
     expect(me.classIds).toEqual(["cls_7b"]);
     const t = (await (await call("/tracker?at=2026-12-07T09:20:00%2B05:30", { headers: { cookie } })).json()) as Whereabouts[];
     expect(t.find((w) => w.teacherId === "usr_rao")).toMatchObject({ status: "in_class", roomId: "rm_7b", source: "timetable" });
+  });
+
+  it("signs the seeded coordinator in with Grades 7 and 8", async () => {
+    const me = (await (await call("/me", { headers: { cookie: await signIn("coord@hallpass.test") } })).json()) as Me;
+    expect(me.user.role).toBe("coordinator");
+    expect(me.classIds.sort()).toEqual(["cls_7b", "cls_8a"]);
+    expect(me.teacherIds.sort()).toEqual(["usr_das", "usr_khan", "usr_rao"]);
   });
 
   it("denies a student the tracker and blocks cross-site writes", async () => {
