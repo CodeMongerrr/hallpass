@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { BriefList, BriefReview, BriefStart } from "./briefs";
 import { actions, getState, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { AssignmentReminders } from "./reminders";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago, schoolDate } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
-import { DoubtList } from "./doubts";
+import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
 import { resolve, targets, type Audience } from "../lib/audience";
@@ -36,7 +38,7 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 }
 
 /** One assignment's board: who is where, live. Reached from Academic work or a class. */
-export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" }) {
+export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" | "reminders" }) {
   const s = useStore();
   const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
@@ -55,9 +57,10 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
-      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
+      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length], [`/teacher/work/${a.id}/reminders`, "Reminders"]]} />}
+      {a && tab === "reminders" && <AssignmentReminders assignmentId={a.id} />}
       {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
-      {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {tab !== "submissions" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);
@@ -95,7 +98,7 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
 
 export function TeacherReviewList() {
   const s = useStore();
-  if (!DEMO) return <><WorkHeader /><NotYet what="Reviewing briefs read from documents" needs={MISSING.proposals} /></>;
+  if (!DEMO) return <><WorkHeader /><BriefList /></>;
   const mine = s.proposals.filter((p) => p.requestedBy === meId(s));
   return (
     <>
@@ -150,7 +153,7 @@ function CollisionWarning({ classId, due, onMove }: { classId: string; due: numb
 }
 
 export function TeacherReview() {
-  if (!DEMO) return <><PageHeader title="Check what I read" /><NotYet what="Reviewing a parsed brief" needs={MISSING.proposals} /></>;
+  if (!DEMO) return <BriefReview />;
   return <ProposalReview />;
 }
 function ProposalReview() {
@@ -228,9 +231,23 @@ function ProposalReview() {
 const toLocalInput = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60_000); return d.toISOString().slice(0, 16); };
 
 export function TeacherNew() {
+  const [q] = useSearchParams();
+  const fromBrief = !DEMO && q.get("from") === "brief";
+  const tabs = !DEMO && (
+    <div role="group" aria-label="How to start" className="mb-4 flex flex-wrap gap-2">
+      <LinkButton to={`/teacher/work/new?from=brief${q.get("classId") ? `&classId=${encodeURIComponent(q.get("classId")!)}` : ""}`} tone={fromBrief ? "ink" : "ghost"}>Start from a brief</LinkButton>
+      <LinkButton to="/teacher/work/new" tone={fromBrief ? "ghost" : "ink"}>Write an assignment</LinkButton>
+    </div>
+  );
+  if (fromBrief) return <><PageHeader kicker="Upload a PDF, Word file or photo, or paste the text" title="New assignment" />{tabs}<BriefStart classId={q.get("classId") ?? undefined} /></>;
+  return <ManualNew tabs={tabs} prefill={q} />;
+}
+
+/** The manual form; a brief that couldn't be read opens it prefilled from the query string. */
+function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParams }) {
   const s = useStore(), nav = useNavigate();
   const classes = myClasses(s);
-  const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
+  const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === prefill.get("classId"))?.id ?? classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
   const [audience, setAudience] = useState<Audience>({ mode: "class" });
   const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   const [stale, setStale] = useState("");
@@ -254,13 +271,14 @@ export function TeacherNew() {
   }, [m.error]);
   // Default to the busiest upcoming day so the collision warning shows in the demo.
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
-  const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
-  const [title, setTitle] = useState("");
+  const [due, setDue] = useState(() => { const p = Date.parse(prefill.get("dueAt") ?? ""); if (p) return p; const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
+  const [title, setTitle] = useState(prefill.get("title") ?? "");
   const [subject, setSubject] = useState<string>("Science");
-  const [instructions, setInstructions] = useState("");
+  const [instructions, setInstructions] = useState(prefill.get("instructions") ?? "");
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
+      {tabs}
       <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await publish()) nav("/teacher/work"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -635,8 +653,7 @@ export function TeacherInbox() {
   return (
     <>
       <PageHeader title="Inbox" />
-      <h2 className="mb-3 text-xl font-black">Doubts</h2>
-      <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" />
+      <TriageInbox doubts={s.doubts.filter((d) => classIds.has(d.classId))} classes={myClasses(s)} />
       <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">

@@ -360,7 +360,8 @@ export type Brief = {
 // POST /api/briefs { classId, documentId? | text? } -> Brief (reading; the read runs in the background)
 //   documentId from POST /api/classes/:id/documents (PDF, DOCX, photo); text for a pasted brief (max 20,000 chars).
 export type CreateBriefReq = { classId: string; documentId?: string; text?: string };
-// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief
+// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief & { source }
+//   source: the brief's text (pasted, or read from the file; at most 20,000 characters) for the excerpt view.
 // POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
 // PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
 export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };

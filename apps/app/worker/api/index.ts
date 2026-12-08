@@ -7,6 +7,7 @@ import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
@@ -355,16 +356,23 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
 
+// Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
+api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));
+api.post("/reminders/preview", async (c) => c.json(await staffRun(c.env, c.var.actor, true, c.get("correlationId"))));
+api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor, false, c.get("correlationId"))));
+
 // ---------- briefs ----------
 // Text comes from the cached document extract (Workers AI once per file); the harness reads the brief's fields from
 // it, passed in as plain text so nothing is converted twice. Document text is only ever data for the parser.
 function briefReader(c: C) {
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
-  const extract = async (text: string) => {
+  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
     const timezone = (await c.var.repo.me()).school.timezone;
     const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
-    return h.extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
   };
   return (id: string) => c.var.repo.readBrief(id, convert, extract);
 }

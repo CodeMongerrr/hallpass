@@ -1,7 +1,7 @@
 // Cron every 15 min (and /ops/run for the demo): reminder sweep, 07:30 teacher briefing, stale check-ins.
 // Every reminder decision is a reminder_decisions row, skips included, unique per (work item, rule, slot),
 // so a rerun or a double click cannot send twice and "why didn't she get a reminder?" has an answer.
-import type { WorkState } from "@hallpass/core";
+import { ForbiddenError, NotFoundError, can, type Action, type Actor, type WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
 import { actsAs } from "../channels/persona";
 import type { ReminderSettings } from "../api/types";
@@ -9,7 +9,8 @@ import type { ReminderSettings } from "../api/types";
 const H = 3_600_000;
 
 // Every step is a policy field (policies.ladder); these are the defaults when a school has none.
-export type Ladder = { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean };
+// guardianApproval: a family message waits for a teacher's approval (default on; only an explicit false turns it off).
+export type Ladder = { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean; guardianApproval?: boolean };
 export const DEFAULT_LADDER: Ladder = { firstNudgeH: 48, secondNudgeH: 24, guardianOverdueH: 48, guardianBlockedH: 24, guardian: true };
 
 export type Audience = "student" | "teacher" | "guardian";
@@ -92,33 +93,49 @@ async function telegramChat(env: Env, userId: string, schoolId: string) {
 
 const due = (ms: number, tz: string) => new Intl.DateTimeFormat("en-IN", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 
-export type SweepResult = { decisions: number; sent: number; skipped: number };
+// What a run did, or in a dry run would do, by outcome and destination. "queued" is handed to the outbox, never "sent":
+// delivery is reported by the outbox itself.
+export type RunOutcome = "queued" | "held_quiet" | "waiting_approval" | "no_destination";
+export type SweepResult = { decisions: number; sent: number; skipped: number; byOutcome: Record<RunOutcome, Partial<Record<Audience, number>>> };
+// classIds: only these classes (a teacher's own run). dryRun: decide and count, write nothing, send nothing.
+export type SweepOpts = { classIds?: string[]; dryRun?: boolean };
 
-export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: string): Promise<SweepResult> {
-  const out: SweepResult = { decisions: 0, sent: 0, skipped: 0 };
+export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: string, opts: SweepOpts = {}): Promise<SweepResult> {
+  const out: SweepResult = { decisions: 0, sent: 0, skipped: 0, byOutcome: { queued: {}, held_quiet: {}, waiting_approval: {}, no_destination: {} } };
   const schools = (await env.DB.prepare(`SELECT id, timezone FROM schools ${onlySchool ? "WHERE id = ?" : ""}`).bind(...(onlySchool ? [onlySchool] : [])).all<School>()).results;
   const correlationId = `sweep:${new Date(now).toISOString()}`;
   for (const s of schools) {
     // One school's bad timezone or policy must not stop reminders for the others.
-    try { await sweepSchool(env, s, now, correlationId, out); }
+    try { await sweepSchool(env, s, now, correlationId, out, opts); }
     catch (err) { console.error(JSON.stringify({ at: "reminders.sweep", schoolId: s.id, error: (err as Error)?.name, message: String((err as Error)?.message).slice(0, 200) })); }
   }
   return out;
 }
 
-async function sweepSchool(env: Env, s: School, now: number, correlationId: string, out: SweepResult) {
+async function sweepSchool(env: Env, s: School, now: number, correlationId: string, out: SweepResult, opts: SweepOpts) {
   {
     const pol = await policyFor(env, s.id);
     if (!pol.telegramReminders) return;
     const quiet = quietUntil(now, s.timezone, pol.quietStart, pol.quietEnd);
+    // A message to a family waits for a teacher's approval unless the school's policy turns that off.
+    const approval = pol.ladder.guardianApproval !== false;
+    const scoped = opts.classIds ? " AND a.class_id IN (SELECT value FROM json_each(?))" : "";
     const items = (await env.DB.prepare(
       `SELECT w.id, w.student_id AS studentId, w.state, w.last_activity_at AS lastActivityAt, a.id AS assignmentId, a.title, a.due_at AS dueAt,
               a.class_id AS classId, c.name AS className, a.created_by AS teacherId, st.name AS studentName
        FROM work_items w JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id
        JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id JOIN students st ON st.id = w.student_id AND st.school_id = w.school_id
-       WHERE w.school_id = ? AND a.state = 'published' AND (a.due_at BETWEEN ? AND ? OR w.state = 'blocked')`,
-    ).bind(s.id, now - 14 * 24 * H, now + pol.ladder.firstNudgeH * H).all<Item>()).results;
+       WHERE w.school_id = ? AND a.state = 'published' AND (a.due_at BETWEEN ? AND ? OR w.state = 'blocked')${scoped}`,
+    ).bind(s.id, now - 14 * 24 * H, now + pol.ladder.firstNudgeH * H, ...(opts.classIds ? [JSON.stringify(opts.classIds)] : [])).all<Item>()).results;
 
+    const tally = (o: RunOutcome, a: Audience, n = 1) => { out.byOutcome[o][a] = (out.byOutcome[o][a] ?? 0) + n; };
+    // Insert-or-ignore: two sweeps racing both enqueue the same idem key (one send) and one row wins here.
+    const record = async (wi: string, rule: string, slot: string, decision: string, outboxId: string | null) => {
+      if (!opts.dryRun) await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+        .bind(crypto.randomUUID(), s.id, wi, rule, slot, decision, pol.version, outboxId, now).run();
+      out.decisions++;
+      if (outboxId) out.sent++; else out.skipped++;
+    };
     const teacherDigest = new Map<string, { it: Item; rule: string; slot: string }[]>(); // assignment -> overdue students
     for (const it of items) {
       const slot = new Date(it.dueAt).toISOString(); // a new due date re-arms the ladder
@@ -133,38 +150,35 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
           continue;
         } else if (d.audience) {
           const to = d.audience === "student" ? await studentChat(env, it, s.id) : pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
-          if (!to.length) decision = "skip_optout"; // guardian not opted in, or nobody linked on Telegram
-          for (const chatId of to) {
-            outboxId = await enqueue(env, {
-              idemKey: `remind:${it.id}:${d.rule}:${slot}:${chatId}`, schoolId: s.id, correlationId, chatId, notBefore: quiet ?? undefined,
-              payload: { kind: "text", text: message(d.rule, it, due(it.dueAt, s.timezone)) },
-            });
+          if (!to.length) { decision = "skip_optout"; tally("no_destination", d.audience); } // guardian not opted in, or nobody linked on Telegram
+          else if (d.audience === "guardian" && approval) { decision = "pending_approval"; tally("waiting_approval", "guardian"); }
+          else {
+            tally(quiet ? "held_quiet" : "queued", d.audience, to.length);
+            if (!opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, correlationId, it, d.rule, slot, chatId, quiet, s.timezone);
           }
         }
-        // Insert-or-ignore: two sweeps racing both enqueue the same idem key (one send) and one row wins here.
-        await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-          .bind(crypto.randomUUID(), s.id, it.id, d.rule, slot, decision, pol.version, outboxId, now).run();
-        out.decisions++;
-        if (outboxId) out.sent++; else out.skipped++;
+        await record(it.id, d.rule, slot, decision, outboxId);
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
       const first = list[0]!.it;
       const chatId = await telegramChat(env, first.teacherId, s.id);
+      tally(!chatId ? "no_destination" : quiet ? "held_quiet" : "queued", "teacher");
       const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
-      const outboxId = chatId ? await enqueue(env, {
+      const outboxId = chatId && !opts.dryRun ? await enqueue(env, {
         idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId, chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
       }) : null;
-      for (const x of list) {
-        await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-          .bind(crypto.randomUUID(), s.id, x.it.id, x.rule, x.slot, outboxId ? "send" : "skip_optout", pol.version, outboxId, now).run();
-        out.decisions++;
-        if (outboxId) out.sent++; else out.skipped++;
-      }
+      for (const x of list) await record(x.it.id, x.rule, x.slot, chatId ? "send" : "skip_optout", outboxId);
     }
   }
 }
+
+const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, chatId: string, quiet: number | null, tz: string) =>
+  enqueue(env, {
+    idemKey: `remind:${it.id}:${rule}:${slot}:${chatId}`, schoolId, correlationId, chatId, notBefore: quiet ?? undefined,
+    payload: { kind: "text", text: message(rule, it, due(it.dueAt, tz)) },
+  });
 
 async function studentChat(env: Env, it: Item, schoolId: string) {
   const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM students s JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
@@ -252,4 +266,129 @@ async function dutyHours(env: Env, schoolId: string): Promise<[number, number]> 
   const p = await env.DB.prepare(`SELECT * FROM policies WHERE school_id = ? ORDER BY version DESC LIMIT 1`).bind(schoolId).first<{ duty_start?: string | null; duty_end?: string | null }>();
   const ok = (v?: string | null): v is string => !!v && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
   return p && ok(p.duty_start) && ok(p.duty_end) && p.duty_start < p.duty_end ? [hm(p.duty_start), hm(p.duty_end)] : [hm("07:30"), hm("15:30")];
+}
+
+// ---------- staff review: what each student will get and why, approvals, preview and run ----------
+
+const LABEL: Record<string, string> = {
+  first_nudge: "first reminder", second_nudge: "second reminder", overdue: "overdue note",
+  overdue_teacher: "overdue list to you", overdue_guardian: "message to the family", blocked_guardian: "message to the family",
+};
+const STUDENT_RULES = new Set(["first_nudge", "second_nudge", "overdue"]);
+
+// The next rule the ladder will act on for this item, and when (now = on the next run). Rules already decided for
+// this due date are skipped. Pure, so the Reminders tab and the sweep cannot disagree.
+export function nextStep(state: WorkState, dueAt: number, lastActivityAt: number | null, now: number, l: Ladder, done: Set<string> = new Set()) {
+  const ts = [now, dueAt - l.firstNudgeH * H, dueAt - l.secondNudgeH * H, dueAt, dueAt + l.guardianOverdueH * H, (lastActivityAt ?? now) + l.guardianBlockedH * H]
+    .filter((t) => t >= now).sort((a, b) => a - b);
+  for (const t of ts) {
+    const d = decide(state, dueAt, lastActivityAt, t, l).find((x) => x.decision !== "skip_state" && !done.has(x.rule));
+    if (d) return { rule: d.rule, at: t };
+  }
+  return null;
+}
+
+async function audit(env: Env, actor: Actor, correlationId: string, action: string, id: string | null, outcome: "ok" | "denied" | "skipped", detail: object) {
+  await env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, ?, 'user', ?, 'reminder', ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), actor.schoolId, correlationId, actor.userId, action, id, outcome, JSON.stringify(detail), Date.now()).run();
+}
+async function guard(env: Env, actor: Actor, correlationId: string, action: Action, classId: string | undefined, id: string | null) {
+  const d = can(actor, action, { schoolId: actor.schoolId, classId });
+  if (d.allow) return;
+  await audit(env, actor, correlationId, action, id, "denied", { reason: d.reason, classId });
+  throw new ForbiddenError(d.reason);
+}
+
+export type ReminderBucket = "due" | "approval" | "quiet" | "help" | "submitted" | "failed";
+export type ReminderRow = {
+  workItemId: string; studentId: string; studentName: string; state: WorkState; bucket: ReminderBucket;
+  reason: string; nextAt: string | null; decisionId?: string; preview?: string; doubtId?: string | null;
+};
+
+// Academic work -> Assignment -> Reminders: one row per student with the reason beside it.
+export async function assignmentReminders(env: Env, actor: Actor, assignmentId: string, correlationId: string, now = Date.now()): Promise<{ policyVersion: number; rows: ReminderRow[] }> {
+  const a = await env.DB.prepare(`SELECT a.id, a.title, a.due_at AS dueAt, a.class_id AS classId, c.name AS className, sc.timezone FROM assignments a
+    JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id JOIN schools sc ON sc.id = a.school_id WHERE a.id = ? AND a.school_id = ?`)
+    .bind(assignmentId, actor.schoolId).first<{ id: string; title: string; dueAt: number; classId: string; className: string; timezone: string }>();
+  if (!a) throw new NotFoundError("assignment");
+  await guard(env, actor, correlationId, "progress.view", a.classId, assignmentId);
+  const pol = await policyFor(env, actor.schoolId);
+  const slot = new Date(a.dueAt).toISOString();
+  const items = (await env.DB.prepare(`SELECT w.id, w.student_id AS studentId, w.state, w.last_activity_at AS lastActivityAt, w.blocked_doubt_id AS doubtId, st.name AS studentName
+    FROM work_items w JOIN students st ON st.id = w.student_id AND st.school_id = w.school_id WHERE w.assignment_id = ? AND w.school_id = ? ORDER BY st.name`)
+    .bind(a.id, actor.schoolId).all<{ id: string; studentId: string; state: WorkState; lastActivityAt: number | null; doubtId: string | null; studentName: string }>()).results;
+  const decided = (await env.DB.prepare(`SELECT rd.id, rd.work_item_id AS wi, rd.rule, rd.decision, o.status, o.not_before AS notBefore FROM reminder_decisions rd
+    LEFT JOIN outbox o ON o.id = rd.outbox_id WHERE rd.school_id = ? AND rd.slot = ? AND rd.work_item_id IN (SELECT id FROM work_items WHERE assignment_id = ? AND school_id = ?) ORDER BY rd.at`)
+    .bind(actor.schoolId, slot, a.id, actor.schoolId).all<{ id: string; wi: string; rule: string; decision: string; status: string | null; notBefore: number | null }>()).results;
+  const when = (ms: number) => due(ms, a.timezone);
+  const rows = items.map((w): ReminderRow => {
+    const base = { workItemId: w.id, studentId: w.studentId, studentName: w.studentName, state: w.state, nextAt: null };
+    const mine = decided.filter((d) => d.wi === w.id);
+    const pending = mine.find((d) => d.decision === "pending_approval");
+    if (w.state === "submitted" || w.state === "completed") return { ...base, bucket: "submitted", reason: "Handed in. No more reminders." };
+    if (pending) {
+      const it = { ...w, assignmentId: a.id, title: a.title, dueAt: a.dueAt, classId: a.classId, className: a.className, teacherId: "" };
+      return { ...base, bucket: "approval", decisionId: pending.id, preview: message(pending.rule, it, when(a.dueAt)), reason: "A message to the family is waiting for your approval. Nothing goes out until you approve it." };
+    }
+    if (w.state === "blocked") return { ...base, bucket: "help", doubtId: w.doubtId, reason: "Stuck and waiting for help. Reminders are paused until the doubt is answered." };
+    const unlinked = mine.find((d) => d.decision === "skip_optout" && STUDENT_RULES.has(d.rule));
+    const failed = mine.find((d) => d.status === "failed" || d.status === "dead");
+    if (failed) return { ...base, bucket: "failed", reason: "Telegram refused the last message. It is listed under failed deliveries in Operations." };
+    if (unlinked) return { ...base, bucket: "failed", reason: "Not linked on Telegram, so nothing was sent. Share the class join code with them." };
+    const held = mine.find((d) => d.status === "pending" && (d.notBefore ?? 0) > now);
+    if (held) return { ...base, bucket: "quiet", nextAt: new Date(held.notBefore!).toISOString(), reason: `Held for quiet hours until ${when(held.notBefore!)}.` };
+    const nx = nextStep(w.state, a.dueAt, w.lastActivityAt, now, pol.ladder, new Set(mine.map((d) => d.rule)));
+    return { ...base, bucket: "due", nextAt: nx ? new Date(nx.at).toISOString() : null,
+      reason: nx ? `Next: ${LABEL[nx.rule] ?? nx.rule}${nx.at <= now ? " on the next run" : ` at ${when(nx.at)}`}.` : "Nothing more is scheduled." };
+  });
+  return { policyVersion: pol.version, rows };
+}
+
+// Approve or skip a family message waiting for approval. On approval the message is rebuilt from the records as they
+// are now and goes out only if its reason still holds and the family still consents; otherwise it is suppressed and
+// recorded. Two taps or two staff at once: the enqueue is idempotent and only one decision update wins.
+export async function decideReminder(env: Env, actor: Actor, decisionId: string, choice: "approve" | "skip", correlationId: string, now = Date.now()): Promise<{ decision: string }> {
+  const r = await env.DB.prepare(`SELECT rd.rule, rd.slot, rd.decision, w.id, w.student_id AS studentId, w.state, w.last_activity_at AS lastActivityAt,
+      a.id AS assignmentId, a.title, a.due_at AS dueAt, a.state AS assignmentState, a.class_id AS classId, c.name AS className, a.created_by AS teacherId, st.name AS studentName, sc.timezone
+    FROM reminder_decisions rd JOIN work_items w ON w.id = rd.work_item_id AND w.school_id = rd.school_id
+    JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id
+    JOIN students st ON st.id = w.student_id AND st.school_id = w.school_id JOIN schools sc ON sc.id = rd.school_id
+    WHERE rd.id = ? AND rd.school_id = ?`).bind(decisionId, actor.schoolId)
+    .first<Item & { rule: string; slot: string; decision: string; assignmentState: string; timezone: string }>();
+  if (!r) throw new NotFoundError("reminder");
+  await guard(env, actor, correlationId, "assignment.approve", r.classId, decisionId);
+  if (r.decision !== "pending_approval") return { decision: r.decision }; // already decided
+  let decision = "skip_staff";
+  let outboxId: string | null = null;
+  if (choice === "approve") {
+    const pol = await policyFor(env, actor.schoolId);
+    const still = r.assignmentState === "published" && r.slot === new Date(r.dueAt).toISOString()
+      && decide(r.state, r.dueAt, r.lastActivityAt, now, pol.ladder).some((d) => d.rule === r.rule);
+    const to = still && pol.ladder.guardian ? await guardianChats(env, r, actor.schoolId) : [];
+    if (!to.length) decision = "suppressed";
+    else {
+      const quiet = quietUntil(now, r.timezone, pol.quietStart, pol.quietEnd);
+      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, correlationId, r, r.rule, r.slot, chatId, quiet, r.timezone);
+      decision = "send";
+    }
+  }
+  const res = await env.DB.prepare(`UPDATE reminder_decisions SET decision = ?, outbox_id = ? WHERE id = ? AND decision = 'pending_approval'`).bind(decision, outboxId, decisionId).run();
+  if (!res.meta.changes) {
+    const cur = await env.DB.prepare(`SELECT decision FROM reminder_decisions WHERE id = ?`).bind(decisionId).first<{ decision: string }>();
+    return { decision: cur?.decision ?? decision };
+  }
+  await audit(env, actor, correlationId, `reminder.${choice}`, decisionId, decision === "send" ? "ok" : "skipped", { rule: r.rule, result: decision });
+  return { decision };
+}
+
+// Operations -> Preview run / Run now. Admins cover the school; teachers and coordinators only their own classes.
+// Coordinators may preview but not send. A preview writes and sends nothing.
+export async function staffRun(env: Env, actor: Actor, dryRun: boolean, correlationId: string, now = Date.now()): Promise<SweepResult> {
+  if (!["admin", "teacher", "coordinator"].includes(actor.role) || (!dryRun && actor.role === "coordinator")) {
+    await audit(env, actor, correlationId, dryRun ? "reminder.preview" : "reminder.run", null, "denied", { reason: "role_lacks_action" });
+    throw new ForbiddenError("role_lacks_action");
+  }
+  const out = await reminderSweep(env, now, actor.schoolId, { dryRun, classIds: actor.role === "admin" ? undefined : actor.classIds ?? [] });
+  if (!dryRun) await audit(env, actor, correlationId, "reminder.run", null, "ok", { decisions: out.decisions, queued: out.sent });
+  return out;
 }

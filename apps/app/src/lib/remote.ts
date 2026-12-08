@@ -175,6 +175,11 @@ export const remote = {
   raiseDoubt: (idemKey: string, r: CreateDoubtReq) => api<DoubtDetail>("/api/doubts", { method: "POST", idemKey, body: r }),
   doubt: (id: string) => api<DoubtDetail>(`/api/doubts/${id}`),
   replyDoubt: (idemKey: string, id: string, body: string, internal: boolean) => api<DoubtDetail>(`/api/doubts/${id}/messages`, { method: "POST", idemKey, body: { body, internal } }),
+  /** One explanation for several doubts: groups them, then replies in each student's own thread. */
+  async answerTogether(idemKey: string, doubtIds: string[], title: string, body: string, assignmentId?: string) {
+    await api("/api/doubt-groups", { method: "POST", idemKey: `${idemKey}:group`, body: { title, assignmentId, doubtIds } });
+    for (const id of doubtIds) await api(`/api/doubts/${id}/messages`, { method: "POST", idemKey: `${idemKey}:${id}`, body: { body, internal: false } });
+  },
   transitionDoubt: (idemKey: string, id: string, event: DoubtEvent, scheduledFor?: string) => api<DoubtDetail>(`/api/doubts/${id}/transition`, { method: "POST", idemKey, body: { event, scheduledFor } }),
   /** Open (or find) the slot's lesson, upload notes if any, then complete it. Retries reuse what exists. */
   async completeLesson(idemKey: string, l: Lesson, r: CompleteLessonReq, file?: File | null) {
