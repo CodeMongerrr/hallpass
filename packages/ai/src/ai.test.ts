@@ -624,10 +624,21 @@ describe("style", () => {
     expect(style("Weekly update for Aarav\n- Fractions \u2014 overdue\n- Plants: done").text).toBe("Weekly update for Aarav\n- Fractions, overdue\n- Plants: done");
     expect(style("मीरा \u2014 भिन्न अभ्यास बाकी है।").text).toBe("मीरा, भिन्न अभ्यास बाकी है।");
   });
+  it("never cuts a bullet, never turns a range into a list, never drops a sentence that carries a fact", () => {
+    expect(style("  - bring the signed form").text).toBe("  - bring the signed form");
+    for (const t of ["Pages 5\u20139", "10:00\u201310:40", "Marks 10 - 12", "सोमवार \u2013 शुक्रवार"]) expect(style(t).text, t).toBe(t);
+    expect(style("Bus at 8. Rest assured, the exam is not cancelled.").text).toBe("Bus at 8. Rest assured, the exam is not cancelled.");
+    expect(style("Please feel free to reach out if the bus is late tomorrow.").text).toBe("Please feel free to reach out if the bus is late tomorrow.");
+    expect(style("Additionally, bring water.").text).toBe("Bring water.");
+    expect(style("That said, the trip is on.").text).toBe("That said, the trip is on.");
+  });
   it("keeps the original whenever a name, number or reference would change", () => {
-    const r = style("In conclusion, maths is done.");
-    expect(r).toEqual({ text: "In conclusion, maths is done.", changed: false, keptOriginal: true });
+    expect(style("In conclusion, maths is done.").text).toBe("Maths is done.");
+    const r = style("Aarav has 2 overdue. Aarav has 2 overdue.");
+    expect(r).toEqual({ text: "Aarav has 2 overdue. Aarav has 2 overdue.", changed: false, keptOriginal: true });
     expect(sameFacts("Aarav has 2 overdue.", "Aarav has 3 overdue.")).toBe(false);
+    expect(sameFacts("The exam is not on Monday.", "The exam is on Monday.")).toBe(false);
+    expect(sameFacts("1 item.", "1 item, 1 more.")).toBe(false);
     expect(sameFacts("मीरा का काम", "रिया का काम")).toBe(false);
     expect(style("Nothing to change here.")).toEqual({ text: "Nothing to change here.", changed: false, keptOriginal: false });
   });

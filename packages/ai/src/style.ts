@@ -15,13 +15,13 @@ export const STYLE_RULES = `Writing rules:
 // phrase is removed and the sentence kept.
 const STOCK_SENTENCES = [
   /^i hope this (?:helps|update helps|finds you well)\.?$/i,
-  /^(?:please )?(?:feel free to|don't hesitate to|do not hesitate to) (?:reach out|contact (?:us|me|the school)|get in touch)[^.!?]*[.!?]?$/i,
+  /^(?:please )?(?:feel free to|don't hesitate to|do not hesitate to) (?:reach out|contact (?:us|me|the school)|get in touch)(?: with (?:any )?questions)?[.!?]?$/i,
   /^let (?:me|us) know if you have any (?:questions|concerns)[.!?]?$/i,
   /^(?:have a (?:great|nice|good|wonderful) (?:day|week|weekend))[.!?]?$/i,
   /^thank you for your (?:time|attention|patience)[.!?]?$/i,
-  /^rest assured[^.!?]*[.!?]?$/i,
 ];
-const STOCK_OPENERS = /^(?:additionally|moreover|furthermore|overall|in conclusion|it'?s worth noting that|it is worth noting that|that said|importantly),?\s+/i;
+// "that said" and similar are left: they carry a contrast
+const STOCK_OPENERS = /^(?:additionally|moreover|furthermore|overall|in conclusion|it'?s worth noting that|it is worth noting that|importantly),?\s+/i;
 const WORD_SWAPS: [RegExp, string][] = [
   [/\butili[sz]e(s|d)?\b/gi, "use$1"], [/\bleverag(e|es|ed)\b/gi, "us$1"], [/\bin order to\b/gi, "to"],
   [/\bat this point in time\b/gi, "now"], [/\bprior to\b/gi, "before"], [/\bseamless(ly)?\s+/gi, ""],
@@ -31,20 +31,29 @@ export type Styled = { text: string; changed: boolean; keptOriginal: boolean };
 
 export function style(original: string): Styled {
   // lists keep their layout: each line is styled on its own
-  const t = (original.includes("\n") ? original.split("\n").map((l) => (l.trim() ? styleLine(l) : l)).join("\n") : styleLine(original)).trim();
+  const t = (original.includes("\n") ? original.split("\n").map((l) => (l.trim() ? styleLine(l) : l)).join("\n") : styleLine(original)).trimEnd();
   if (!t || !sameFacts(original, t)) return { text: original, changed: false, keptOriginal: true };
   return { text: t, changed: t !== original, keptOriginal: false };
 }
 
+// A dash joining two numbers is a range ("5–9", "10:00 - 10:40"), and so is an en dash or hyphen joining two
+// non-Latin words ("सोमवार – शुक्रवार"): kept. An em dash between words is punctuation and becomes a comma.
+const DIGIT = /\p{Nd}/u;
+const NON_LATIN = /(?![\p{Script=Latin}])\p{L}|\p{M}/u;
+function dashes(t: string): string {
+  return t.replace(/(\S?)(\s*(?:[\u2014\u2013]|--)\s*|\s+-\s+)(?=(\S?))/gu, (m, before: string, dash: string, _x, offset: number, all: string) => {
+    const after = all.charAt(offset + m.length);
+    const range = DIGIT.test(before) && DIGIT.test(after) || (!dash.includes("\u2014") && NON_LATIN.test(before) && NON_LATIN.test(after));
+    return before && after && range ? before + dash : `${before}, `;
+  });
+}
+
 function styleLine(line: string): string {
-  let t = line
-    .replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'")
-    // a dash between words becomes a comma; one inside a range ("10:00-10:40") or a word is left alone
-    .replace(/\s*[\u2014\u2013]\s*|\s+--\s+|\s+-\s+/g, ", ");
+  const lead = line.match(/^\s*(?:[-*•]\s+)?/)?.[0] ?? ""; // the list bullet is kept as it is, before any rewrite
+  let t = dashes(line.slice(lead.length).replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'"));
   for (const [re, to] of WORD_SWAPS) t = t.replace(re, to);
-  const lead = line.match(/^\s*(?:[-*•]\s+)?/)?.[0] ?? ""; // keep a list bullet
   const kept: string[] = [];
-  for (const raw of t.slice(lead.length).split(/(?<=[.!?।])\s+/)) {
+  for (const raw of t.split(/(?<=[.!?।])\s+/)) {
     const s = raw.trim();
     if (!s || STOCK_SENTENCES.some((re) => re.test(s))) continue;
     const opened = s.replace(STOCK_OPENERS, "");
@@ -62,7 +71,9 @@ export function factTokens(raw: string): string[] {
   const s = raw.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'"); // quote style is not a fact
   const toks = [
     ...(s.match(/\p{Nd}+(?:[.:]\p{Nd}+)*/gu) ?? []),
-    ...(s.match(/\b\p{Lu}[\p{L}'’]*/gu) ?? []).filter((w) => !SENTENCE_STARTERS.has(w.toLowerCase())),
+    // capitalized words that don't start a sentence are names and titles; a sentence's first word is only
+    // capitalized by position, so dropping an opener ("Additionally, bring") doesn't count as a new fact
+    ...(s.match(/(?<![.!?।:\n]\s*|^\s*|^\s*[-*•]\s+)\b\p{Lu}[\p{L}'’]*/gu) ?? []).filter((w) => !SENTENCE_STARTERS.has(w.toLowerCase())),
     ...(s.match(/(?:(?![\p{Script=Latin}])\p{L})[\p{L}\p{M}]*/gu) ?? []),
     ...(s.match(/"[^"]+"/g) ?? []),
   ];
@@ -72,8 +83,18 @@ export function factTokens(raw: string): string[] {
 const SENTENCE_STARTERS = new Set(("i a an the this that these those it he she they we you your our his her their there here " +
   "additionally moreover furthermore overall importantly please thank thanks have let rest feel hope also so but and in that").split(" "));
 
-// Compared as sets: nothing may appear or disappear, but a repeated closer may be said once.
+// Words that flip or move meaning: their counts must match too ("not", "never", "before", "only"...).
+const MEANING_WORDS = /\b(not|no|never|none|nothing|nobody|without|cannot|can't|don't|doesn't|didn't|isn't|aren't|wasn't|won't|unless|except|only|before|after|until|late|early|cancel(?:led|ed)?|postponed)\b|नहीं|मत|बिना|ಇಲ್ಲ|இல்லை/giu;
+const counts = (xs: string[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>());
+
+// Names, titles, non-Latin words and quotes are compared as sets (a repeated closer may be said once); digits and
+// meaning words as counts, so "2" becoming "2, 2" or a lost "not" keeps the original.
 export function sameFacts(a: string, b: string): boolean {
   const x = new Set(factTokens(a)), y = new Set(factTokens(b));
-  return x.size === y.size && [...x].every((t) => y.has(t));
+  if (x.size !== y.size || ![...x].every((t) => y.has(t))) return false;
+  const same = (re: RegExp) => {
+    const ca = counts((a.match(re) ?? []).map((w) => w.toLowerCase())), cb = counts((b.match(re) ?? []).map((w) => w.toLowerCase()));
+    return ca.size === cb.size && [...ca].every(([k, v]) => cb.get(k) === v);
+  };
+  return same(/\p{Nd}+/gu) && same(MEANING_WORDS);
 }
