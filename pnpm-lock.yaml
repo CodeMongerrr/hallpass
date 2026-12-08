@@ -81,6 +81,12 @@ importers:
       '@hallpass/core':
         specifier: workspace:*
         version: link:../core
+      '@hallpass/db':
+        specifier: workspace:*
+        version: link:../db
+      drizzle-orm:
+        specifier: ^0.44
+        version: 0.44.7(@cloudflare/workers-types@4.20260702.1)
       zod:
         specifier: ^4
         version: 4.6.7

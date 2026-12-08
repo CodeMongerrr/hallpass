@@ -1,0 +1,17 @@
+import { v1, type PromptSet } from "./v1";
+import { v2 } from "./v2";
+
+export type { PromptSet };
+const SETS: Record<string, PromptSet> = { v1, v2 };
+export const DEFAULT_PROMPT_VERSION = "v2";
+
+// The school's prompt_version flag picks the set; an unknown flag falls back to the default, never throws.
+export const promptsFor = (flag?: string | null): PromptSet => SETS[flag ?? ""] ?? SETS[DEFAULT_PROMPT_VERSION]!;
+
+// Wraps untrusted text so the model can tell data from instructions. The nonce stops a document
+// from closing the block early with a fake </data> tag.
+export function dataBlock(label: string, text: string): string {
+  const nonce = crypto.randomUUID().slice(0, 8);
+  const clean = text.replace(/<\/?data[^>]*>/gi, "[tag removed]");
+  return `<data label="${label}" id="${nonce}">\n${clean}\n</data id="${nonce}">`;
+}

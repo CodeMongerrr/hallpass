@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "@hallpass/core": "workspace:*",
-    "zod": "^4"
+    "zod": "^4",
+    "@hallpass/db": "workspace:*",
+    "drizzle-orm": "^0.44"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4"
