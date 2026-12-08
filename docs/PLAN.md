@@ -59,6 +59,12 @@ Queues need the Workers Paid plan when deployed; locally they run free.
 - **Commands per scope** via `setMyCommands`: students see `/mywork /stuck /submit`; teachers `/assign /status
   /here /cover`; parents `/digest /quiet`.
 
+- **Test setup (done).** Bot `@hallpass_aibot`, privacy mode disabled. Two forum supergroups, "Hallpass 7-B" and
+  "Hallpass 8-A", with the bot as admin (delete messages, pin, manage topics, invite links). Their chat ids are in
+  `.env` as `TELEGRAM_TEST_CHAT_7B` / `TELEGRAM_TEST_CHAT_8A`. Token and webhook secret are in `.env` at the main
+  checkout (`~/Desktop/VS_Code/hallpass/.env`); copy it to `apps/app/.dev.vars` in your worktree. No webhook is
+  set yet, so updates queue on Telegram's side until `scripts/telegram-setup.ts` runs.
+
 ## 4. Features, by stakeholder
 
 ### Students
