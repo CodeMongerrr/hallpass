@@ -244,3 +244,33 @@ describe("test papers (#82)", () => {
     expect(preview).not.toMatch(/Correct option|Model answer|rubric|What it tests/i);
   });
 });
+
+describe("taking a test (#83)", () => {
+  it("TAKE-1 student: start, answer with a save status, see what's unanswered, submit, and get a receipt", async () => {
+    signInAs("student");
+    const p = await open("/student/test/demo_test");
+    await p.loaded();
+    await p.until("intro", () => /You have 10 minutes/.test(p.el.textContent ?? ""));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Start the test"));
+    await p.until("question 1", () => /Question 1 of 4/.test(p.el.textContent ?? ""));
+    expect(p.el.querySelector('[aria-label^="Time left"]')).toBeTruthy();
+    await click(p.el.querySelector('main input[type=radio][value="3/5"]'));
+    await p.until("saved", () => /Saved\./.test(p.el.textContent ?? ""), 4000);
+    // the connection drops: the answer waits on the phone, then goes when the connection is back
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Next →"));
+    history.replaceState(null, "", "/?demo&fail");
+    await click(p.el.querySelector('main input[type=radio][value="true"]'));
+    await p.until("kept on the phone", () => /Not sent yet: kept on this phone/.test(p.el.textContent ?? "") && /1 answer waiting to send/.test(p.el.textContent ?? ""), 4000);
+    expect(Object.keys(localStorage).some((k) => k.startsWith("hallpass.test.") && localStorage.getItem(k)!.includes('"q2"'))).toBe(true);
+    history.replaceState(null, "", "/?demo");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await p.until("sent after reconnect", () => /All answers saved/.test(p.el.textContent ?? ""), 4000);
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Review and submit"));
+    await p.until("review", () => /2 questions have no answer/.test(p.el.textContent ?? ""));
+    expect([...p.el.querySelectorAll("main button")].filter((b) => /^Go to question/.test(name(b))).map(name)).toEqual(["Go to question 3", "Go to question 4"]);
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Submit the test"));
+    await p.until("receipt", () => /The school has 2 of 4 answers/.test(p.el.textContent ?? ""));
+    expect(p.el.textContent).toMatch(/Question 3No answer received/);
+    expect(Object.keys(localStorage).some((k) => k.startsWith("hallpass.test."))).toBe(false); // nothing left on the phone
+  });
+});

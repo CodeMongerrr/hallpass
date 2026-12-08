@@ -1,3 +1,4 @@
+import { TestLink } from "./take-test";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
@@ -258,6 +259,7 @@ export function StudentSubmit() {
   const w = s.workItems.find((x) => x.id === workId);
   if (!w) return <Empty title="Not found" />;
   const a = s.assignments.find((x) => x.id === w.assignmentId)!;
+  if (a.id.startsWith("asg_test_")) return <><PageHeader title={a.title} /><TestLink assignmentId={a.id} /></>; // tests are taken, not handed in (#83)
   if (sent) return (
     <>
       <PageHeader title="Handed in" />

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { Role } from "./mocks/types";
 import { LIBRARY_BASE, LibraryPage, LibrarySectionPage } from "./pages/library";
 import { TestEditor, TestsPage } from "./pages/tests";
+import { TakeTest } from "./pages/take-test";
 import { redirect, type RouteObject, useRouteError } from "react-router";
 import { ProblemNotice } from "./ui/kit";
 import { Allow, Shell, HOME } from "./ui/Shell";
@@ -60,7 +61,7 @@ export const routes: RouteObject[] = [
         [LIBRARY_BASE.teacher, <LibraryPage base={LIBRARY_BASE.teacher} />], ["/teacher/work/tests", <TestsPage />], ["/teacher/work/tests/:id", <TestEditor />], [`${LIBRARY_BASE.teacher}/:id/:sectionId`, <LibrarySectionPage base={LIBRARY_BASE.teacher} />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
-      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/learning/schedule", <StudentSchedule />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
+      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/learning/schedule", <StudentSchedule />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />], ["/student/test/:paperId", <TakeTest />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },
