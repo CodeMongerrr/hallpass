@@ -50,7 +50,7 @@ const router = createBrowserRouter([
       ...only(["teacher"], [
         ["/teacher", <TeacherOverview />], ["/teacher/classes", <TeacherClasses />], ["/teacher/classes/:classId", <TeacherClass tab="roster" />],
         ["/teacher/classes/:classId/history", <TeacherClass tab="history" />], ["/teacher/classes/:classId/progress", <TeacherClass tab="progress" />], ["/teacher/work", <TeacherWork />], ["/teacher/work/briefs", <TeacherReviewList />],
-        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment tab="submissions" />], ["/teacher/work/:id/doubts", <TeacherAssignment tab="doubts" />], ["/teacher/work/review/:id", <TeacherReview />],
+        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment tab="submissions" />], ["/teacher/work/:id/doubts", <TeacherAssignment tab="doubts" />], ["/teacher/work/:id/reminders", <TeacherAssignment tab="reminders" />], ["/teacher/work/review/:id", <TeacherReview />],
         ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
