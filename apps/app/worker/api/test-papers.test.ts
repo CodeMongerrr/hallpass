@@ -54,7 +54,7 @@ describe("test papers (#82)", () => {
 
   it("never lets a stale tab overwrite a newer save, and re-drafts one question without touching the rest", async () => {
     const p = await papers(actors.teacher).get(paperId);
-    await expect(papers(actors.teacher).update(paperId, { ...p, version: 1, questions: [] })).rejects.toBeInstanceOf(ConflictError);
+    await expect(papers(actors.teacher).update(paperId, { ...p, subject: undefined, version: 1, questions: [] })).rejects.toBeInstanceOf(ConflictError);
     const second = p.questions[1]!;
     const r = await papers(actors.teacher).redraft(paperId, second.id, p.version, drafter([{ ...fill, prompt: "Which pigment absorbs light in the leaves?" }]));
     expect(r.paper.questions.map((q) => q.id)).toEqual(p.questions.map((q) => q.id));

@@ -149,7 +149,7 @@ describe("journey back from a detail link", () => {
     signInAs("teacher");
     const p = await open("/teacher/work");
     await p.loaded();
-    const detail = [...p.el.querySelectorAll("main a")].find((a) => /^\/teacher\/work\/[^/]+$/.test(a.getAttribute("href") ?? "") && !/briefs|new|library/.test(a.getAttribute("href")!));
+    const detail = [...p.el.querySelectorAll("main a")].find((a) => /^\/teacher\/work\/[^/]+$/.test(a.getAttribute("href") ?? "") && !/briefs|new|library|tests/.test(a.getAttribute("href")!));
     expect(detail, "the work list links to at least one assignment").toBeTruthy();
     await click(detail);
     await p.until("assignment detail open", () => p.at() === detail!.getAttribute("href"));
@@ -200,5 +200,32 @@ describe("school document library (#80)", () => {
     await act(async () => type(box!, "What colour is the sports day uniform?"));
     await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Ask"));
     await p.until("not in the documents", () => /That isn't in the school's documents\./.test(p.el.textContent ?? ""));
+  });
+});
+
+describe("test papers (#82)", () => {
+  it("TEST-1 teacher: start a test, write a question, see the marks check, and the student preview hides the answer", async () => {
+    signInAs("teacher");
+    const p = await open("/teacher/work/tests");
+    await p.loaded();
+    await p.until("tests page", () => /New test/.test(p.el.textContent ?? ""));
+    const field = (label: string) => [...p.el.querySelectorAll("main input, main textarea")].find((i) => i.closest("label")?.querySelector("span")?.textContent === label)!;
+    await act(async () => type(field("Title"), "Fractions check"));
+    await act(async () => type(field("Total marks"), "2"));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Start the test"));
+    await p.until("editor open", () => /^\/teacher\/work\/tests\/tp_/.test(p.at()) && /Questions add up to 0 of 2 marks/.test(p.el.textContent ?? ""));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Multiple choice"));
+    await p.until("question added", () => /Question 1 · Multiple choice/.test(p.el.textContent ?? ""));
+    await act(async () => type(field("Question"), "What is 1/5 + 2/5?"));
+    await act(async () => type(field("Options, one per line"), "3/5\n3/10\n2/5"));
+    await act(async () => type(field("Correct option (copy it exactly)"), "3/5"));
+    await p.until("total still short", () => /add up to 1 marks; the paper is out of 2/.test(p.el.textContent ?? ""));
+    await act(async () => type(field("Marks"), "2"));
+    await p.until("total matches", () => /Questions add up to 2 of 2 marks/.test(p.el.textContent ?? ""));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Student preview"));
+    await p.until("student preview", () => /What students see/.test(p.el.textContent ?? ""));
+    const preview = p.el.querySelector("main article")!.textContent ?? "";
+    expect(preview).toMatch(/1\. What is 1\/5 \+ 2\/5\? \(2 marks\)/);
+    expect(preview).not.toMatch(/Correct option|Model answer|rubric|What it tests/i);
   });
 });
