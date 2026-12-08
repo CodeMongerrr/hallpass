@@ -90,11 +90,18 @@ export type MarkTeachersReq = { date: string; entries: { teacherId: string; stat
 export type MarkRes = { written: number; unchanged: number; coverOpened: number; correlationId: string };
 export type AttendanceConcern = { subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null; reasons: ("low_percent" | "absent_streak")[]; percent: number | null; streak: number };
 
-// Doubts (plan decision 4): one canonical record that every view reads. Internal messages are teacher-only notes.
-// shortcut: mirrors the planned tables until Backend publishes the doubt types in worker/api/types.ts.
+// Doubts: Backend's types from be/doubts, copied until that merges; then import them from worker/api/types.ts.
+// One canonical record; students never receive internal messages.
 export type DoubtState = "open" | "acknowledged" | "answered" | "scheduled" | "resolved";
+export type DoubtEvent = "acknowledge" | "schedule" | "resolve" | "reopen";
+export type DoubtMessage = { id: string; authorId: string; authorRole: Role | null; body: string; fileKey: string | null; internal: boolean; at: string };
 export type Doubt = {
-  id: string; classId: string; studentId: string; assignmentId?: string; questionRef?: string; state: DoubtState;
-  scheduledFor?: string; createdAt: number; updatedAt: number; // scheduledFor: YYYY-MM-DD of the next lecture
+  id: string; classId: string; studentId: string; studentName: string; assignmentId: string | null; assignmentTitle: string | null;
+  questionRef: string | null; chapterRef: string | null; documentId: string | null;
+  state: DoubtState; scheduledFor: string | null; scheduledLessonId: string | null; groupId: string | null;
+  createdAt: string; updatedAt: string; lastMessage: string | null; messageCount: number;
 };
-export type DoubtMessage = { id: string; doubtId: string; authorId: string; body: string; internal: boolean; createdAt: number };
+export type DoubtDetail = Doubt & { messages: DoubtMessage[] };
+export type CreateDoubtReq = { assignmentId?: string; questionRef?: string; chapterRef?: string; documentId?: string; body: string };
+/** Demo store keeps messages flat, tagged with their doubt. */
+export type StoredDoubtMessage = DoubtMessage & { doubtId: string };
