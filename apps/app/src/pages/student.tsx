@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
 import { remote } from "../lib/remote";
 import { ClassNotes } from "./lessons";
-import { DEMO, useMutation } from "../lib/api";
+import { DEMO, api, useMutation } from "../lib/api";
+import type { DayChange, DayChanges } from "../../worker/api/types";
 
-import { ago, dayAround, minuteOf, schoolMinute } from "../lib/tracker";
+import { ago, dayAround, minuteOf, schoolDate, schoolMinute, toMin } from "../lib/tracker";
 import { todayWeekday, useSchedule } from "./student-schedule";
 import { doubtStatus } from "./doubts";
 import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
@@ -64,36 +65,91 @@ function OnIt({ workId }: { workId: string }) {
 }
 
 /** Home's first card: what's on now and next, who teaches it and where, and where to ask for help. */
+/** Cover and room changes for today, from GET /api/me/day (the student's own class only). */
+function useDayChanges(date: string) {
+  const [changes, setChanges] = useState<DayChange[]>([]);
+  useEffect(() => {
+    if (DEMO || !date) return;
+    let live = true;
+    api<DayChanges>(`/api/me/day?date=${date}`).then((d) => live && setChanges(d.changes), () => {}); // no changes shown beats a broken card
+    return () => { live = false; };
+  }, [date]);
+  return changes;
+}
+
+const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** Home's first card: one period at a time (now by default), who teaches it and where, what changed, and its details. */
 function StudentDay({ items }: { items: ReturnType<typeof myWork> }) {
   const s = useStore();
-  const { periods, error, retry } = useSchedule();
+  const [params, setParams] = useSearchParams();
+  const { periods, error, retry, savedAt } = useSchedule();
   const minute = DEMO ? minuteOf(Date.now()) : schoolMinute(s.school.timezone);
-  const today = periods?.filter((p) => p.weekday === todayWeekday(s.school.timezone)) ?? [];
+  const today = useMemo(() => (periods?.filter((p) => p.weekday === todayWeekday(s.school.timezone)) ?? []).sort((a, b) => a.start.localeCompare(b.start)), [periods, s.school.timezone]);
+  const changes = useDayChanges(DEMO ? "" : schoolDate(s.school.timezone));
   const { now, next, done } = dayAround(today, minute);
-  const ask = (subject: string | null) => {
-    const work = items.find(({ a, w }) => a.subject === subject && w.state !== "completed" && w.state !== "submitted");
-    return work ? `/student/doubts?assignment=${work.a.id}` : "/student/doubts";
-  };
-  const Row = ({ tag, p }: { tag: string; p: NonNullable<typeof now> }) => (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-      <div>
-        <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {p.start}–{p.end}</p>
-        <p className="text-xl font-black">{p.subject ?? "Class"}</p>
-        <p className="text-sm text-ink-2">{p.teacher.name}{p.roomName ? ` · ${p.roomName}` : ""}</p>
-      </div>
-      <LinkButton to={ask(p.subject)} tone="ghost">Ask for help</LinkButton>
-    </div>
-  );
+  const home = today.indexOf(now ?? next ?? today[today.length - 1]!);
+  const asked = today.findIndex((p) => p.id === params.get("p"));
+  const idx = asked >= 0 ? asked : home;
+  // The chosen period stays in the address, so Back from a hand-in returns to it.
+  const pick = (i: number) => setParams((q) => { const n = new URLSearchParams(q); if (i === home) n.delete("p"); else n.set("p", today[i]!.id); return n; }, { replace: true });
+  const p = today[idx];
+  const change = p && changes.find((c) => c.slotId === p.id);
+  const open = (subject: string | null) => items.filter(({ a, w }) => a.subject === subject && w.state !== "completed" && w.state !== "submitted");
+  const notes = (subject: string | null) => s.classNotes.filter((n) => n.subject === subject).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 2);
+  const tag = !p ? "" : p === now ? "Now" : p === next ? "Next" : toMin(p.end) <= minute ? "Earlier" : "Later";
+
   let body;
-  if (error) body = <><p className="font-semibold">Couldn't load your timetable.</p><p className="text-sm text-ink-2">Your work below is still up to date.</p><Button tone="ghost" className="mt-2" onClick={retry}>Try again</Button></>;
+  if (!periods && error) body = <><p className="font-semibold">Couldn't load your timetable.</p><p className="text-sm text-ink-2">Your work below is still up to date.</p><Button tone="ghost" className="mt-2" onClick={retry}>Try again</Button></>;
   else if (!periods) body = <p aria-busy="true" className="text-ink-2">Loading your day…</p>;
   else if (!periods.length) body = <p className="font-semibold">Your timetable isn't published yet. Your school adds it.</p>;
   else if (!today.length) body = <p className="font-semibold">No classes today.</p>;
   else body = (
-    <div className="divide-y divide-rule">
-      {now ? <Row tag="Now" p={now} /> : <p className="pb-3 font-semibold">{done ? "No more classes today." : next ? `Free until ${next.start}.` : ""}</p>}
-      {next && <Row tag="Next" p={next} />}
-    </div>
+    <>
+      {!now && <p className="mb-2 text-sm font-semibold text-ink-2">{done ? "No more classes today." : next ? `Free until ${next.start}.` : ""}</p>}
+      {p && (
+        <div>
+          <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {p.start}–{p.end}</p>
+          <p className="text-2xl font-black">{p.subject ?? "Class"}</p>
+          <p className="text-sm">
+            {change?.kind === "covered" && change.otherTeacher ? <><strong>{change.otherTeacher}</strong> is covering</> : p.teacher.name}
+            {" · "}{change?.roomName && change.roomName !== p.roomName ? <><strong>{change.roomName}</strong> <span className="text-ink-2">(moved from {p.roomName ?? "the usual room"})</span></> : p.roomName ?? "Room not set"}
+          </p>
+          {change && (
+            <p role="status" className="mt-2 rounded-md bg-bus-soft p-2 text-sm">
+              {change.kind === "room" ? "Room changed" : change.kind === "covered" ? "Cover teacher today" : "Your teacher is away; cover is being arranged"}
+              {change.publishedAt ? ` · updated at ${fmtTime(change.publishedAt)}` : ""}
+            </p>
+          )}
+          <details className="mt-3 rounded-md border-2 border-rule">
+            <summary className="flex min-h-11 cursor-pointer items-center px-3 font-semibold">Lesson, notes and work</summary>
+            <div className="space-y-3 px-3 pb-3 text-sm">
+              <div>
+                <p className="font-semibold">Notes</p>
+                {notes(p.subject).length === 0 ? <p className="text-ink-2">No notes shared for {p.subject ?? "this subject"} yet.</p>
+                  : <ul>{notes(p.subject).map((n) => <li key={n.lessonId}><a className="underline" href={`/api/files/${encodeURIComponent(n.fileKey)}`}>{n.topic ?? "Class notes"}</a> <span className="text-ink-2">· {n.date}</span></li>)}</ul>}
+              </div>
+              <div>
+                <p className="font-semibold">Work to do</p>
+                {open(p.subject).length === 0 ? <p className="text-ink-2">Nothing open in {p.subject ?? "this subject"}.</p>
+                  : <ul>{open(p.subject).map(({ w, a }) => <li key={w.id}><Link className="underline" to={`/student/submit/${w.id}`}>{a.title}</Link> <span className="text-ink-2">· due {fmtDue(a.dueAt)}</span></li>)}</ul>}
+              </div>
+              <LinkButton to={open(p.subject)[0] ? `/student/doubts?assignment=${open(p.subject)[0]!.a.id}` : "/student/doubts"} tone="ghost">Ask for help</LinkButton>
+            </div>
+          </details>
+          <div role="group" aria-label="Move between periods" className="mt-3 flex flex-wrap items-center gap-1">
+            {([[-2, "Back two periods"], [-1, "Back one period"], [1, "Forward one period"], [2, "Forward two periods"]] as const).map(([step, label]) => {
+              const to = idx + step, ok = to >= 0 && to < today.length;
+              return <Button key={step} tone="ghost" className="min-w-11 px-3 shadow-none" aria-label={label} title={ok ? label : `${label}: none left today`} disabled={!ok} onClick={() => pick(to)}>
+                {step < 0 ? "‹".repeat(-step) : "›".repeat(step)}
+              </Button>;
+            })}
+            {idx !== home && <Button tone="bus" onClick={() => pick(home)}>Back to now</Button>}
+          </div>
+        </div>
+      )}
+      {savedAt && <p className="mt-3 text-sm text-ink-2">Couldn't refresh. This is your timetable as of {new Date(savedAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}. <button type="button" className="min-h-11 underline" onClick={retry}>Try again</button></p>}
+    </>
   );
   return (
     <Card className="mb-6 p-5" as="section" aria-labelledby="my-day">
