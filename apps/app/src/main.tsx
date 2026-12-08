@@ -13,6 +13,7 @@ import { StudentHome, StudentSubmit } from "./pages/student";
 import { StudentDoubtsPage } from "./pages/doubts";
 import { GuardianHome } from "./pages/guardian";
 import { Tracker } from "./pages/tracker";
+import { StudentSchedule } from "./pages/student-schedule";
 import "./index.css";
 
 /** Last resort: a screen threw. Plain words and a way back instead of a stack trace or a blank page. */
@@ -54,7 +55,7 @@ const router = createBrowserRouter([
         ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
-      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
+      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/learning/schedule", <StudentSchedule />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },

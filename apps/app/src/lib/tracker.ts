@@ -7,6 +7,11 @@ export const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, 
 export const minuteOf = (t: number) => { const d = new Date(t); return d.getHours() * 60 + d.getMinutes(); };
 
 export const DAY_START = toMin("07:30"), DAY_END = toMin("15:30");
+export function periodStep(starts: number[], lastEnd: number, minute: number, step: number) {
+  const following = starts.findIndex((start) => start > minute);
+  const current = minute >= lastEnd ? starts.length : following === -1 ? starts.length - 1 : following - 1;
+  return starts[current + step];
+}
 const FRESH_MIN = 45; // a check-in older than this no longer beats the timetable
 
 export type Position = {

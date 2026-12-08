@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { positionAt, rankCovers, toMin } from "./tracker";
+import { periodStep, positionAt, rankCovers, toMin } from "./tracker";
 import { backoff } from "./live";
 import type { Room, Teacher, TimetableSlot } from "../mocks/types";
 
@@ -7,6 +7,16 @@ const slot = (teacherId: string, start: string, end: string, subject = "Maths", 
   ({ id: `${teacherId}${start}`, teacherId, roomId, subject, weekday: 1, start, end });
 const tt = [slot("a", "09:00", "09:45"), slot("b", "09:00", "09:45", "English")];
 const now = new Date(2026, 11, 8, 9, 10).getTime();
+
+it("moves one or two periods by their scheduled starts and respects the edges of the day", () => {
+  const starts = ["09:00", "09:50", "10:45", "12:30"].map(toMin);
+  const end = toMin("13:15");
+  expect(periodStep(starts, end, toMin("09:10"), 2)).toBe(toMin("10:45"));
+  expect(periodStep(starts, end, toMin("10:45"), -1)).toBe(toMin("09:50"));
+  expect(periodStep(starts, end, toMin("15:00"), -2)).toBe(toMin("10:45"));
+  expect(periodStep(starts, end, toMin("08:00"), 1)).toBe(toMin("09:00"));
+  expect(periodStep(starts, end, toMin("09:00"), -1)).toBeUndefined();
+});
 
 describe("positionAt", () => {
   it("prefers a fresh check-in when viewing now", () => {

@@ -991,6 +991,30 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== timetable =====
+    async studentSchedule(teacherId?: string): Promise<T.SchoolSchedule> {
+      if (actor.role !== "student") throw new ForbiddenError("role_lacks_action");
+      await guard("progress.view", { studentId: actor.studentId });
+      const student = await getStudent(actor.studentId!, "progress.view");
+      const slots = t.timetableSlots;
+      if (teacherId) {
+        const [shared] = await db.select({ id: slots.id }).from(slots)
+          .where(and(eq(slots.schoolId, S), eq(slots.classId, student.classId), eq(slots.teacherId, teacherId))).limit(1);
+        if (!shared) throw new NotFoundError("teacher schedule");
+      }
+      const periods = await db.select({
+        id: slots.id, weekday: slots.weekday, start: slots.start, end: slots.end,
+        classId: slots.classId, subject: slots.subject, className: t.classes.name, roomName: t.rooms.name,
+        teacher: { id: t.users.id, name: t.users.name },
+      }).from(slots)
+        .innerJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.role, "teacher"), eq(t.users.id, slots.teacherId)))
+        .leftJoin(t.rooms, and(eq(t.rooms.schoolId, S), eq(t.rooms.id, slots.roomId)))
+        .leftJoin(t.classes, and(eq(t.classes.schoolId, S), eq(t.classes.id, slots.classId)))
+        .where(and(eq(slots.schoolId, S), teacherId ? eq(slots.teacherId, teacherId) : eq(slots.classId, student.classId)))
+        .orderBy(asc(slots.weekday), asc(slots.start));
+      return { periods: periods.map(({ classId, ...period }) => classId === student.classId ? period
+        : { ...period, className: null, roomName: null, subject: null }) };
+    },
+
     async listTimetable(q: { teacherId?: string; weekday?: number }): Promise<T.TimetableSlot[]> {
       await guard("tracker.view", {});
       const rows = await db.select().from(t.timetableSlots).where(and(eq(t.timetableSlots.schoolId, S),

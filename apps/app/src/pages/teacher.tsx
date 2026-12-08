@@ -409,6 +409,9 @@ export function TeacherOverview() {
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
   const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).length;
+  const authored = new Set(list.filter((assignment) => assignment.createdBy === me).map((assignment) => assignment.id));
+  const ownRequests = s.workItems.filter((item) => item.state === "blocked" && authored.has(item.assignmentId))
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 3);
   const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).length;
   const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
   const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
@@ -450,6 +453,26 @@ export function TeacherOverview() {
           </ol>
         )}
       </Card>
+      <section className="mt-6 overflow-hidden rounded-xl border border-rule bg-white">
+        <div className="flex items-center justify-between gap-3 border-b border-rule px-4 py-3">
+          <h2 className="text-lg font-extrabold">Students asking for help</h2>
+          <Link to="/teacher/inbox" className="inline-flex items-center text-sm font-semibold underline">Open inbox</Link>
+        </div>
+        {ownRequests.length === 0 ? <p className="p-4 text-sm text-ink-2">No students are stuck on your assignments.</p> : (
+          <ul className="divide-y divide-rule">
+            {ownRequests.map((item) => {
+              const assignment = list.find((entry) => entry.id === item.assignmentId)!;
+              const student = s.students.find((entry) => entry.id === item.studentId);
+              return <li key={item.id}>
+                <Link to={`/teacher/work/${assignment.id}`} className="block px-4 py-3 hover:bg-bus-soft">
+                  <p className="font-semibold">{student?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(assignment.classId)} · {assignment.subject}</span></p>
+                  <p className="text-sm">{item.blockedReason ?? "Marked stuck"}</p>
+                </Link>
+              </li>;
+            })}
+          </ul>
+        )}
+      </section>
       <div className="mt-6"><LessonCompletion /></div>
       <Drawer open={briefing} onClose={() => setBriefing(false)} title="Morning briefing"><BriefingPreview /></Drawer>
     </>

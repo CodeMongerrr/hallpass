@@ -166,6 +166,10 @@ export type TimetableSlot = { id: string; teacherId: string; classId: string | n
 //   teacher_email,class,room,subject,weekday,start,end   (weekday 1=Mon, times HH:MM)
 //   -> TimetableImportRes. replace=true clears that teacher's slots first.
 export type TimetableImportRes = { imported: number; errors: { line: number; message: string }[] };
+export type SchedulePeriod = Pick<TimetableSlot, "id" | "weekday" | "start" | "end"> & {
+  teacher: { id: string; name: string }; subject: string | null; className: string | null; roomName: string | null;
+};
+export type SchoolSchedule = { periods: SchedulePeriod[] };
 
 export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown";
 export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
