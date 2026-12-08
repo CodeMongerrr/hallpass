@@ -268,6 +268,7 @@ export type MissingMarks = { classId: string; className: string; students: numbe
 export type RoomChangeReq = { slotId: string; date: string; roomId: string };
 export type RoomChange = { slotId: string; date: string; roomId: string; roomName: string; createdAt: string };
 // GET /api/me/day?date= -> DayChanges   a teacher's own day: cover they give or get and rooms that moved, with when
+//   (students: their own class's periods only, "covered" naming who is teaching, never who is away; className null)
 //   each was published; notesToShare: lessons held in the last week with no notes shared yet
 export type DayChange = {
   kind: "covering" | "covered" | "not_covered" | "room"; slotId: string; start: string; end: string;

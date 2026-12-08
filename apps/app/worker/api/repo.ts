@@ -2211,6 +2211,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async myDay(date: string): Promise<T.DayChanges> {
       checkDate(date);
+      if (actor.role === "student") return studentDay(date);
       if (actor.role !== "teacher" && actor.role !== "coordinator" && actor.role !== "admin") await guard("cover.request", {});
       const me = actor.userId, wd = weekdayOf(date);
       const slots = await slotsFor();
@@ -2262,6 +2263,33 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return { ...current, coverTeacherId, state: "assigned", candidates: [], explanation: "" };
     },
   };
+
+  /** A student's day: cover and room moves for their own class's periods only. Who is away is never named. */
+  async function studentDay(date: string): Promise<T.DayChanges> {
+    const st = actor.studentId ? await db.query.students.findFirst({ where: and(eq(t.students.schoolId, S), eq(t.students.id, actor.studentId)) }) : undefined;
+    if (!st) return { date, changes: [], notesToShare: 0 };
+    const wd = weekdayOf(date);
+    const slots = (await slotsFor()).filter((x) => x.classId === st.classId && x.weekday === wd);
+    if (!slots.length) return { date, changes: [], notesToShare: 0 };
+    const ids = slots.map((x) => x.id);
+    const covers = await db.select().from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.date, date), inArray(t.coverRequests.slotId, ids), inArray(t.coverRequests.state, ["open", "proposed", "assigned"])));
+    const moves = await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, date), inArray(t.roomChanges.slotId, ids)));
+    const userIds = covers.map((c) => c.coverTeacherId).filter((x): x is string => !!x);
+    const names = new Map(userIds.length ? (await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, userIds)))).map((u) => [u.id, u.name]) : []);
+    const roomIds = [...new Set([...slots.map((x) => x.roomId), ...moves.map((m) => m.roomId)].filter(Boolean) as string[])];
+    const rooms = new Map(roomIds.length ? (await db.select({ id: t.rooms.id, name: t.rooms.name }).from(t.rooms).where(and(eq(t.rooms.schoolId, S), inArray(t.rooms.id, roomIds)))).map((r) => [r.id, r.name]) : []);
+    const when = async (id: string) => (await db.select({ at: t.auditEvents.at }).from(t.auditEvents)
+      .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, "cover.assign"), eq(t.auditEvents.resourceKind, "cover_request"), eq(t.auditEvents.resourceId, id), eq(t.auditEvents.outcome, "ok")))
+      .orderBy(desc(t.auditEvents.at)).limit(1))[0]?.at.toISOString() ?? null;
+    const changes: T.DayChange[] = [];
+    for (const x of slots) {
+      const moved = moves.find((m) => m.slotId === x.id), c = covers.find((y) => y.slotId === x.id);
+      const base = { slotId: x.id, start: x.start, end: x.end, className: null, subject: x.subject, roomName: rooms.get(moved?.roomId ?? x.roomId) ?? null };
+      if (c) changes.push({ ...base, kind: c.state === "assigned" ? "covered" : "not_covered", otherTeacher: c.state === "assigned" && c.coverTeacherId ? names.get(c.coverTeacherId) ?? null : null, publishedAt: c.state === "assigned" ? await when(c.id) : null });
+      else if (moved) changes.push({ ...base, kind: "room", otherTeacher: null, publishedAt: moved.createdAt.toISOString() });
+    }
+    return { date, changes: changes.sort((a, b) => a.start.localeCompare(b.start)), notesToShare: 0 };
+  }
 
   async function checkTarget(classId: string, tg: T.Target) {
     if (tg.kind === "class" && tg.id !== classId) throw new ValidationError("class target must be the assignment's class");

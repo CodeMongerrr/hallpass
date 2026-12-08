@@ -711,3 +711,19 @@ describe("Activity sources", { timeout: 45_000 }, () => {
     expect(new Set(got.map((r) => r.cid)).size).toBe(1);
   });
 });
+
+describe("a student's day", { timeout: 45_000 }, () => {
+  it("shows a room move on the student's own class only, with when it was published", async () => {
+    const slot = await env.d1.prepare(`SELECT id, weekday, start, room_id AS roomId FROM timetable_slots WHERE class_id = 'cls_7b' ORDER BY weekday, start LIMIT 1`).first<{ id: string; weekday: number; start: string; roomId: string }>();
+    const room = await env.d1.prepare(`SELECT id FROM rooms WHERE id NOT IN (SELECT room_id FROM timetable_slots WHERE weekday = ? AND start = ? AND room_id IS NOT NULL) AND kind <> 'staff' LIMIT 1`).bind(slot!.weekday, slot!.start).first<{ id: string }>();
+    const date = new Date(Date.UTC(2026, 11, 13 + slot!.weekday)).toISOString().slice(0, 10); // 14 Dec 2026 is a Monday
+    const admin = await signIn("admin@hallpass.test");
+    const moved = await call("/room-changes", { method: "POST", headers: { cookie: admin, "content-type": "application/json" }, body: JSON.stringify({ slotId: slot!.id, date, roomId: room!.id }) });
+    expect(moved.status, await moved.clone().text()).toBeLessThan(300);
+    const day = async (email: string) => (await (await call(`/me/day?date=${date}`, { headers: { cookie: await signIn(email) } })).json()) as { changes: { slotId: string; kind: string; publishedAt: string | null; className: string | null }[] };
+    const riya = await day("riya@hallpass.test");
+    expect(riya.changes).toEqual([expect.objectContaining({ slotId: slot!.id, kind: "room", className: null })]);
+    expect(riya.changes[0]!.publishedAt).toBeTruthy();
+    expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
+  });
+});
