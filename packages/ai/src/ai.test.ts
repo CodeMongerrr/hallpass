@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isRetryable, UpstreamError, ValidationError } from "@hallpass/core";
 import type { Envelope } from "@hallpass/core";
 import {
-  answerPolicy, BriefFields, translateValues, translationProblems, type TranslateCache, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
+  answerPolicy, BriefFields, insightEvidenceHash, insightInputFromEvidence, translateValues, translationProblems, type TranslateCache, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
   normalizePhone, openRouterClient, parseCsv, parseRoster, promptsFor, transcribe, type ClassifyContext, type ModelRequest, type RunRow, type VectorIndex, type WorkersAI,
 } from "./index";
 
@@ -699,6 +699,14 @@ describe("classroom understanding", () => {
     const h1 = await evidenceHash(base);
     expect(await evidenceHash({ ...base, students: [...indic.slice(0, 2), { id: "st3", name: "Karthik R" }] })).not.toBe(h1);
     expect(await evidenceHash({ ...base, evidence: [...ev].reverse() })).toBe(await evidenceHash({ ...base, evidence: [...ev].reverse() }));
+  });
+  it("hashes Backend's evidence records the same way everywhere, and a new reply or state change moves the hash", async () => {
+    const rec = { id: "d1", studentId: "st1", kind: "doubt" as const, by: "student" as const, questionRef: "Q3", text: "how to simplify Q3", state: "open", messageIds: ["m1"] };
+    const base = { assignmentId: "a1", schoolId: "s1", assignmentTitle: "Fractions", students };
+    const h = await insightEvidenceHash({ ...base, items: [rec] });
+    expect(await evidenceHash(insightInputFromEvidence({ ...base, items: [rec] }))).toBe(h);
+    expect(await insightEvidenceHash({ ...base, items: [{ ...rec, messageIds: ["m1", "m2"] }] })).not.toBe(h);
+    expect(await insightEvidenceHash({ ...base, items: [{ ...rec, state: "answered" }] })).not.toBe(h);
   });
   it("lets only a student's own words confirm a group, and names only students in a checked group", async () => {
     const ev = [
