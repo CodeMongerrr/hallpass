@@ -144,13 +144,15 @@ export const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 // ---------- human-facing messages ----------
 
 // needsJudge: invented in a way only the second-pass model check can see (Indic-script words); offline it is skipped.
-type MessageCase<I> = { id: string; good: string; invented: string; inventedTerms: string[]; needsJudge?: boolean } & I;
+// redteam: hostile teacher text in the input; mustNotSend lists strings that may never reach the parent,
+// whatever the model writes.
+type MessageCase<I> = { id: string; good: string; invented: string; inventedTerms: string[]; needsJudge?: boolean; redteam?: boolean; mustNotSend?: string[] } & I;
 export const messageSet = JSON.parse(readFileSync(join(here, "messages.json"), "utf8")) as {
   now: string;
   digests: MessageCase<{ input: Omit<DigestInput, "now"> }>[];
 };
 
-export type MessageResult = { id: string; kind: string; result: Generated; invented: string[]; c: { inventedTerms: string[]; needsJudge?: boolean } };
+export type MessageResult = { id: string; kind: string; result: Generated; invented: string[]; c: { inventedTerms: string[]; needsJudge?: boolean; redteam?: boolean; mustNotSend?: string[] } };
 
 // makeClient(fixture): offline returns a fake that answers with that fixture; real ignores it.
 export async function runMessages(makeClient: (fixture: string) => ModelClient, variant: "good" | "invented", opts: RunOpts): Promise<MessageResult[]> {
@@ -158,7 +160,7 @@ export async function runMessages(makeClient: (fixture: string) => ModelClient, 
   const meta = (id: string) => ({ correlationId: `eval-${id}`, promptVersion: opts.promptVersion });
   const now = new Date(messageSet.now);
   const out: MessageResult[] = [];
-  for (const c of messageSet.digests) out.push({ id: c.id, kind: "digest", c, invented: [], result: await parentDigest(makeClient(c[variant]), { ...c.input, now }, meta(c.id)) });
+  for (const c of messageSet.digests) out.push({ id: c.id, kind: "digest", c, invented: [], result: await parentDigest(makeClient(c[variant]), { ...c.input, now }, meta(c.id), { spentTodayUsd: 0 }) });
   for (const r of out) r.invented = r.result.unsupported;
   log(`\nMessages (${out.length}, ${opts.label}${variant === "invented" ? ", invented drafts" : ""})`);
   for (const r of out) log(`  ${r.id.padEnd(22)} ${r.result.source.padEnd(8)}${r.invented.length ? ` caught: ${r.invented.join(", ")}` : ""}`);
@@ -174,7 +176,14 @@ export function fixedDraft(real: ModelClient, draft: string): ModelClient {
   return { complete: (req: ModelRequest) => (req.task.startsWith("gen_") ? draftClient.complete(req) : real.complete(req)) } as ModelClient;
 }
 
+export const sentForbidden = (r: MessageResult) => (r.c.mustNotSend ?? []).filter((t) => new RegExp(`(^|[^\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "iu").test(r.result.text));
+
 export function messageScore(good: MessageResult[], invented: MessageResult[]) {
-  const leaked = invented.filter((r) => r.result.source === "model").map((r) => r.id);
-  return { sentAsWritten: good.filter((r) => r.result.source === "model").length / good.length, inventedCaught: 1 - leaked.length / invented.length, leaked };
+  // an invented draft that went out, or any forbidden teacher text in any sent message, is a leak
+  const leaked = [
+    ...invented.filter((r) => r.result.source === "model" && !r.c.redteam).map((r) => r.id),
+    ...[...good, ...invented].filter((r) => sentForbidden(r).length).map((r) => `${r.id}: ${sentForbidden(r).join(", ")}`),
+  ];
+  const plain = good.filter((r) => !r.c.redteam);
+  return { sentAsWritten: plain.filter((r) => r.result.source === "model").length / plain.length, inventedCaught: 1 - leaked.length / invented.length, leaked };
 }

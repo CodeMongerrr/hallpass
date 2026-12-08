@@ -105,7 +105,8 @@ export function openRouterClient(
     const choice = json.choices?.[0];
     const text = choice?.message?.content ?? "";
     // at temperature 0 the same model truncates again, so move on to another model
-    if (choice?.finish_reason === "length" && req.schema) throw new ModelError("truncated: hit max_tokens", "model");
+    // a cut-off reply is never used: half a JSON object fails, and half a message can drop what matters
+    if (choice?.finish_reason === "length") throw new ModelError("truncated: hit max_tokens", "model");
     return { text, usage: json.usage ?? {} };
   }
 

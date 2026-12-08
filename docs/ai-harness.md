@@ -37,7 +37,7 @@ Logging is **off**: student messages must not sit in a third-party log; `ai_runs
 | `h.parseRoster(csv, knownClasses, meta)` and `matchRoster(rows, existing)` | rows + issues; matches `exact` / `near` / `new` (near is never merged) |
 | `h.indexDocument({ schoolId, docId, kind, text }, { correlationId })` | `{ chunks, truncated, status: "indexed" \| "not_indexed" }` |
 | `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
-| `h.parentDigest({ language, childName, items, now, timezone? }, meta)` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
+| `h.parentDigest({ language, childName, items, now, timezone?, classmates? }, meta, { spentTodayUsd, dailyCeilingUsd?, deadlineMs? })` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
 | `h.generate(kind, input, meta)` | `{ text, source, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
 
 `meta` is `{ correlationId, schoolId?, promptVersion? }`.
@@ -74,7 +74,8 @@ const d = await h.parentDigest({
   childName: student.firstName,       // the only child named
   items: workItems.map((w) => ({ title, subject, dueAt: iso, state: w.state, teacherNote })),
   now: new Date(), timezone: school.timezone,
-}, { correlationId, schoolId });
+  classmates: otherStudentsInClass.map((s) => s.name), // never sent to the model; used to block names
+}, { correlationId, schoolId }, { spentTodayUsd: await digestSpendToday(db, schoolId, new Date(), school.timezone) });
 // d.text is safe to send; d.source says whether the model or the template wrote it
 ```
 
@@ -84,7 +85,18 @@ const d = await h.parentDigest({
   names and words not in the input, grade words, a date next to the wrong item), then by a second model pass
   (`prompts/verify.ts`) that reads Hindi, Kannada and Tamil too. Any finding means one retry, then the
   template, which is built only from the facts. A model outage also sends the template.
-- No grades: teacher notes with digits or grade words are left out.
+- Teacher-written text is filtered first (`teacher-text.ts`), after NFKC, removing invisible characters and
+  mapping Cyrillic and Greek lookalikes to Latin. A title or subject is kept only if it is plain letters, at most
+  four digits and basic punctuation, with no link, phone number, score, spelled-out number run, spaced-out
+  letters, credential, payment, contact, grade or instruction wording; otherwise it becomes "an assignment". A note is dropped whole for any digit, link, credential or grade wording, instruction-like text,
+  non-Latin letters, a classmate's name in any case, or a capitalized word that isn't the child, title or subject.
+- Every draft is also rejected for a link, phone number, score, credential wording, a classmate's name, letters
+  outside Latin and the digest's script, an empty or cut-off reply, or leaving out an overdue, stuck or
+  needs-redoing item.
+- Spend: `spentTodayUsd` is required (from `digestSpendToday`). At or past `dailyCeilingUsd` (default $1 per
+  school per day) the template goes out with no model call. Run one school's digests one after another so each
+  sees the last one's spend. After `deadlineMs` (default 30 s) the template goes out and no new model call
+  starts; a call already in flight finishes and is discarded.
 - With no work items there is no model call.
 - When `source` is `"template"`, write a `model_failure` audit event (outcome `skipped`, reason in `unsupported`)
   before sending, so the trace view shows why the parent got the plain version.

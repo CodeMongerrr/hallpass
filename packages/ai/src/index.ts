@@ -10,7 +10,7 @@ import { parseRoster } from "./roster";
 import { transcribe } from "./voice";
 import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
-import { parentDigest, type DigestInput, type DigestLanguage } from "./messages";
+import { parentDigest, type DigestInput, type DigestLanguage, type DigestLimits } from "./messages";
 
 export * from "./client";
 export * from "./classify";
@@ -20,6 +20,7 @@ export * from "./voice";
 export * from "./qa";
 export * from "./generate";
 export * from "./messages";
+export * from "./teacher-text";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";
@@ -36,7 +37,7 @@ export interface Harness {
   indexDocument(doc: { schoolId: string; docId: string; kind: string; text: string }, meta: { correlationId: string }): Promise<IndexResult>;
   answerPolicy(question: string, meta: Meta & { schoolId: string }): Promise<PolicyAnswer>;
   generate(kind: GenKind, input: Record<string, unknown>, meta: Meta): Promise<Generated>;
-  parentDigest(d: DigestInput, meta: Meta): Promise<Generated & { language: DigestLanguage }>;
+  parentDigest(d: DigestInput, meta: Meta, limits: DigestLimits): Promise<Generated & { language: DigestLanguage }>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -64,6 +65,6 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     indexDocument: (doc, meta) => indexDocument(env.AI, env.VECTORS, doc, { ...meta, sink }),
     answerPolicy: (question, meta) => answerPolicy(client, env.AI, env.VECTORS, { question, ...meta, sink }),
     generate: (kind, input, meta) => generate(client, kind, input, meta),
-    parentDigest: (d, meta) => parentDigest(client, d, meta),
+    parentDigest: (d, meta, limits) => parentDigest(client, d, meta, limits),
   };
 }
