@@ -9,7 +9,8 @@
     "db:migrate": "pnpm --filter @hallpass/app db:migrate",
     "db:seed": "pnpm --filter @hallpass/app db:seed",
     "test": "vitest run",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "eval": "tsx evals/run.mts"
   },
   "devDependencies": {
     "@types/node": "^22",

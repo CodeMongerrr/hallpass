@@ -94,7 +94,7 @@ export async function classify(client: ModelClient, e: Envelope, ctx: ClassifyCo
     return { ...finish(result, alternatives, e, ctx, prompts.version, out.model), runId: out.runId };
   } catch (err) {
     // Model unavailable or kept returning bad JSON: route with rules, but never act on it without asking.
-    const r = ruleClassify(input.message, ctx.role);
+    const r = ruleClassify(input.message);
     const result: IntentResult = { intent: r.intent, confidence: Math.min(r.confidence, 0.5), entities: {}, missing: [], rationale: `rules fallback: ${String((err as Error).message).slice(0, 120)}` };
     return finish(result, r.alternatives, e, ctx, prompts.version, "rules");
   }
