@@ -36,8 +36,17 @@ describe("insight batch", () => {
     expect(await insightBatch(h.env, NOW + 15 * 60_000, harness())).toMatchObject({ refreshed: 0 });
     expect(calls).toHaveLength(1);
     // the model sees labels, not names or ids, and nothing from school B
-    expect(calls[0]!.user).not.toMatch(/Kid1|st1|d1|stuB|Riya/);
+    // Whole words only: a hash in the prompt can contain "d1" or "st1" by chance.
+    expect(calls[0]!.user).not.toMatch(/\bKid1\b|\bst1\b|\bd1\b|stuB|Riya/);
     expect(h.sql(`SELECT assignment_id, school_id FROM assignment_insights`)).toEqual([{ assignment_id: "asgA", school_id: "schA" }]);
+  });
+
+  it("a refresh the model fails is recorded in Activity under the assignment's story, and the batch goes on", async () => {
+    for (const n of [1, 2, 3]) doubt(`d${n}`, "schA", `st${n}`, "asgA", "Q3?");
+    const failing = createHarness(h.env as never, { client: fakeClient(() => { throw new Error("model down"); }) });
+    expect(await insightBatch(h.env, NOW, failing)).toMatchObject({ refreshed: 0 });
+    expect(h.sql(`SELECT correlation_id AS cid, outcome, resource_id AS id, detail FROM audit_events WHERE action = 'model.fallback'`))
+      .toEqual([{ cid: "assignment:asgA", outcome: "failed", id: "asgA", detail: JSON.stringify({ task: "insight", result: "failed" }) }]);
   });
 
   it("one more item waits for a day; three more go at once", async () => {

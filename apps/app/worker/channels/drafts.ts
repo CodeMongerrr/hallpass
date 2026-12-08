@@ -5,7 +5,8 @@
 //     reply to it is bound back), so a tap or an answer on an old version is refused and the current draft is shown;
 //   - one question at a time; the teacher answers by replying to the draft message;
 //   - Publish publishes once (a second tap finds it published) and the class and students hear at once.
-// Cancelling a published assignment asks first, with who is told and what stays (submissions are kept).
+// Cancelling a published assignment, or moving its due date, asks first, with who is told and what stays.
+// A brief sent as a photo or PDF in a private chat is read the same way (Backend's brief reader gets the file).
 import { AppError, ConflictError, ForbiddenError, ValidationError, isRetryable, type Actor, type IntentResult } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { chatRepo } from "../api/intents";
@@ -22,10 +23,11 @@ const when = (iso: string, tz: string) => new Intl.DateTimeFormat("en-IN", { tim
 const val = (b: Brief, f: BriefField) => { const x = b.fields[f]; const v = x?.value ?? x?.suggested; return typeof v === "string" && v.trim() ? v : null; };
 const DRAFT_KEY = "draft:"; // outbox idem key: draft:<briefId>:<version>:<inbound id>
 
-// The extractor reads a brief's fields from plain text. Seam so tests run without a model.
+// The extractor reads a brief's fields from its text, and from the file itself when there is one (seams in deps).
 async function readBrief(r: Repo, ctx: IntentCtx, id: string) {
   const tz = (await r.me()).school.timezone;
-  return r.readBrief(id, async () => { throw new ValidationError("no_file"); }, (input) => deps.readBriefText(ctx.env, input.text, tz, ctx.envelope.correlationId, ctx.actor.schoolId));
+  const { correlationId } = ctx.envelope, { schoolId } = ctx.actor;
+  return r.readBrief(id, (file) => deps.fileToText(ctx.env, file, correlationId, schoolId), (input) => deps.readBrief(ctx.env, input, tz, correlationId, schoolId));
 }
 
 async function summary(ctx: IntentCtx, r: Repo, b: Brief, lead = "") {
@@ -47,7 +49,7 @@ async function summary(ctx: IntentCtx, r: Repo, b: Brief, lead = "") {
   const buttons = [[
     ...(b.state === "ready" ? [{ id: `p:draft:${b.id}:${v}:publish`, label: "Publish" }] : []),
     { id: `p:draft:${b.id}:${v}:discard`, label: "Discard draft" },
-  ], ...(web ? [[{ url: `${web}/teacher/work/briefs`, label: "Review on the web" }]] : [])];
+  ], ...(web ? [[{ url: `${web}/teacher/work/review/${b.id}`, label: "Review on the web" }]] : [])];
   return ctx.reply(lines.join("\n"), { dm: true, buttons, key: `${DRAFT_KEY}${b.id}:${v}` });
 }
 
@@ -69,9 +71,10 @@ async function myClasses(ctx: IntentCtx, r: Repo) {
 }
 const bare = (s: string) => normName(s.replace(/\b(class|grade|std|section)\b/gi, ""));
 
-export async function startDraft(ctx: IntentCtx, ir: IntentResult, text: string, classId?: string) {
+type File = { bytes: ArrayBuffer };
+export async function startDraft(ctx: IntentCtx, ir: IntentResult, text: string, classId?: string, file?: File) {
   const r = repoFor(ctx);
-  if (!text.trim()) return ctx.reply("Tell me the homework in one message, e.g. \"Set 7-B fractions practice for Friday\".", { dm: true });
+  if (!text.trim() && !file) return ctx.reply("Tell me the homework in one message, e.g. \"Set 7-B fractions practice for Friday\".", { dm: true });
   const mine = (await myClasses(ctx, r)).sort((a, b) => a.id.localeCompare(b.id));
   if (!mine.length) return ctx.reply("You have no classes yet. Your school admin adds you to a class.", { dm: true });
   let cls = classId ? mine.find((c) => c.id === classId)
@@ -84,7 +87,8 @@ export async function startDraft(ctx: IntentCtx, ir: IntentResult, text: string,
     return ctx.reply(`${lead} Choose one:`, { dm: true, buttons: [mine.slice(0, 8).map((c, i) => ({ id: `p:dcls:${i}:${ctx.envelope.id}`, label: c.name }))] });
   }
   await safely(ctx, async () => {
-    const b = await r.createBrief({ classId: cls.id, text: text.trim().slice(0, 20_000) });
+    const doc = file ? await r.uploadDocument(cls.id, file) : null;
+    const b = await r.createBrief(doc ? { classId: cls.id, documentId: doc.id } : { classId: cls.id, text: text.trim().slice(0, 20_000) });
     await summary(ctx, r, await readBrief(r, ctx, b.id));
   });
 }
@@ -96,14 +100,17 @@ async function onClassChoice(ctx: IntentCtx, choice: string) {
   const row = await ctx.env.DB.prepare(`SELECT envelope FROM inbound_messages WHERE id = ? AND channel = ? AND json_extract(envelope, '$.from.channelUserId') = ?`)
     .bind(m[2], ctx.envelope.channel, ctx.envelope.from.channelUserId).first<{ envelope: string }>();
   if (!row) return ctx.reply("That message is no longer here. Send the homework again.", { dm: true });
-  const original = JSON.parse(row.envelope) as { text?: string };
+  const original = JSON.parse(row.envelope) as { text?: string; media?: { key: string } };
   const mine = (await myClasses(ctx, repoFor(ctx))).sort((a, b) => a.id.localeCompare(b.id));
   const cls = mine[Number(m[1])];
   if (!cls) return ctx.reply("Your classes changed. Send the homework again.", { dm: true });
   // A replayed tap finds the brief it already made instead of making a second one.
   const made = await ctx.env.DB.prepare(`SELECT 1 AS x FROM audit_events WHERE correlation_id = ? AND action = 'brief.create'`).bind(ctx.envelope.correlationId).first();
   if (made) return;
-  return startDraft(ctx, { intent: "create_assignment", confidence: 1, entities: {}, missing: [], rationale: "class chosen" }, stripCommand(original.text ?? ""), cls.id);
+  // A file brief: its bytes are already in R2 from when it arrived.
+  const obj = original.media?.key ? await ctx.env.FILES.get(original.media.key) : null;
+  return startDraft(ctx, { intent: "create_assignment", confidence: 1, entities: {}, missing: [], rationale: "class chosen" }, stripCommand(original.text ?? ""), cls.id,
+    obj ? { bytes: await obj.arrayBuffer() } : undefined);
 }
 
 export const stripCommand = (t: string) => t.replace(/^\/\w+(@\w+)?\s*/, "");
@@ -123,6 +130,7 @@ async function boundDraft(ctx: IntentCtx) {
 const FIELD_PREFIX: [RegExp, BriefField][] = [[/^(due|deadline)\b[:\s]*/i, "dueAt"], [/^title\b[:\s]*/i, "title"], [/^subject\b[:\s]*/i, "subject"], [/^(instructions?|details?)\b[:\s]*/i, "instructions"]];
 
 export async function onDraftReply(ctx: IntentCtx): Promise<boolean> {
+  if (await onMoveReply(ctx)) return true;
   const bound = await boundDraft(ctx);
   if (!bound || !ctx.envelope.text?.trim()) return false;
   const r = repoFor(ctx);
@@ -158,6 +166,7 @@ export async function onDraftReply(ctx: IntentCtx): Promise<boolean> {
 export async function onDraftButton(ctx: IntentCtx, proposalId: string, choice: string): Promise<boolean> {
   if (proposalId === "dcls") { await onClassChoice(ctx, choice); return true; }
   if (proposalId === "acancel") { await onCancelButton(ctx, choice); return true; }
+  if (proposalId === "amove") { await onMoveButton(ctx, choice); return true; }
   if (proposalId !== "draft") return false;
   const m = /^([\w-]{1,40}):(\d{1,6}):(publish|discard)$/.exec(choice);
   if (!m) return true;
@@ -171,7 +180,7 @@ export async function onDraftButton(ctx: IntentCtx, proposalId: string, choice: 
     if (act === "discard") { await r.rejectBrief(b.id); return ctx.reply("Draft discarded. Nothing was sent.", { dm: true }); }
     try {
       const { assignment } = await r.approveBrief(b.id, { version: b.version });
-      await announceAssignment(ctx.env, ctx.actor.schoolId, assignment.id); // idempotent with the Ticker's catch-up
+      await announceAssignment(ctx.env, ctx.actor.schoolId, assignment.id, Date.now(), ctx.envelope.correlationId); // idempotent with the Ticker's catch-up
       return ctx.reply(`Published "${assignment.title}". The class and each student get it now.`, { dm: true });
     } catch (err) {
       if (err instanceof ValidationError && /future/.test(err.message)) return ctx.reply("The due date has passed. Reply to the draft with a new one, e.g. \"due Monday 9 am\".", { dm: true });
@@ -238,6 +247,87 @@ async function onCancelButton(ctx: IntentCtx, choice: string) {
       payload: { kind: "text", text: `"${a.title}" has been cancelled by your teacher. You don't need to hand it in. Anything you already sent is kept.` } });
     return ctx.reply(`Cancelled "${a.title}". ${kids.length} student${kids.length === 1 ? "" : "s"} told.`, { dm: true });
   });
+}
+
+// ---------- moving a published due date ----------
+
+const MOVE_KEY = "move:"; // outbox idem key of "What's the new due date?": move:<assignmentId>:<inbound id>
+
+export async function startMove(ctx: IntentCtx, ir: IntentResult) {
+  const tz = (await repoFor(ctx).me()).school.timezone;
+  const hits = await findOpen(ctx, ir.entities.assignmentRef);
+  const label = (x: Open) => `${x.title} · ${x.className} · due ${when(new Date(x.dueAt).toISOString(), tz)}`;
+  if (!hits.length) return ctx.reply(ir.entities.assignmentRef ? `I can't find a published assignment called "${ir.entities.assignmentRef}" in your classes.` : "You have no published assignments to change.", { dm: true });
+  const to = ir.entities.dueAt && Date.parse(ir.entities.dueAt) ? Math.round(Date.parse(ir.entities.dueAt) / 60_000) : null;
+  if (hits.length > 1) return ctx.reply("Which one?", { dm: true, buttons: hits.slice(0, 8).map((x) => [{ id: `p:amove:${x.id}:${to ?? 0}:ask`, label: label(x).slice(0, 60) }]) });
+  return to ? confirmMove(ctx, hits[0]!.id, to) : askDate(ctx, hits[0]!.id);
+}
+
+async function askDate(ctx: IntentCtx, id: string) {
+  const a = await repoFor(ctx).getAssignment(id);
+  return ctx.reply(`What's the new due date for "${a.title}"? Reply to this message, e.g. "Monday 9 am".`, { dm: true, key: `${MOVE_KEY}${id}` });
+}
+
+// The new date as a reply to "What's the new due date?", read in the school's time zone.
+async function onMoveReply(ctx: IntentCtx): Promise<boolean> {
+  const e = ctx.envelope;
+  if (e.chat.type !== "private" || !e.replyToMessageId || !e.text?.trim()) return false;
+  const row = await ctx.env.DB.prepare(`SELECT idem_key AS k FROM outbox WHERE channel = ? AND chat_id = ? AND provider_message_id = ? AND idem_key LIKE '${MOVE_KEY}%'`)
+    .bind(e.channel, e.chat.id, e.replyToMessageId).first<{ k: string }>();
+  const id = row && /^move:([\w-]+):/.exec(row.k)?.[1];
+  if (!id) return false;
+  await safely(ctx, async () => {
+    const tz = (await repoFor(ctx).me()).school.timezone;
+    const x = await deps.readBriefText(ctx.env, `Due: ${e.text!.trim()}`, tz, e.correlationId, ctx.actor.schoolId);
+    const due = (x.fields as { dueAt?: { value?: unknown } }).dueAt?.value;
+    if (typeof due !== "string" || !Date.parse(due)) return ctx.reply("I couldn't read a date from that. Reply with something like \"Monday 9 am\".", { dm: true });
+    if (Date.parse(due) <= Date.now()) return ctx.reply("That date has already passed. Reply with a later one.", { dm: true });
+    return confirmMove(ctx, id, Math.round(Date.parse(due) / 60_000));
+  });
+  return true;
+}
+
+async function confirmMove(ctx: IntentCtx, id: string, toMin: number) {
+  const r = repoFor(ctx);
+  const a = await r.getAssignment(id);
+  const tz = (await r.me()).school.timezone;
+  const toIso = new Date(toMin * 60_000).toISOString();
+  if (toMin * 60_000 <= Date.now()) return ctx.reply("That date has already passed. Send the change again with a later date.", { dm: true });
+  const told = a.work.filter((w) => w.state !== "completed").length;
+  return ctx.reply([
+    `Move "${a.title}" from ${when(a.dueAt, tz)} to ${when(toIso, tz)}?`,
+    `- ${told} student${told === 1 ? "" : "s"} will be told the new date.`,
+    "- Reminders follow the new date; any already queued for the old one are dropped.",
+  ].join("\n"), { dm: true, buttons: [[{ id: `p:amove:${id}:${toMin}:yes`, label: "Move it" }, { id: `p:amove:${id}:0:no`, label: "Keep the date" }]] });
+}
+
+async function onMoveButton(ctx: IntentCtx, choice: string) {
+  const m = /^([\w-]{1,48}):(\d{1,10}):(ask|yes|no)$/.exec(choice);
+  if (!m) return;
+  const [, id, min, act] = m;
+  if (act === "no") return ctx.reply("Kept the date. Nothing changed.", { dm: true });
+  const r = repoFor(ctx);
+  await safely(ctx, async () => {
+    if (act === "ask") return Number(min) ? confirmMove(ctx, id!, Number(min)) : askDate(ctx, id!);
+    const toIso = new Date(Number(min) * 60_000).toISOString();
+    const a = await r.getAssignment(id!);
+    if (a.dueAt === toIso) return ctx.reply("Already moved.", { dm: true });
+    const res = await r.rescheduleAssignment(id!, toIso);
+    const n = await announceDue(ctx, id!, res.title, res.previousDueAt, toIso);
+    return ctx.reply(`Moved "${res.title}" to ${when(toIso, (await r.me()).school.timezone)}. ${n} student${n === 1 ? "" : "s"} told.`, { dm: true });
+  });
+}
+
+// Students who still have the work to do hear the new date once (key on the new date).
+async function announceDue(ctx: IntentCtx, id: string, title: string, fromIso: string, toIso: string) {
+  const tz = (await repoFor(ctx).me()).school.timezone;
+  const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
+    JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
+    JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(ctx.env)}
+    WHERE w.assignment_id = ? AND w.school_id = ? AND w.state <> 'completed'`).bind(id, ctx.actor.schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
+  for (const k of kids) await enqueue(ctx.env, { idemKey: `due-moved:${id}:${toIso}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId,
+    payload: { kind: "text", text: `New date for "${title}": due ${when(toIso, tz)} (was ${when(fromIso, tz)}).` } });
+  return kids.length;
 }
 
 // Who may draft and cancel in chat: staff who can create assignments.

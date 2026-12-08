@@ -28,15 +28,13 @@ function PeriodList({ periods, selectTeacher }: { periods: SchedulePeriod[]; sel
   );
 }
 
-function Schedule() {
-  const { school, me, students, timetable, teachers, classes, rooms } = useStore();
-  const [day, setDay] = useState(() => weekday(schoolDate(school.timezone)));
-  const [teacher, setTeacher] = useState<SchedulePeriod["teacher"]>();
+/** The student's own periods, or a teacher's (other classes shown only as busy). Shared by Home and Timetable. */
+export function useSchedule(teacher?: SchedulePeriod["teacher"]) {
+  const { me, students, timetable, teachers, classes, rooms } = useStore();
   const [retry, setRetry] = useState(0);
   const [loaded, setLoaded] = useState<{ key: string; schedule?: SchoolSchedule; error?: ApiProblem }>();
   const key = `${teacher?.id ?? "mine"}/${retry}`;
   const current = loaded?.key === key ? loaded : undefined;
-
   useEffect(() => {
     if (DEMO) return;
     let active = true;
@@ -46,7 +44,6 @@ function Schedule() {
     );
     return () => { active = false; };
   }, [teacher, key]);
-
   const classId = students.find((person) => person.id === (me?.studentId ?? me?.userId))?.classId;
   const demoPeriods = DEMO ? timetable
     .filter((slot) => teacher ? slot.teacherId === teacher.id : slot.classId === classId)
@@ -59,7 +56,25 @@ function Schedule() {
         roomName: shared ? rooms.find((room) => room.id === slot.roomId)?.name ?? null : null,
       };
     }).sort((a, b) => a.start.localeCompare(b.start)) : undefined;
-  const periods = demoPeriods ?? current?.schedule?.periods;
+  // A poor connection keeps the last timetable this device saw, with when it was saved.
+  const cacheKey = `hallpass.schedule.${me?.userId ?? ""}.${teacher?.id ?? "mine"}`;
+  useEffect(() => { if (current?.schedule) localStorage.setItem(cacheKey, JSON.stringify({ periods: current.schedule.periods, savedAt: Date.now() })); }, [current?.schedule, cacheKey]);
+  const cached = !DEMO && current?.error ? readCache(cacheKey) : null;
+  return { periods: demoPeriods ?? current?.schedule?.periods ?? cached?.periods, error: current?.error, savedAt: cached?.savedAt ?? null, retry: () => setRetry((v) => v + 1) };
+}
+
+function readCache(key: string): { periods: SchedulePeriod[]; savedAt: number } | null {
+  try { const v = JSON.parse(localStorage.getItem(key) ?? "null"); return v && Array.isArray(v.periods) && typeof v.savedAt === "number" ? v : null; } catch { return null; }
+}
+
+export const todayWeekday = (tz: string) => weekday(schoolDate(tz));
+
+function Schedule() {
+  const { school } = useStore();
+  const today = todayWeekday(school.timezone);
+  const [day, setDay] = useState(today);
+  const [teacher, setTeacher] = useState<SchedulePeriod["teacher"]>();
+  const { periods, error, retry } = useSchedule(teacher);
   const visible = periods?.filter((period) => period.weekday === day) ?? [];
 
   return (
@@ -68,9 +83,9 @@ function Schedule() {
         <div><h2 className="text-lg font-bold">{teacher ? `${teacher.name}'s schedule` : "My schedule"}</h2>
           {teacher && <button type="button" className="min-h-11 text-sm font-semibold underline underline-offset-4" onClick={() => setTeacher(undefined)}>Back to my schedule</button>}
         </div>
-        <Field label="Day"><Select value={day} onChange={(event) => setDay(Number(event.target.value))}>{DAYS.map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></Field>
+        <Field label="Day"><Select value={day} onChange={(event) => setDay(Number(event.target.value))}>{DAYS.map((label, i) => <option key={label} value={i + 1}>{i + 1 === today ? `${label} (today)` : label}</option>)}</Select></Field>
       </div>
-      {current?.error ? <div className="p-4"><ProblemNotice problem={current.error} onRetry={() => setRetry((value) => value + 1)} /></div> :
+      {error ? <div className="p-4"><ProblemNotice problem={error} onRetry={retry} /></div> :
         periods === undefined ? <div className="p-4"><Skeleton /></div> :
         <PeriodList periods={visible} selectTeacher={!teacher ? (id) => {
           const selected = visible.find((period) => period.teacher.id === id)?.teacher;

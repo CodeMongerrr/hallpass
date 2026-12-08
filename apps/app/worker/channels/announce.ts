@@ -10,7 +10,8 @@ import { policyFor, quietUntil } from "../jobs/reminders";
 const WINDOW_MS = 6 * 3_600_000;
 const due = (ms: number, tz: string) => new Intl.DateTimeFormat("en-IN", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 
-export async function announceAssignment(env: Env, schoolId: string, assignmentId: string, now = Date.now()): Promise<number> {
+// chain: the reference of the request that published it, so the announcement and its deliveries join that story.
+export async function announceAssignment(env: Env, schoolId: string, assignmentId: string, now = Date.now(), chain?: string): Promise<number> {
   const a = await env.DB.prepare(`SELECT a.id, a.title, a.subject, a.instructions, a.due_at AS dueAt, a.class_id AS classId, c.name AS className, sc.timezone
     FROM assignments a JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id JOIN schools sc ON sc.id = a.school_id
     WHERE a.id = ? AND a.school_id = ? AND a.state = 'published'`).bind(assignmentId, schoolId)
@@ -18,7 +19,7 @@ export async function announceAssignment(env: Env, schoolId: string, assignmentI
   if (!a) return 0; // not published (or not this school's): nothing to announce
   const when = due(a.dueAt, a.timezone);
   const label = [a.className, a.subject].filter(Boolean).join(" · ");
-  const correlationId = `announce:${a.id}`;
+  const correlationId = chain ?? `announce:${a.id}`;
   let n = 0;
 
   const chats = (await env.DB.prepare(`SELECT channel, chat_id AS chatId, is_forum AS isForum FROM class_chats WHERE school_id = ? AND class_id = ?

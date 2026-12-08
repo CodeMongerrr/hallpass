@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
+import { policyFor, reminderSweep } from "../jobs/reminders";
 import type { AssignmentSummary, GuardianChild, Me, TraceWhy, Whereabouts } from "./types";
 
 // The real Hono API over the seeded D1: Better Auth sign-in, cookie session, scoped endpoints.
@@ -80,6 +81,66 @@ describe("HTTP API on the seed", SLOW, () => {
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
     expect(me).toMatchObject({ user: { role: "admin" }, school: { name: "New School" } });
     expect(await (await call("/classes", { headers: { cookie } })).json()).toEqual([]);
+  });
+});
+
+describe("Published reminder policy", () => {
+  const post = (cookie: string, value: unknown) => ({ method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(value) });
+  it("publishes a version consumed by reminders, with a scoped audit trail and stale-version protection", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const versions = await (await call("/policies", { headers: { cookie } })).json() as { version: number }[];
+    const policy = { baseVersion: versions[0]!.version, quietStart: "20:30", quietEnd: "07:30", telegramReminders: false,
+      ladder: { firstNudgeH: 36, secondNudgeH: 12, guardianOverdueH: 48, guardianBlockedH: 24, guardian: false } };
+    const { baseVersion, ...settings } = policy;
+    const preview = await call("/policies/preview", post(cookie, { document: JSON.stringify(settings) }));
+    expect(await preview.json()).toEqual(settings);
+    expect((await call("/policies/preview", post(cookie, { document: "{}" }))).status).toBe(400);
+    const before = await (await call("/policies", { headers: { cookie } })).json();
+    expect(before).toEqual(versions);
+    const response = await call("/policies", post(cookie, policy));
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ version: policy.baseVersion + 1, quietStart: "20:30" });
+    expect((await call("/policies", post(cookie, policy))).status).toBe(409);
+    const receipt = await env.d1.prepare("SELECT correlation_id FROM audit_events WHERE action = 'policy.published'").first<{ correlation_id: string }>();
+    const trace = await (await call(`/audit?correlationId=${receipt!.correlation_id}`, { headers: { cookie } })).json();
+    expect(trace).toMatchObject([{ actorId: "usr_admin", action: "policy.published", outcome: "ok" }]);
+    expect(await env.d1.prepare("SELECT json_extract(ladder, '$.secondNudgeH') AS step, json_extract(ladder, '$.telegramReminders') AS telegram FROM policies WHERE school_id = 'sch_demo' ORDER BY version DESC LIMIT 1").first()).toEqual({ step: 12, telegram: 0 });
+    const runtime = { DB: env.d1 } as unknown as Env;
+    expect(await policyFor(runtime, "sch_demo")).toMatchObject({ quietStart: "20:30", telegramReminders: false, ladder: { secondNudgeH: 12 } });
+    // Family approval: turned off explicitly, then kept when a later publish leaves it out.
+    const off = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 1, ladder: { ...policy.ladder, guardianApproval: false } }));
+    expect(await off.json()).toMatchObject({ ladder: { guardianApproval: false } });
+    const kept = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 2 }));
+    expect(await kept.json()).toMatchObject({ version: policy.baseVersion + 3, ladder: { guardianApproval: false } });
+    expect((await policyFor(runtime, "sch_demo")).ladder.guardianApproval).toBe(false);
+    expect(await reminderSweep(runtime, Date.now(), "sch_demo")).toEqual({ decisions: 0, sent: 0, skipped: 0, byOutcome: { queued: {}, held_quiet: {}, waiting_approval: {}, no_destination: {} } });
+    const student = await signIn("riya@hallpass.test");
+    expect((await call("/policies", { headers: { cookie: student } })).status).toBe(403);
+    expect((await call("/policies/preview", post(student, { document: JSON.stringify(settings) }))).status).toBe(403);
+  });
+
+  it("previews delivery without sending, and restores an older version as a new one", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    type P = { version: number; quietStart: string; quietEnd: string; telegramReminders: boolean; ladder: object };
+    const [older] = await (await call("/policies", { headers: { cookie } })).json() as P[];
+    const live = await (await call("/policies", post(cookie, { quietStart: "20:00", quietEnd: older!.quietEnd, telegramReminders: older!.telegramReminders, ladder: older!.ladder, baseVersion: older!.version }))).json() as P;
+    const outbox = async () => (await env.d1.prepare("SELECT count(*) AS n FROM outbox").first<{ n: number }>())!.n;
+    const before = await outbox();
+    const sim = await (await call("/policies/simulate", post(cookie, { settings: { quietStart: "22:00", quietEnd: "06:00", telegramReminders: true, ladder: live!.ladder } }))).json() as { preview: boolean; baseVersion: number; cases: { key: string }[]; impact: Record<string, unknown> };
+    expect(sim).toMatchObject({ preview: true, baseVersion: live!.version, impact: { openWork: expect.any(Number), queuedReminders: expect.any(Number) } });
+    expect(sim.cases.map((c) => c.key)).toEqual(["quiet_hours", "blocked", "submitted", "guardian_opted_out"]);
+    expect(await outbox()).toBe(before); // a preview sends nothing
+    const restored = await call(`/policies/${older!.version}/restore`, post(cookie, { baseVersion: live!.version }));
+    expect(restored.status).toBe(201);
+    expect(await restored.json()).toMatchObject({ version: live!.version + 1, restoredFrom: older!.version, quietStart: older!.quietStart });
+    const again = await call(`/policies/${older!.version}/restore`, post(cookie, { baseVersion: live!.version }));
+    expect(again.status).toBe(409); // an outdated screen: one winner
+    expect(((await again.json()) as { title: string }).title).toMatch(/newer version/);
+    const audit = await env.d1.prepare("SELECT detail FROM audit_events WHERE action = 'policy.restored'").first<{ detail: string }>();
+    expect(JSON.parse(audit!.detail)).toEqual({ version: live!.version + 1, fromVersion: older!.version });
+    const student = await signIn("riya@hallpass.test");
+    expect((await call("/policies/simulate", post(student, { settings: { quietStart: "22:00", quietEnd: "06:00", telegramReminders: true, ladder: live!.ladder } }))).status).toBe(403);
+    expect((await call(`/policies/${older!.version}/restore`, post(student, { baseVersion: live!.version + 1 }))).status).toBe(403);
   });
 });
 
@@ -584,5 +645,85 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
     expect(await preview()).toMatchObject({ chat: 1, webOnly: before.recipients - 1 });
     const roster = (await (await call("/classes/cls_7b/students", { headers: { cookie: rao } })).json()) as { id: string; linked: boolean }[];
     expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
+  });
+});
+
+describe("teaching drafts over HTTP (#81)", SLOW, () => {
+  it("drafts from the insight the teacher saw, says who a reply would reach, audits it, and refuses a refreshed one", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const ev = (await (await call("/assignments/asg_fractions/evidence", { headers: { cookie } })).json()) as { evidenceHash: string; items: { id: string; studentId: string }[] };
+    const item = ev.items.find((i) => i.id === "wi_aarav_fr")!;
+    const payload = { summary: "One student is stuck on Q3.", groups: [{ issue: "Finding a common denominator.", questionRef: "Q3", basis: "confirmed", students: [{ id: item.studentId, name: "Aarav" }], evidenceIds: [item.id] }] };
+    await env.d1.prepare("INSERT INTO assignment_insights (assignment_id, school_id, evidence_hash, evidence_count, payload, model, prompt_version, generated_at) VALUES (?, 'sch_demo', ?, ?, ?, 'test', 'insight-v1', ?)")
+      .bind("asg_fractions", ev.evidenceHash, ev.items.length, JSON.stringify(payload), Date.now()).run();
+    const post = (body: unknown, key: string) => {
+      const text = JSON.stringify(body);
+      return call("/assignments/asg_fractions/insight/draft", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text });
+    };
+    const reply = await post({ group: 0, kind: "reply", evidenceHash: ev.evidenceHash }, "draft-key-0001");
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toMatchObject({ kind: "reply", audience: "group_students", recipients: [{ id: item.studentId }], stale: false });
+    const recap = (await (await post({ group: 0, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0002")).json()) as { recipients: unknown[]; source: string };
+    expect(recap.recipients).toEqual([]);
+    expect((await post({ group: 0, kind: "letter", evidenceHash: ev.evidenceHash }, "draft-key-0003")).status).toBe(400);
+    expect((await post({ group: 3, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0004")).status).toBe(404);
+    const old = await post({ group: 0, kind: "recap", evidenceHash: "an-older-summary" }, "draft-key-0005");
+    expect(old.status).toBe(409);
+    expect(old.headers.get("content-type")).toContain("application/problem+json");
+    const audited = await env.d1.prepare("SELECT count(*) AS n FROM audit_events WHERE action = 'insight.draft' AND resource_id = 'asg_fractions'").first<{ n: number }>();
+    expect(audited!.n).toBe(2);
+  });
+});
+
+describe("model fallbacks in Activity", { timeout: 45_000 }, () => {
+  it("a translation the model couldn't make goes out in English and is recorded as recovered, with no text", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const r = await call("/translations", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ locale: "hi", refs: [{ kind: "assignment", id: "asg_fractions" }] }) });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ "assignment:asg_fractions": "Fractions worksheet" }); // no model key in tests: English
+    const rows = (await env.d1.prepare(`SELECT outcome, detail FROM audit_events WHERE action = 'model.fallback'`).all<{ outcome: string; detail: string }>()).results;
+    expect(rows).toEqual([{ outcome: "ok", detail: JSON.stringify({ task: "translate", result: "recovered", count: 1 }) }]);
+  });
+});
+
+describe("Activity sources", { timeout: 45_000 }, () => {
+  const rows = (where: string) => env.d1.prepare(`SELECT action, outcome, correlation_id AS cid, school_id AS school, detail FROM audit_events WHERE ${where} ORDER BY created_at`).all<{ action: string; outcome: string; cid: string; school: string; detail: string }>().then((r) => r.results);
+  const signInRaw = (email: string, password: string) => call("/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+
+  it("records a sign-in and a wrong password in the account's school, and nothing for an unknown address", async () => {
+    expect((await signInRaw("rao@hallpass.test", "hallpass-demo")).status).toBe(200);
+    expect((await signInRaw("rao@hallpass.test", "wrong-password")).status).toBe(401);
+    expect((await signInRaw("nobody@nowhere.test", "whatever1")).status).toBe(401);
+    const got = await rows("action = 'auth.sign_in'");
+    expect(got.map((r) => [r.outcome, r.school])).toEqual([["ok", "sch_demo"], ["denied", "sch_demo"]]);
+    expect(JSON.stringify(got)).not.toMatch(/@|password"/); // no address, no password
+  });
+
+  it("keeps one brief's steps under the reference it was created with", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const created = await call("/briefs", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ classId: "cls_7b", text: "Fractions worksheet, due Friday" }) });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    await call(`/briefs/${id}/read`, { method: "POST", headers: { cookie } }); // a second request, a second read
+    await call(`/briefs/${id}/reject`, { method: "POST", headers: { cookie } });
+    const got = await rows(`resource_kind = 'brief' AND resource_id = '${id}'`);
+    expect(got.map((r) => r.action)).toEqual(expect.arrayContaining(["brief.create", "brief.read", "brief.reject"]));
+    expect(new Set(got.map((r) => r.cid)).size).toBe(1);
+  });
+});
+
+describe("a student's day", { timeout: 45_000 }, () => {
+  it("shows a room move on the student's own class only, with when it was published", async () => {
+    const slot = await env.d1.prepare(`SELECT id, weekday, start, room_id AS roomId FROM timetable_slots WHERE class_id = 'cls_7b' ORDER BY weekday, start LIMIT 1`).first<{ id: string; weekday: number; start: string; roomId: string }>();
+    const room = await env.d1.prepare(`SELECT id FROM rooms WHERE id NOT IN (SELECT room_id FROM timetable_slots WHERE weekday = ? AND start = ? AND room_id IS NOT NULL) AND kind <> 'staff' LIMIT 1`).bind(slot!.weekday, slot!.start).first<{ id: string }>();
+    const date = new Date(Date.UTC(2026, 11, 13 + slot!.weekday)).toISOString().slice(0, 10); // 14 Dec 2026 is a Monday
+    const admin = await signIn("admin@hallpass.test");
+    const moved = await call("/room-changes", { method: "POST", headers: { cookie: admin, "content-type": "application/json" }, body: JSON.stringify({ slotId: slot!.id, date, roomId: room!.id }) });
+    expect(moved.status, await moved.clone().text()).toBeLessThan(300);
+    const day = async (email: string) => (await (await call(`/me/day?date=${date}`, { headers: { cookie: await signIn(email) } })).json()) as { changes: { slotId: string; kind: string; publishedAt: string | null; className: string | null }[] };
+    const riya = await day("riya@hallpass.test");
+    expect(riya.changes).toEqual([expect.objectContaining({ slotId: slot!.id, kind: "room", className: null })]);
+    expect(riya.changes[0]!.publishedAt).toBeTruthy();
+    expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
   });
 });

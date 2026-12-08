@@ -5,12 +5,15 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
+import { library } from "./library";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
+import { policyDraft } from "./policy-draft";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
 type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
@@ -106,7 +109,19 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
 const email = z.string().trim().email().max(200);
 const password = z.string().min(8).max(200);
 
-api.post("/auth/sign-in/email", async (c, next) => { await limit(c, "signin"); await next(); });
+api.post("/auth/sign-in/email", async (c, next) => {
+  await limit(c, "signin");
+  const email = await c.req.raw.clone().json<{ email?: unknown }>().then((b) => typeof b?.email === "string" ? b.email.trim().toLowerCase() : "", () => "");
+  await next();
+  // Activity: a sign-in, or a wrong password, lands in the account's own school. An unknown address is never
+  // recorded against any school; the address itself is never stored.
+  if (!email || (c.res.status !== 200 && c.res.status !== 401)) return;
+  const u = await c.env.DB.prepare(`SELECT id, school_id AS schoolId FROM users WHERE lower(email) = ? LIMIT 1`).bind(email).first<{ id: string; schoolId: string | null }>();
+  if (!u?.schoolId) return;
+  await c.env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, ?, 'user', 'auth.sign_in', 'user', ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), u.schoolId, c.get("correlationId"), u.id, u.id, c.res.status === 200 ? "ok" : "denied", JSON.stringify(c.res.status === 200 ? { channel: "web" } : { reason: "wrong_password" }), Date.now()).run()
+    .catch((e) => console.error(JSON.stringify({ action: "auth.sign_in", outcome: "audit_failed", error: String(e).slice(0, 120) })));
+});
 api.on(["GET", "POST"], "/auth/*", (c) => makeAuth(c.env).handler(c.req.raw));
 
 // Signs the new account in and forwards Better Auth's cookie.
@@ -161,21 +176,34 @@ api.use("*", async (c, next) => {
   const actor = await loadActor(db, s.user.id);
   if (!actor) throw new AuthError("unauthenticated");
   c.set("actor", actor);
-  c.set("repo", repo(db, actor, {
-    correlationId: c.get("correlationId"), files: c.env.FILES,
+  c.set("repo", repoFor(c, actor, c.get("correlationId")));
+  await next();
+});
+api.use("*", idempotent((c) => c.get("actor").userId));
+// A brief's later steps (questions answered, approval, re-read) join the reference it was created under, so Activity
+// shows upload, reading, questions, approval, the assignment and its announcement as one story.
+api.use("/briefs/:id/*", briefChain);
+api.use("/briefs/:id", briefChain);
+async function briefChain(c: C, next: () => Promise<void>) {
+  const row = await c.env.DB.prepare(`SELECT correlation_id AS cid FROM audit_events WHERE school_id = ? AND resource_kind = 'brief' AND resource_id = ? AND action = 'brief.create' LIMIT 1`)
+    .bind(c.get("actor").schoolId, c.req.param("id")).first<{ cid: string }>();
+  if (row && row.cid !== c.get("correlationId")) { c.set("correlationId", row.cid); c.set("repo", repoFor(c, c.get("actor"), row.cid)); }
+  await next();
+}
+function repoFor(c: C, actor: Actor, correlationId: string) {
+  return repo(makeDb(c.env.DB), actor, {
+    correlationId, files: c.env.FILES,
     // The same call as live/school-live's dropLiveUser, inlined: that module imports cloudflare:workers.
     dropLive: (userId) => c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).closeUser(userId),
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
       // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
       const a = e.type === "assignment.changed" && e.state === "published"
-        ? announceAssignment(c.env, actor.schoolId, e.assignmentId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+        ? announceAssignment(c.env, actor.schoolId, e.assignmentId, Date.now(), correlationId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
       try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
-  }));
-  await next();
-});
-api.use("*", idempotent((c) => c.get("actor").userId));
+  });
+}
 
 const at = (c: C) => { const v = c.req.query("at"); const d = v ? new Date(v) : new Date(); if (Number.isNaN(d.getTime())) throw new ValidationError("at must be ISO"); return d; };
 const id = z.string().min(1).max(64);
@@ -195,8 +223,19 @@ api.post("/translations", async (c) => {
   // English, a language the school doesn't offer, nothing to translate, or no budget left today: the English text.
   if (r.locale === "en" || !src.allowed.includes(r.locale) || !keys.length || src.budgetLeft <= 0) return c.json(originals);
   const db = makeDb(c.env.DB);
-  const out = await createHarness(c.env as never, { sink: d1RunSink(db) }).translateValues(keys.map((k) => src.texts.get(k)!), r.locale,
-    { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, cache: d1TranslateCache(db), keep: src.keep });
+  const fallback = (outcome: "recovered" | "failed", count: number) =>
+    modelFallbackStmt(c.env, { schoolId: c.get("actor").schoolId, correlationId: c.get("correlationId"), task: "translate", outcome, count }).run().catch(() => {});
+  let out: Awaited<ReturnType<ReturnType<typeof createHarness>["translateValues"]>>;
+  try {
+    out = await createHarness(c.env as never, { sink: d1RunSink(db) }).translateValues(keys.map((k) => src.texts.get(k)!), r.locale,
+      { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, cache: d1TranslateCache(db), keep: src.keep });
+  } catch {
+    // The parent still gets the page, in English; Activity records that translation failed.
+    await fallback("failed", keys.length);
+    return c.json(originals);
+  }
+  const missed = out.filter((x) => x.reason === "model_error").length;
+  if (missed) await fallback("recovered", missed); // those values went out in English
   return c.json(Object.fromEntries(keys.map((k, i) => [k, out[i]?.text ?? originals[k]!])) satisfies T.TranslationsRes);
 });
 
@@ -259,6 +298,19 @@ api.post("/classes/:id/roster/review", async (c) => {
   })).min(1).max(500) }));
   return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
 });
+const rosterSource = z.object({ table: z.string().max(120), row: z.number().int().min(1).max(100_000), unclear: z.boolean().optional() });
+api.post("/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(), source: rosterSource.optional(),
+  })).min(1).max(2000) }));
+  return c.json(await c.var.repo.rosterSchoolReview(rows));
+});
+api.post("/roster/commit", async (c) => {
+  const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
+  const r = await body(c, z.object({ classes: z.array(z.object({ classId: id, rows: z.array(rosterRow.extend({ decision })).max(500) })).min(1).max(40) }));
+  return c.json(await c.var.repo.rosterSchoolCommit(r));
+});
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
@@ -266,6 +318,62 @@ api.post("/classes/:id/roster/commit", async (c) => {
 });
 
 const target = z.object({ kind: z.enum(["class", "group", "student"]), id });
+const policyTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
+const policyHours = z.number().int().min(1).max(720);
+const settings = z.object({
+  quietStart: policyTime, quietEnd: policyTime, telegramReminders: z.boolean(),
+  ladder: z.strictObject({ firstNudgeH: policyHours, secondNudgeH: policyHours, guardianOverdueH: policyHours, guardianBlockedH: policyHours, guardian: z.boolean(), guardianApproval: z.boolean().optional() }),
+});
+const validReminderSettings = (policy: T.ReminderSettings) => policy.quietStart !== policy.quietEnd && policy.ladder.firstNudgeH > policy.ladder.secondNudgeH;
+const reminderPolicy = z.strictObject({ ...settings.shape, baseVersion: z.number().int().nonnegative() }).refine(validReminderSettings);
+api.get("/policies", async (c) => c.json(await c.var.repo.reminderPolicies()));
+api.post("/policies/preview", async (c) => {
+  await c.var.repo.authorizePolicyEdit();
+  const { document } = await body(c, z.object({ document: z.string().min(1).max(16_384) }));
+  let parsed: unknown;
+  try { parsed = JSON.parse(document); } catch { throw new ValidationError("Upload a valid JSON policy file."); }
+  const valid = z.strictObject(settings.shape).refine(validReminderSettings).safeParse(parsed);
+  if (!valid.success) throw new ValidationError("The policy file does not match the reminder settings template.");
+  return c.json(valid.data);
+});
+api.post("/policies", async (c) => c.json(await c.var.repo.publishReminderPolicy(await body(c, reminderPolicy)), 201));
+// A policy document (PDF, DOCX, text) -> a reminder settings draft. Nothing is stored; the admin reviews and publishes.
+api.post("/policies/draft", async (c) => {
+  await c.var.repo.authorizePolicyEdit();
+  const { schoolId, userId } = c.get("actor");
+  if (await rateLimited(c.env, `policy-draft:${schoolId}:${userId}`)) throw new RateLimited("rate_limited", 60);
+  const type = c.req.header("content-type")?.split(";")[0];
+  const length = Number(c.req.header("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new ValidationError("Send a policy file or paste its text.");
+  if (length > (type === "multipart/form-data" ? MAX_ROSTER_BYTES + 16_384 : MAX_JSON_BODY)) throw new ValidationError("The policy is too large. Upload the reminder section only.");
+  const meta = { correlationId: c.get("correlationId"), schoolId };
+  const sink = d1RunSink(makeDb(c.env.DB));
+  let text: string;
+  if (type === "multipart/form-data") {
+    const form = await c.req.raw.formData().catch(() => { throw new ValidationError("Could not open the upload. Choose the file and try again."); });
+    const file = form.get("file");
+    if (!(file instanceof File)) throw new ValidationError("Choose one policy file.");
+    const bytes = await file.arrayBuffer();
+    const mime = sniffMime(new Uint8Array(bytes)) ?? (file.type.startsWith("text/") ? "text/plain" : null);
+    if (!mime || !["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"].includes(mime)) throw new ValidationError("Upload a PDF, a Word file or plain text.");
+    text = mime === "text/plain" ? new TextDecoder().decode(bytes) : await toText(c.env.AI as never, { name: "policy", mime, bytes }, { ...meta, sink });
+  } else text = (await body(c, z.object({ text: z.string().min(1).max(60_000) }))).text;
+  if (!text.trim()) throw new ValidationError("There is no text in this policy file.");
+  const current = (await c.var.repo.reminderPolicies())[0]!;
+  const timezone = (await c.var.repo.me()).school.timezone;
+  const h = createHarness(c.env as never, { sink });
+  const x = await h.extract({ name: "policy.md", mime: "text/markdown", bytes: new TextEncoder().encode(text.slice(0, 60_000)).buffer as ArrayBuffer }, "policy", { now: new Date(), timezone, knownClasses: [] }, meta);
+  const rules = x.fields.rules.flatMap((r) => r.value ? [{ topic: r.value.topic, text: r.value.text, quote: r.sourceQuote }] : []);
+  const { version: _v, createdAt: _c, restoredFrom: _r, ...settingsNow } = current;
+  return c.json({ ...policyDraft(rules, settingsNow), baseVersion: current.version });
+});
+api.post("/policies/simulate", async (c) => c.json(await c.var.repo.simulatePolicy((await body(c, z.object({ settings: z.strictObject(settings.shape).refine(validReminderSettings) }))).settings)));
+api.post("/policies/:version/restore", async (c) => {
+  const version = z.coerce.number().int().min(1).parse(param(c, "version"));
+  const { baseVersion } = await body(c, z.object({ baseVersion: z.number().int().nonnegative() }));
+  return c.json(await c.var.repo.restoreReminderPolicy(version, baseVersion), 201);
+});
+
 api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.req.query("classId"))));
 api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({
   classId: id, title: z.string().trim().min(1).max(200), subject: z.string().max(60).optional(), instructions: z.string().max(20_000),
@@ -356,6 +464,19 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 // ---------- classroom understanding ----------
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+// #81: Plan a recap, Draft a reply, Suggest practice. A draft for the teacher to edit; the model can't send anything.
+api.post("/assignments/:id/insight/draft", async (c) => {
+  // per teacher, not per IP: a school's staff often share one address
+  if (await rateLimited(c.env, `teaching_draft:${c.get("actor").userId}`)) throw new RateLimited("rate_limited", 60);
+  const assignmentId = param(c, "id");
+  const r = await body(c, z.object({ group: z.number().int().min(0).max(20), kind: z.enum(["recap", "reply", "practice"]), evidenceHash: z.string().min(1).max(128) }));
+  const { input, stale } = await c.var.repo.teachingDraftInput(assignmentId, r.group, r.evidenceHash);
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const d = await createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) }).draftTeachingAction({ ...input, kind: r.kind }, meta);
+  await c.var.repo.recordTeachingDraft(assignmentId, { kind: r.kind, group: r.group, source: d.source, uncertain: d.uncertain });
+  return c.json({ kind: d.kind, source: d.source, text: d.text, questions: d.questions, audience: d.audience,
+    recipients: d.audience === "group_students" ? input.group.students : [], basis: d.basis, uncertain: d.uncertain, stale } satisfies T.TeachingDraftRes);
+});
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
@@ -424,6 +545,33 @@ api.get("/documents/:id/extract", async (c) => {
   const ids = (c.req.query("sections") ?? "").split(",").filter(Boolean).map(Number);
   if (ids.some((n) => !Number.isInteger(n) || n < 0) || ids.length > 50) throw new ValidationError("sections must be ids like 0,2,5");
   return c.json(await c.var.repo.extractSections(param(c, "id"), ids));
+});
+
+// ---------- school document library (#80) ----------
+// Publish an uploaded document to staff, the school or a class; ask questions answered from what the asker may see,
+// with sources that open at the cited section. Library rules live in ./library.
+const lib = (c: C) => library(makeDb(c.env.DB), c.var.actor, { correlationId: c.get("correlationId"), files: c.env.FILES });
+const libraryCreate = z.object({ documentId: id, title: z.string().trim().min(1).max(160), kind: z.enum(["policy", "material"]),
+  audience: z.enum(["staff", "school", "class"]), classId: id.optional(), seriesId: id.optional() });
+api.get("/library", async (c) => c.json(await lib(c).list(z.string().max(100).optional().parse(c.req.query("q")))));
+api.post("/library", async (c) => c.json(await lib(c).create(await body(c, libraryCreate)), 201));
+api.post("/library/:id/publish", async (c) => {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, sink: d1RunSink(makeDb(c.env.DB)) };
+  return c.json(await lib(c).publish(param(c, "id"), (documentId) => c.var.repo.extractDocument(documentId, (file) => toText(c.env.AI as never, file, meta))));
+});
+api.get("/library/:id/sections/:sectionId", async (c) => c.json(await lib(c).section(param(c, "id"), z.coerce.number().int().min(0).max(10_000).parse(c.req.param("sectionId")))));
+api.get("/library/:id/file", async (c) => {
+  const f = await lib(c).file(param(c, "id"));
+  const ext = ({ "application/pdf": ".pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "text/plain": ".txt", "text/markdown": ".md" } as Record<string, string>)[f.mime] ?? "";
+  const name = f.name.slice(0, 100) + ext; // an ASCII fallback, and the real (possibly Hindi) title for browsers that read filename*
+  return new Response(f.body, { headers: { "content-type": f.mime, "content-disposition": `attachment; filename="${name.replace(/[^\w .-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`, "x-content-type-options": "nosniff" } });
+});
+api.post("/library/ask", async (c) => {
+  await limit(c, "library"); // each question may run the model
+  const { question } = await body(c, z.object({ question: z.string().trim().min(3).max(500) }));
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+  return c.json(await lib(c).ask(question, (q) => h.answerFromLibrary(q, meta)));
 });
 
 // ---------- lessons and class notes ----------
@@ -519,5 +667,8 @@ api.get("/attendance/concerns", async (c) => c.json(await c.var.repo.attendanceC
 
 api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
 api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
+api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
+api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
+api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
 api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
 

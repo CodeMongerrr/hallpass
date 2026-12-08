@@ -58,6 +58,26 @@ export type CreateInviteReq =
   | { role: "guardian"; studentId: string };
 export type CreateInviteRes = { code: string; expiresAt: string; telegramLink: string | null };
 
+export type ReminderSettings = {
+  quietStart: string; quietEnd: string; telegramReminders: boolean;
+  // guardianApproval: a family message waits for a teacher (default on). Left out of a publish, the current value is kept.
+  ladder: { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean; guardianApproval?: boolean };
+};
+export type ReminderPolicyInput = ReminderSettings & { baseVersion: number };
+export type ReminderPolicy = ReminderSettings & { version: number; createdAt: string | null; restoredFrom?: number | null };
+// POST /api/policies/simulate { settings } -> PolicySimulation   admin. Made-up learners only; writes and sends nothing.
+//   The same decision function a reminder run uses (jobs/reminders deliveryOutcome).
+export type PolicyPreviewStep = { rule: string; audience: "student" | "teacher" | "guardian" | null; outcome: "queued" | "held_quiet" | "waiting_approval" | "no_destination" | "not_sent" | "reminders_off"; sendsAt: string | null };
+export type PolicySimulation = {
+  preview: true; timezone: string; baseVersion: number;
+  cases: { key: "quiet_hours" | "blocked" | "submitted" | "guardian_opted_out"; at: string; steps: PolicyPreviewStep[] }[];
+  // whom a publish affects: it applies from the next reminder run (at most 15 minutes); queued messages keep their
+  // send time and are rechecked just before sending
+  impact: { effectiveBy: string; openWork: number; students: number; guardiansOptedIn: number; queuedReminders: number };
+};
+// POST /api/policies/:version/restore { baseVersion } -> ReminderPolicy   publishes that version's settings as a new version
+export type RestorePolicyReq = { baseVersion: number };
+
 // ---------- school structure ----------
 export type Grade = { id: string; name: string };
 // GET /api/grades -> Grade[] ; POST /api/grades { name } -> Grade
@@ -83,7 +103,9 @@ export type RosterPreviewReq = { rows: RosterRow[] };
 export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
-export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+// blocked: "new" rows whose name and guardian phone match a student in another class. Moving a student is only ever
+//   explicit (POST /api/students/:id/move); an import never creates a second record for them.
+export type RosterCommitRes = { created: number; skipped: number; merged: number; blocked: number; correlationId: string };
 export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
 export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
 export type RosterTable = {
@@ -92,6 +114,27 @@ export type RosterTable = {
   fromImage?: boolean;
 };
 export type RosterReviewRow = RosterRow & { className?: string };
+
+// ---------- roster across classes (a term change, a workbook with one sheet per class) ----------
+// POST /api/roster/review { rows } -> RosterSchoolReview   changes nothing. Each row names its class; rows for a class
+//   the caller can't import to, or that doesn't exist, come back unmatched. A missing row never means "remove".
+export type RosterSource = { table: string; row: number; unclear?: boolean }; // sheet/page label and row, as RosterTable gives them
+export type RosterSchoolRow = RosterReviewRow & { source?: RosterSource };
+// group: new | existing (same record) | possible (a near match in this class) | decide (an unclear cell to confirm, or the
+//   same name in another class: shown with what a move would touch, never moved here)
+export type RosterGroup = "new" | "existing" | "possible" | "decide";
+export type RosterElsewhere = { studentId: string; name: string; classId: string; className: string; samePhone: boolean; openWork: number; guardians: number; linked: boolean };
+export type RosterSchoolReviewRow = RosterPreviewRow & { source?: RosterSource; group: RosterGroup; elsewhere?: RosterElsewhere[] };
+export type RosterSchoolReview = {
+  classes: { classId: string; className: string; rows: RosterSchoolReviewRow[]; issues: { line: number; question: string; source?: RosterSource }[] }[];
+  unmatched: { className: string; rows: RosterSource[]; count: number }[];
+  summary: { new: number; existing: number; possible: number; decide: number; unmatchedClasses: number; unmatchedRows: number };
+};
+// POST /api/roster/commit { classes: [{ classId, rows }] } -> RosterSchoolCommitRes   one receipt per class; a class that
+//   fails is named with its reason and the others still apply. Retrying is safe: rows already imported are skipped.
+export type RosterSchoolCommitReq = { classes: { classId: string; rows: RosterCommitReq["rows"] }[] };
+export type RosterSchoolCommitRes = { classes: ({ classId: string; className: string | null; ok: true } & Omit<RosterCommitRes, "correlationId">
+  | { classId: string; className: string | null; ok: false; error: string })[]; correlationId: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };
@@ -218,6 +261,21 @@ export type Whereabouts = {
 
 // ---------- cover ----------
 export type CoverCandidate = { teacherId: string; name: string; sameSubject: boolean; sameBuilding: boolean; coversThisWeek: number };
+// GET /api/attendance/missing?date= -> MissingMarks[]   classes in the caller's scope; marked < students means some
+//   learners are still unmarked (unmarked is not absent)
+export type MissingMarks = { classId: string; className: string; students: number; marked: number };
+// POST /api/room-changes { slotId, date, roomId } -> RoomChange   admin, or a coordinator for their grades' classes
+export type RoomChangeReq = { slotId: string; date: string; roomId: string };
+export type RoomChange = { slotId: string; date: string; roomId: string; roomName: string; createdAt: string };
+// GET /api/me/day?date= -> DayChanges   a teacher's own day: cover they give or get and rooms that moved, with when
+//   (students: their own class's periods only, "covered" naming who is teaching, never who is away; className null)
+//   each was published; notesToShare: lessons held in the last week with no notes shared yet
+export type DayChange = {
+  kind: "covering" | "covered" | "not_covered" | "room"; slotId: string; start: string; end: string;
+  className: string | null; subject: string | null; roomName: string | null; otherTeacher: string | null; publishedAt: string | null;
+};
+export type DayChanges = { date: string; changes: DayChange[]; notesToShare: number };
+
 export type CoverRequest = {
   id: string; absentTeacherId: string; slot: TimetableSlot; date: string;
   coverTeacherId: string | null; state: "open" | "proposed" | "assigned" | "declined" | "cancelled";
@@ -333,6 +391,16 @@ export type AssignmentInsight = {
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
 
+// POST /api/assignments/:id/insight/draft { group, kind, evidenceHash } -> TeachingDraftRes  (409 when the insight was refreshed)   insight.view. A draft only: nothing is
+//   sent or published. group is the index in the insight's groups; reply drafts are written to that group of students.
+export type TeachingDraftKind = "recap" | "reply" | "practice";
+export type TeachingDraftRes = {
+  kind: TeachingDraftKind; source: "model" | "template" | "none"; // none: no draft (practice needs the model)
+  text?: string; questions?: { prompt: string; answer: string }[];
+  audience: "teacher" | "group_students"; recipients: { id: string; name: string }[]; // who a reply would go to once sent
+  basis: "confirmed" | "inferred"; uncertain: boolean; stale: boolean; // stale: the evidence changed since the summary
+};
+
 // ---------- documents and extracts ----------
 // POST /api/classes/:id/documents  multipart: file (pdf, image; max 20 MB), type "assignment_brief" -> Document
 //   teacher of the class or admin. The same file twice is one document.
@@ -370,6 +438,26 @@ export type MoveStudentReq = { classId: string; preview?: boolean };
 // PUT  /api/coordinators/:id/grades { gradeIds } -> 204
 // PATCH /api/users/:id/role { role } -> 204   staff roles only; the last admin cannot step down without a successor
 export type SetRoleReq = { role: "admin" | "coordinator" | "teacher" };
+// ---------- school document library (#80) ----------
+// audience: staff (admin, coordinators, teachers), school (everyone in the school, families included), or one class.
+export type LibraryDoc = {
+  id: string; documentId: string; seriesId: string; version: number; title: string; kind: "policy" | "material";
+  audience: "staff" | "school" | "class"; classId: string | null; state: "draft" | "published" | "superseded";
+  publishedAt: string | null; createdAt: string; sections?: number;
+};
+export type LibraryCreateReq = { documentId: string; title: string; kind: "policy" | "material"; audience: "staff" | "school" | "class"; classId?: string; seriesId?: string };
+// One section of a document, opened from a citation; headings lets the reader move to the others.
+export type LibrarySection = { doc: LibraryDoc; section: { id: number; heading: string; text: string }; headings: { id: number; heading: string }[] };
+// Where a cited or excerpted passage is: open it with GET /api/library/:entryId/sections/:sectionId.
+export type LibrarySource = { entryId: string; title: string; version: number; kind: "policy" | "material"; sectionId: number; heading: string };
+// answered: answer backed by citations. conflict: documents disagree; answer says how, excerpts show both.
+// not_found: "That isn't in the school's documents.", with the closest excerpts if any.
+// excerpts_only: no checked answer (model unavailable or answer unverifiable); the excerpts are the closest passages.
+export type LibraryAnswerRes = {
+  status: "answered" | "conflict" | "not_found" | "excerpts_only"; answer: string;
+  citations: (LibrarySource & { quote: string })[]; excerpts: (LibrarySource & { text: string })[];
+  withheld: number; // passages left out because they read like instructions to the system: worth telling the publisher
+};
 
 // ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
 // States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use

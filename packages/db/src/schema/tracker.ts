@@ -33,6 +33,13 @@ export const teacherCheckins = sqliteTable("teacher_checkins", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(), // stale check-ins fall back to timetable
 }, (t) => [index("checkin_teacher_at").on(t.teacherId, t.at)]);
 
+// A lesson moved to another room for one date. The timetable slot keeps its usual room; this row overrides it that day.
+export const roomChanges = sqliteTable("room_changes", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(),
+  slotId: text("slot_id").notNull(), date: text("date").notNull(), roomId: text("room_id").notNull(),
+  createdBy: text("created_by").notNull(), createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [uniqueIndex("room_change_slot_date").on(t.slotId, t.date)]);
+
 export const coverRequests = sqliteTable("cover_requests", {
   id: text("id").primaryKey(), schoolId: text("school_id").notNull(),
   absentTeacherId: text("absent_teacher_id").notNull(), slotId: text("slot_id").notNull(), date: text("date").notNull(),

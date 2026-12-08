@@ -83,6 +83,9 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
       await env.DB.batch([
         env.DB.prepare(`UPDATE outbox SET status = 'cancelled', error = ?, locked_until = NULL WHERE id = ?`).bind(`suppressed: ${stale}`, row.id),
         env.DB.prepare(`UPDATE reminder_decisions SET decision = 'suppressed' WHERE outbox_id = ?`).bind(row.id),
+        // Activity: under the message's reference (the assignment's story for reminders), with the reason, never the text.
+        ...(row.school_id ? [env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'reminder.suppressed', 'outbox', ?, 'skipped', ?, ?)`)
+          .bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ reason: stale }), Date.now())] : []),
       ]);
       return msg.ack();
     }
@@ -114,7 +117,11 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
     // delivered, so no retry sends it twice (the claim above skips rows that have one).
     if (providerId) await env.DB.prepare(`UPDATE outbox SET provider_message_id = ? WHERE id = ?`).bind(providerId, row.id).run();
     // A sent follow-up's interaction token is a live credential for 15 min: drop it from the row.
-    await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ?`).bind(providerId, row.id).run();
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ?`).bind(providerId, row.id),
+      // Activity: the provider accepted it. "Delivered" needs a receipt, which only some channels send.
+      ...(row.school_id ? [deliveryEvent(env, row, "delivery.accepted", "ok", { channel: row.channel })] : []),
+    ]);
     msg.ack();
   } catch (err) {
     if (providerId) {
@@ -131,6 +138,8 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
     const delay = te?.retryAfter ?? Math.max(1, Math.round(base * (0.8 + Math.random() * 0.4))); // jitter, except when Telegram names the wait
     const error = te ? `${te.status} ${te.description}`.slice(0, 300) : String((err as Error)?.name ?? "error"); // never the message text
     const stmts = [env.DB.prepare(`UPDATE outbox SET status = ?, error = ?, locked_until = NULL, not_before = ? WHERE id = ?`).bind(status, error, now + delay * 1000, row.id)];
+    // A network error (no answer at all) on the first try: we can't tell whether it arrived. Say so once, then retry.
+    if (status === "pending" && (!te || te.status === 599) && row.attempts <= 1 && row.school_id) stmts.push(deliveryEvent(env, row, "delivery.uncertain", "skipped", { channel: row.channel, retryInSeconds: delay }));
     if (status !== "pending" && row.school_id) stmts.push(env.DB.prepare(
       `INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'send_failure', 'outbox', ?, 'failed', ?, ?)`,
     ).bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ error }), now));
@@ -138,4 +147,10 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
     if (status !== "pending") return msg.ack(); // failed: permanent; dead: out of attempts, visible on the dashboard
     msg.retry({ delaySeconds: delay });
   }
+}
+
+/** One Activity row for a delivery, under the message's own reference. Never the text or the recipient. */
+function deliveryEvent(env: Env, row: { id: string; school_id: string | null; correlation_id: string }, action: string, outcome: "ok" | "skipped", detail: Record<string, unknown>) {
+  return env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', ?, 'outbox', ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), row.school_id, row.correlation_id, action, row.id, outcome, JSON.stringify(detail), Date.now());
 }

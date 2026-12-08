@@ -1,9 +1,11 @@
 // Cron every 15 min (and /ops/run for the demo): reminder sweep, 07:30 teacher briefing, stale check-ins.
 // Every reminder decision is a reminder_decisions row, skips included, unique per (work item, rule, slot),
 // so a rerun or a double click cannot send twice and "why didn't she get a reminder?" has an answer.
+import { assignmentChain } from "../api/chain";
 import { ForbiddenError, NotFoundError, can, type Action, type Actor, type WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
 import { actsAs, dest, personal, type Dest } from "../channels/persona";
+import type { ReminderSettings } from "../api/types";
 
 const H = 3_600_000;
 
@@ -58,18 +60,34 @@ export function quietUntil(now: number, tz: string, start: string, end: string):
 }
 
 type School = { id: string; timezone: string };
-type Policy = { version: number; quietStart: string; quietEnd: string; ladder: Ladder };
+type Policy = ReminderSettings & { version: number };
 type Item = { id: string; studentId: string; state: WorkState; lastActivityAt: number | null; assignmentId: string; title: string; dueAt: number; classId: string; className: string; teacherId: string; studentName: string };
+
+export function reminderSettings(quietStart = "21:00", quietEnd = "07:00", stored: unknown = {}): ReminderSettings {
+  const row = stored && typeof stored === "object" && !Array.isArray(stored)
+    ? stored as Partial<Ladder> & { telegramReminders?: boolean } : {};
+  const hours = (key: Exclude<keyof Ladder, "guardian" | "guardianApproval">) => {
+    const value = row[key];
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 720 ? value : DEFAULT_LADDER[key];
+  };
+  return { quietStart, quietEnd, telegramReminders: row.telegramReminders !== false,
+    ladder: {
+      firstNudgeH: hours("firstNudgeH"), secondNudgeH: hours("secondNudgeH"),
+      guardianOverdueH: hours("guardianOverdueH"), guardianBlockedH: hours("guardianBlockedH"), guardian: row.guardian !== false, guardianApproval: row.guardianApproval !== false,
+    },
+  };
+}
 
 export async function policyFor(env: Env, schoolId: string): Promise<Policy> {
   const p = await env.DB.prepare(`SELECT version, quiet_start, quiet_end, ladder FROM policies WHERE school_id = ? ORDER BY version DESC LIMIT 1`).bind(schoolId)
     .first<{ version: number; quiet_start: string; quiet_end: string; ladder: string }>();
-  if (!p) return { version: 0, quietStart: "21:00", quietEnd: "07:00", ladder: DEFAULT_LADDER };
-  let ladder: Partial<Ladder> = {};
+  if (!p) return { version: 0, ...reminderSettings() };
+  let ladder: unknown = {};
   try { ladder = JSON.parse(p.ladder ?? "{}"); } catch { /* bad policy json: defaults */ }
-  return { version: p.version, quietStart: p.quiet_start, quietEnd: p.quiet_end, ladder: { ...DEFAULT_LADDER, ...ladder } };
+  return { version: p.version, ...reminderSettings(p.quiet_start, p.quiet_end, ladder) };
 }
 
+// The account a person's private messages go to (channels/persona.ts personal()), or null when none is linked.
 async function personalChat(env: Env, userId: string, schoolId: string): Promise<Dest | null> {
   const r = await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id FROM channel_identities ci WHERE ${actsAs(env)} = ? AND ci.school_id = ? AND ${personal(env)}`)
     .bind(userId, schoolId).first<{ channel: string; id: string }>();
@@ -100,6 +118,7 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
 async function sweepSchool(env: Env, s: School, now: number, correlationId: string, out: SweepResult, opts: SweepOpts) {
   {
     const pol = await policyFor(env, s.id);
+    if (!pol.telegramReminders) return;
     const quiet = quietUntil(now, s.timezone, pol.quietStart, pol.quietEnd);
     // A message to a family waits for a teacher's approval unless the school's policy turns that off.
     const approval = pol.ladder.guardianApproval !== false;
@@ -114,9 +133,16 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
 
     const tally = (o: RunOutcome, a: Audience, n = 1) => { out.byOutcome[o][a] = (out.byOutcome[o][a] ?? 0) + n; };
     // Insert-or-ignore: two sweeps racing both enqueue the same idem key (one send) and one row wins here.
-    const record = async (wi: string, rule: string, slot: string, decision: string, outboxId: string | null) => {
-      if (!opts.dryRun) await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-        .bind(crypto.randomUUID(), s.id, wi, rule, slot, decision, pol.version, outboxId, now).run();
+    // Each decision and its messages join the assignment's story, so Activity follows a reminder from decision to delivery.
+    const chains = new Map<string, string>();
+    const record = async (it: Item, rule: string, slot: string, decision: string, outboxId: string | null) => {
+      if (!opts.dryRun) {
+        const res = await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+          .bind(crypto.randomUUID(), s.id, it.id, rule, slot, decision, pol.version, outboxId, now).run();
+        if (res.meta.changes) await env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'reminder.decided', 'work_item', ?, ?, ?, ?)`)
+          .bind(crypto.randomUUID(), s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it.id, decision === "send" ? "ok" : "skipped",
+            JSON.stringify({ rule, decision, ...(outboxId && quiet ? { heldUntil: new Date(quiet).toISOString() } : {}) }), now).run();
+      }
       out.decisions++;
       if (outboxId) out.sent++; else out.skipped++;
     };
@@ -126,36 +152,71 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
       for (const d of decide(it.state, it.dueAt, it.lastActivityAt, now, pol.ladder)) {
         const seen = await env.DB.prepare(`SELECT 1 FROM reminder_decisions WHERE work_item_id = ? AND rule = ? AND slot = ?`).bind(it.id, d.rule, slot).first();
         if (seen) continue;
-        let decision: string = d.decision;
         let outboxId: string | null = null;
         if (d.audience === "teacher") {
           // Recorded after the digest is queued (below), so the row says what really happened.
           (teacherDigest.get(it.assignmentId) ?? teacherDigest.set(it.assignmentId, []).get(it.assignmentId)!).push({ it, rule: d.rule, slot });
           continue;
-        } else if (d.audience) {
-          const to = d.audience === "student" ? await studentChat(env, it, s.id) : pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
-          if (!to.length) { decision = "skip_optout"; tally("no_destination", d.audience); } // guardian not opted in, or no linked account
-          else if (d.audience === "guardian" && approval) { decision = "pending_approval"; tally("waiting_approval", "guardian"); }
-          else {
-            tally(quiet ? "held_quiet" : "queued", d.audience, to.length);
-            if (!opts.dryRun) for (const d2 of to) outboxId = await enqueueReminder(env, s.id, correlationId, it, d.rule, slot, d2, quiet, s.timezone);
-          }
         }
-        await record(it.id, d.rule, slot, decision, outboxId);
+        const to = d.audience === "student" ? await studentChat(env, it, s.id) : d.audience === "guardian" && pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
+        const o = deliveryOutcome(d, { destinations: to.length, quiet, approval });
+        if (o.outcome && d.audience) tally(o.outcome, d.audience, o.outcome === "queued" || o.outcome === "held_quiet" ? to.length : 1);
+        if (o.sends && !opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone);
+        await record(it, d.rule, slot, o.decision, outboxId);
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
       const first = list[0]!.it;
       const to = await personalChat(env, first.teacherId, s.id);
-      tally(!to ? "no_destination" : quiet ? "held_quiet" : "queued", "teacher");
+      const o = deliveryOutcome({ rule: "overdue_teacher", decision: "send", audience: "teacher" }, { destinations: to ? 1 : 0, quiet, approval });
+      tally(o.outcome!, "teacher");
       const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
       const outboxId = to && !opts.dryRun ? await enqueue(env, {
-        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId, channel: to.channel, chatId: to.chatId, notBefore: quiet ?? undefined,
+        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId: await assignmentChain(env, s.id, assignmentId, chains), channel: to.channel, chatId: to.chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
       }) : null;
-      for (const x of list) await record(x.it.id, x.rule, x.slot, to ? "send" : "skip_optout", outboxId);
+      for (const x of list) await record(x.it, x.rule, x.slot, o.decision, outboxId);
     }
   }
+}
+
+// Pure: what one ladder step does under a policy. The sweep and the policy preview both call this, so a preview
+// can't promise something a run won't do.
+export function deliveryOutcome(d: Decision, p: { destinations: number; quiet: number | null; approval: boolean }): { decision: string; outcome: RunOutcome | null; sends: boolean } {
+  if (!d.audience) return { decision: d.decision, outcome: null, sends: false };
+  if (!p.destinations) return { decision: "skip_optout", outcome: "no_destination", sends: false }; // guardian not opted in, or no linked account
+  if (d.audience === "guardian" && p.approval) return { decision: "pending_approval", outcome: "waiting_approval", sends: false };
+  return { decision: d.decision, outcome: p.quiet ? "held_quiet" : "queued", sends: true };
+}
+
+// ----- policy preview (#71): the same decide() and deliveryOutcome() a run uses, over given items, sending nothing -----
+export type PreviewItem = { state: WorkState; dueAt: number; lastActivityAt: number | null; destinations?: Partial<Record<Audience, number>> };
+export type PreviewStep = { rule: string; audience: Audience | null; decision: string; outcome: RunOutcome | "not_sent" | "reminders_off"; sendsAt: string | null };
+export function previewItem(pol: ReminderSettings, tz: string, at: number, it: PreviewItem): PreviewStep[] {
+  const quiet = quietUntil(at, tz, pol.quietStart, pol.quietEnd);
+  return decide(it.state, it.dueAt, it.lastActivityAt, at, pol.ladder).map((d) => {
+    const audience = d.audience ?? null;
+    if (!pol.telegramReminders) return { rule: d.rule, audience, decision: "off", outcome: "reminders_off" as const, sendsAt: null };
+    const destinations = d.audience === "guardian" && !pol.ladder.guardian ? 0 : it.destinations?.[d.audience!] ?? 1;
+    const o = deliveryOutcome(d, { destinations, quiet, approval: pol.ladder.guardianApproval !== false });
+    return { rule: d.rule, audience, decision: o.decision, outcome: o.outcome ?? "not_sent", sendsAt: o.sends ? due(quiet ?? at, tz) : null };
+  });
+}
+// The next moment (on or after now) at a local minute of the day.
+const nextLocal = (now: number, tz: string, minute: number) => now - (now % 60_000) + ((minute - localClock(now, tz).minutes + 1440) % 1440) * 60_000;
+export type PreviewCase = { key: "quiet_hours" | "blocked" | "submitted" | "guardian_opted_out"; at: string; steps: PreviewStep[] };
+/** Four made-up learners in school time: a reminder during quiet hours, a stuck learner, one who handed in, a family that never opted in. */
+export function previewDelivery(pol: ReminderSettings, tz: string, now: number): { preview: true; timezone: string; cases: PreviewCase[] } {
+  const L = pol.ladder;
+  const night = nextLocal(now, tz, (hm(pol.quietStart) + 30) % 1440);
+  const day = nextLocal(now, tz, (hm(pol.quietEnd) + 180) % 1440); // three hours after quiet hours end
+  const one = (key: PreviewCase["key"], at: number, it: PreviewItem): PreviewCase => ({ key, at: due(at, tz), steps: previewItem(pol, tz, at, it) });
+  return { preview: true, timezone: tz, cases: [
+    one("quiet_hours", night, { state: "assigned", dueAt: night + (L.secondNudgeH * H) / 2, lastActivityAt: null }),
+    one("blocked", day, { state: "blocked", dueAt: day + 24 * H, lastActivityAt: day - (L.guardianBlockedH + 1) * H }),
+    one("submitted", day, { state: "submitted", dueAt: day + 24 * H, lastActivityAt: day - H }),
+    one("guardian_opted_out", day, { state: "assigned", dueAt: day - (L.guardianOverdueH + 1) * H, lastActivityAt: null, destinations: { guardian: 0 } }),
+  ] };
 }
 
 const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, to: Dest, quiet: number | null, tz: string) =>
@@ -343,6 +404,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
   if (!r) throw new NotFoundError("reminder");
   await guard(env, actor, correlationId, "assignment.approve", r.classId, decisionId);
   if (r.decision !== "pending_approval") return { decision: r.decision }; // already decided
+  const chain = await assignmentChain(env, actor.schoolId, r.assignmentId);
   let decision = "skip_staff";
   let outboxId: string | null = null;
   if (choice === "approve") {
@@ -353,7 +415,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
     if (!to.length) decision = "suppressed";
     else {
       const quiet = quietUntil(now, r.timezone, pol.quietStart, pol.quietEnd);
-      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, correlationId, r, r.rule, r.slot, chatId, quiet, r.timezone);
+      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, chain, r, r.rule, r.slot, chatId, quiet, r.timezone);
       decision = "send";
     }
   }
@@ -362,7 +424,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
     const cur = await env.DB.prepare(`SELECT decision FROM reminder_decisions WHERE id = ?`).bind(decisionId).first<{ decision: string }>();
     return { decision: cur?.decision ?? decision };
   }
-  await audit(env, actor, correlationId, `reminder.${choice}`, decisionId, decision === "send" ? "ok" : "skipped", { rule: r.rule, result: decision });
+  await audit(env, actor, chain, `reminder.${choice}`, decisionId, decision === "send" ? "ok" : "skipped", { rule: r.rule, result: decision });
   return { decision };
 }
 

@@ -1,5 +1,5 @@
 // Owner: AI Engineer. What the model proposed, and every model call with its cost.
-import { sqliteTable, text, integer, real, index, primaryKey } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, primaryKey, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const proposals = sqliteTable("proposals", {
   id: text("id").primaryKey(), schoolId: text("school_id").notNull(), correlationId: text("correlation_id").notNull(),
@@ -41,3 +41,16 @@ export const translationCache = sqliteTable("translation_cache", {
   text: text("text").notNull(), model: text("model").notNull(), promptVersion: text("prompt_version").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [primaryKey({ columns: [t.textHash, t.lang, t.promptVersion] })]); // a new prompt version translates afresh
+
+// School document library (#80): which uploaded documents are published, to whom, and which version is current.
+// A series is one document over time; publishing a new version supersedes the old one, which stays readable to staff
+// but is never searched. Drafts are never searched or shown outside staff. Section text lives in the extract (R2).
+export const libraryDocs = sqliteTable("library_docs", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(),
+  documentId: text("document_id").notNull(), seriesId: text("series_id").notNull(), version: integer("version").notNull(),
+  title: text("title").notNull(), kind: text("kind", { enum: ["policy", "material"] }).notNull(),
+  audience: text("audience", { enum: ["staff", "school", "class"] }).notNull(), classId: text("class_id"), // class audience only
+  state: text("state", { enum: ["draft", "published", "superseded"] }).notNull(),
+  createdBy: text("created_by").notNull(), createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  publishedBy: text("published_by"), publishedAt: integer("published_at", { mode: "timestamp_ms" }),
+}, (t) => [index("library_docs_school_state").on(t.schoolId, t.state), uniqueIndex("library_docs_series_version").on(t.seriesId, t.version)]);

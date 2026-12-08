@@ -38,4 +38,21 @@ describe("Activity descriptions", () => {
     expect(statusOf({ action: "assignment.create", outcome: "ok" }).label).toBe("Waiting for review");
     expect(statusOf({ action: "assignment.create", outcome: "denied" }).label).toBe("Blocked");
   });
+  it("tells a reminder's story and model fallbacks in plain words", () => {
+    expect(describeActivity({ actorKind: "system", action: "reminder.decided", outcome: "skipped", detail: { decision: "pending_approval" } }).note).toBe("A message to the family is waiting for a teacher's approval.");
+    expect(statusOf({ action: "reminder.decided", outcome: "ok", detail: { decision: "send", heldUntil: "2026-12-09T01:30:00Z" } }).label).toBe("Delayed");
+    expect(describeActivity({ actorKind: "system", action: "reminder.suppressed", outcome: "skipped", detail: { reason: "assignment_closed" } }).note).toBe("The assignment closed before it went out.");
+    expect(describeActivity({ actorKind: "system", action: "model.fallback", outcome: "ok", detail: { task: "translate", count: 2 } }).note).toBe("2 values stayed in English.");
+    expect(statusOf({ action: "model.fallback", outcome: "failed" }).label).toBe("Failed");
+  });
+  it("tells the brief, sign-in and delivery steps in plain words", () => {
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "auth.sign_in", outcome: "denied", detail: { reason: "wrong_password" } }))
+      .toEqual({ sentence: "Ms. Rao couldn’t sign in.", note: "The password didn't match." });
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "brief.read", outcome: "ok", detail: { recovered: true, questions: 2 } }).note)
+      .toBe("It worked on a later try after the first read failed. 2 questions for the teacher before it can go out.");
+    expect(statusOf({ action: "delivery.accepted", outcome: "ok" }).label).toBe("Sent");
+    expect(statusOf({ action: "delivery.uncertain", outcome: "skipped" }).label).toBe("Not confirmed");
+    expect(workflowOf("send_failure")).toBe("reminders");
+    expect(workflowOf("auth.sign_in")).toBe("people");
+  });
 });
