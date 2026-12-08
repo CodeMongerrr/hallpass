@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { BriefList, BriefReview, BriefStart } from "./briefs";
 import { actions, getState, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
@@ -97,7 +98,7 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
 
 export function TeacherReviewList() {
   const s = useStore();
-  if (!DEMO) return <><WorkHeader /><NotYet what="Reviewing briefs read from documents" needs={MISSING.proposals} /></>;
+  if (!DEMO) return <><WorkHeader /><BriefList /></>;
   const mine = s.proposals.filter((p) => p.requestedBy === meId(s));
   return (
     <>
@@ -152,7 +153,7 @@ function CollisionWarning({ classId, due, onMove }: { classId: string; due: numb
 }
 
 export function TeacherReview() {
-  if (!DEMO) return <><PageHeader title="Check what I read" /><NotYet what="Reviewing a parsed brief" needs={MISSING.proposals} /></>;
+  if (!DEMO) return <BriefReview />;
   return <ProposalReview />;
 }
 function ProposalReview() {
@@ -230,9 +231,23 @@ function ProposalReview() {
 const toLocalInput = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60_000); return d.toISOString().slice(0, 16); };
 
 export function TeacherNew() {
+  const [q] = useSearchParams();
+  const fromBrief = !DEMO && q.get("from") === "brief";
+  const tabs = !DEMO && (
+    <div role="group" aria-label="How to start" className="mb-4 flex flex-wrap gap-2">
+      <LinkButton to={`/teacher/work/new?from=brief${q.get("classId") ? `&classId=${encodeURIComponent(q.get("classId")!)}` : ""}`} tone={fromBrief ? "ink" : "ghost"}>Start from a brief</LinkButton>
+      <LinkButton to="/teacher/work/new" tone={fromBrief ? "ghost" : "ink"}>Write an assignment</LinkButton>
+    </div>
+  );
+  if (fromBrief) return <><PageHeader kicker="Upload a PDF, Word file or photo, or paste the text" title="New assignment" />{tabs}<BriefStart classId={q.get("classId") ?? undefined} /></>;
+  return <ManualNew tabs={tabs} prefill={q} />;
+}
+
+/** The manual form; a brief that couldn't be read opens it prefilled from the query string. */
+function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParams }) {
   const s = useStore(), nav = useNavigate();
   const classes = myClasses(s);
-  const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
+  const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === prefill.get("classId"))?.id ?? classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
   const [audience, setAudience] = useState<Audience>({ mode: "class" });
   const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   const [stale, setStale] = useState("");
@@ -256,13 +271,14 @@ export function TeacherNew() {
   }, [m.error]);
   // Default to the busiest upcoming day so the collision warning shows in the demo.
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
-  const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
-  const [title, setTitle] = useState("");
+  const [due, setDue] = useState(() => { const p = Date.parse(prefill.get("dueAt") ?? ""); if (p) return p; const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
+  const [title, setTitle] = useState(prefill.get("title") ?? "");
   const [subject, setSubject] = useState<string>("Science");
-  const [instructions, setInstructions] = useState("");
+  const [instructions, setInstructions] = useState(prefill.get("instructions") ?? "");
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
+      {tabs}
       <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await publish()) nav("/teacher/work"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -439,6 +455,9 @@ export function TeacherOverview() {
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
   const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).length;
+  const authored = new Set(list.filter((assignment) => assignment.createdBy === me).map((assignment) => assignment.id));
+  const ownRequests = s.workItems.filter((item) => item.state === "blocked" && authored.has(item.assignmentId))
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 3);
   const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).length;
   const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
   const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
@@ -480,6 +499,26 @@ export function TeacherOverview() {
           </ol>
         )}
       </Card>
+      <section className="mt-6 overflow-hidden rounded-xl border border-rule bg-white">
+        <div className="flex items-center justify-between gap-3 border-b border-rule px-4 py-3">
+          <h2 className="text-lg font-extrabold">Students asking for help</h2>
+          <Link to="/teacher/inbox" className="inline-flex items-center text-sm font-semibold underline">Open inbox</Link>
+        </div>
+        {ownRequests.length === 0 ? <p className="p-4 text-sm text-ink-2">No students are stuck on your assignments.</p> : (
+          <ul className="divide-y divide-rule">
+            {ownRequests.map((item) => {
+              const assignment = list.find((entry) => entry.id === item.assignmentId)!;
+              const student = s.students.find((entry) => entry.id === item.studentId);
+              return <li key={item.id}>
+                <Link to={`/teacher/work/${assignment.id}`} className="block px-4 py-3 hover:bg-bus-soft">
+                  <p className="font-semibold">{student?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(assignment.classId)} · {assignment.subject}</span></p>
+                  <p className="text-sm">{item.blockedReason ?? "Marked stuck"}</p>
+                </Link>
+              </li>;
+            })}
+          </ul>
+        )}
+      </section>
       <div className="mt-6"><LessonCompletion /></div>
       <Drawer open={briefing} onClose={() => setBriefing(false)} title="Morning briefing"><BriefingPreview /></Drawer>
     </>
