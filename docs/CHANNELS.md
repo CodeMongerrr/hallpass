@@ -33,6 +33,34 @@ A test number can message at most 5 verified recipient phones.
 parents). Groups cannot be tested until the business is verified and approved as an Official Business Account,
 which takes Meta's review and is not guaranteed.
 
+### Configure the test number
+
+The Worker already handles WhatsApp messages at `/webhooks/whatsapp`. Keep the test credentials out of Git and
+configure these four values as Worker secrets for the environment that will receive the demo:
+
+| Secret | Meta value |
+|---|---|
+| `WHATSAPP_TOKEN` | A system-user access token with WhatsApp messaging access |
+| `WHATSAPP_PHONE_NUMBER_ID` | The test number's phone number ID, not its visible phone number |
+| `WHATSAPP_APP_SECRET` | The Meta app secret used to verify signed webhook requests |
+| `WHATSAPP_VERIFY_TOKEN` | A random string you choose and also enter in the webhook settings |
+
+For local development, put them in `apps/app/.dev.vars`. For a deployed environment, run
+`pnpm exec wrangler secret put <NAME> --env <staging|production>` from `apps/app` once for each secret. Do not
+copy `.env` or `.dev.vars` into a deployment; those files can contain local-only settings.
+
+In the Meta app's WhatsApp webhook configuration, set the callback URL to
+`https://<worker-host>/webhooks/whatsapp`, enter the same verify token, and subscribe to the `messages` field.
+The GET handshake checks that token; inbound POSTs are verified with the app secret before they are stored.
+Use the matching Worker environment: staging at `https://hallpass-staging.joshionchain.workers.dev` or
+production at `https://hallpass-production.joshionchain.workers.dev`.
+
+Add each demo phone in the Meta test-number setup as a verified recipient. Start the chat from that phone with
+`JOIN <invite-code>` so the account links to the intended Hallpass student or parent. Test replies, buttons,
+and delivery status while the 24-hour customer-service window is open. Outside that window, Hallpass sends only
+an approved template; it does not fall back to an unsolicited free-form message. Keep the demo on one-to-one
+chats: the test number is not a class-group channel.
+
 ## Discord
 
 ### Shape: one server per school, built by the bot from Hallpass data
