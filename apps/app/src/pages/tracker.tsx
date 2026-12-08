@@ -246,7 +246,7 @@ export function Tracker() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
           {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
-          <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px]" role="img" aria-labelledby="map-title">
+          <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px] lg:min-w-0" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
             <rect width="1000" height="600" fill="url(#grid)" />
