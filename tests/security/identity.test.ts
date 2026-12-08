@@ -244,7 +244,20 @@ describe("quick actions", () => {
   it("a private reply with no buttons ends with the person's quick actions", async () => {
     deps.handle = async (ctx) => { await ctx.reply("You have 2 things due"); };
     await deliver(msgUpdate({ from: 501, chat: 501, text: "what's due" }));
-    expect(lastOut().buttons).toEqual([[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }, { id: "p:menu:submit", label: "Submit" }]]);
+    expect(lastOut().buttons).toEqual([
+      [{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }],
+      [{ id: "p:menu:submit", label: "Submit" }, { id: "p:menu:menu", label: "Main menu" }],
+    ]);
+  });
+  it("the Main menu button opens the student's guided menu", async () => {
+    await deliver({ update_id: 6100, callback_query: { id: "qh", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:menu", message: { message_id: 4, chat: { id: 501, type: "private" } } } });
+    expect(lastOut()).toMatchObject({
+      text: "Hallpass · Student\n\nCheck your work, ask your teacher for help, or hand in an assignment.\nChoose an action:",
+      buttons: [
+        [{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }],
+        [{ id: "p:menu:submit", label: "Submit" }],
+      ],
+    });
   });
   it("a reply with its own buttons keeps them; a class group gets none", async () => {
     deps.handle = async (ctx) => { await ctx.reply("Approve?", { buttons: [[{ id: "p:x:approve", label: "Approve" }]] }); };
