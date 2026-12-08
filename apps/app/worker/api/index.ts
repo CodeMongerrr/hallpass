@@ -1,0 +1,183 @@
+// Owner: Backend. HTTP API mounted at /api. Request shapes are in ./types; every body is validated here.
+import { Hono, type Context } from "hono";
+import { z } from "zod";
+import { hashPassword } from "better-auth/crypto";
+import { AppError, AuthError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
+import { db as makeDb } from "@hallpass/db";
+import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
+import { loadActor, redeemInvite, registerSchool, repo, type Repo } from "./repo";
+import type * as T from "./types";
+
+type Vars = { actor: Actor; repo: Repo; correlationId: string };
+type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
+export const api = new Hono<{ Bindings: ApiEnv; Variables: Vars }>();
+
+const problem = (c: C, e: unknown) => { const p = toProblem(e, c.get("correlationId") ?? "none"); return c.body(JSON.stringify(p.body), p.status as 400, { "content-type": "application/problem+json" }); };
+api.onError((e, c) => {
+  if (e instanceof z.ZodError) e = new ValidationError("invalid_request", { issues: e.issues.map((i) => `${i.path.join(".")}: ${i.message}`) });
+  if (!(e instanceof AppError)) console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: c.req.path, outcome: "error", error: String(e) }));
+  return problem(c as C, e);
+});
+
+api.use("*", async (c, next) => {
+  // Always minted here: a client-chosen id could join someone else's audit chain.
+  c.set("correlationId", crypto.randomUUID());
+  // CSRF: browsers send Origin on state-changing requests; it must be us. Non-browser callers send none.
+  const origin = c.req.header("origin");
+  if (c.req.method !== "GET" && origin && origin !== new URL(c.req.url).origin) return problem(c, new ForbiddenError("bad_origin"));
+  await next();
+  c.header("x-correlation-id", c.get("correlationId"));
+  c.header("x-content-type-options", "nosniff");
+  c.header("cache-control", c.res.headers.get("cache-control") ?? "no-store");
+});
+
+const ip = (c: C) => c.req.header("cf-connecting-ip") ?? null;
+const body = async <S extends z.ZodType>(c: C, s: S): Promise<z.infer<S>> => s.parse(await c.req.json().catch(() => { throw new ValidationError("invalid json"); }));
+const limit = async (c: C, bucket: string) => { if (await rateLimited(c.env, `${bucket}:${ip(c) ?? "?"}`)) throw new RateLimited("rate_limited", 60); };
+
+// ---------- public: auth ----------
+const email = z.string().trim().email().max(200);
+const password = z.string().min(8).max(200);
+
+api.post("/auth/sign-in/email", async (c, next) => { await limit(c, "signin"); await next(); });
+api.on(["GET", "POST"], "/auth/*", (c) => makeAuth(c.env).handler(c.req.raw));
+
+// Signs the new account in and forwards Better Auth's cookie.
+async function signIn(c: C, e: string, p: string, payload: unknown) {
+  const res = await makeAuth(c.env).api.signInEmail({ body: { email: e, password: p }, headers: c.req.raw.headers, asResponse: true });
+  const out = c.json(payload, 201);
+  res.headers.getSetCookie().forEach((v) => out.headers.append("set-cookie", v));
+  return out;
+}
+
+api.post("/register", async (c) => {
+  await limit(c, "register");
+  const r = await body(c, z.object({ schoolName: z.string().trim().min(2).max(120), timezone: z.string().max(64).optional(), adminName: z.string().trim().min(1).max(120), email, password, turnstileToken: z.string().max(4096) }));
+  if (!(await verifyTurnstile(c.env, r.turnstileToken, ip(c)))) throw new ForbiddenError("turnstile");
+  if (r.timezone) try { new Intl.DateTimeFormat("en", { timeZone: r.timezone }); } catch { throw new ValidationError("unknown timezone"); }
+  const out = await registerSchool(makeDb(c.env.DB), { ...r, passwordHash: await hashPassword(r.password), correlationId: c.get("correlationId") });
+  return signIn(c, r.email.toLowerCase(), r.password, out satisfies T.RegisterSchoolRes);
+});
+
+api.post("/redeem", async (c) => {
+  await limit(c, "redeem");
+  const r = await body(c, z.object({ code: z.string().trim().min(6).max(16), name: z.string().trim().min(1).max(120), email, password, turnstileToken: z.string().max(4096) }));
+  if (!(await verifyTurnstile(c.env, r.turnstileToken, ip(c)))) throw new ForbiddenError("turnstile");
+  const out = await redeemInvite(makeDb(c.env.DB), { ...r, passwordHash: await hashPassword(r.password), correlationId: c.get("correlationId") });
+  return signIn(c, r.email.toLowerCase(), r.password, out satisfies T.RedeemRes);
+});
+
+// ---------- everything below needs a session ----------
+api.use("*", async (c, next) => {
+  const s = await makeAuth(c.env).api.getSession({ headers: c.req.raw.headers });
+  if (!s) throw new AuthError("unauthenticated");
+  const db = makeDb(c.env.DB);
+  const actor = await loadActor(db, s.user.id);
+  if (!actor) throw new AuthError("unauthenticated");
+  c.set("actor", actor);
+  c.set("repo", repo(db, actor, {
+    correlationId: c.get("correlationId"), files: c.env.FILES,
+    live: (e) => {
+      const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
+      try { c.executionCtx.waitUntil(p); } catch { /* no execution context in tests */ }
+    },
+  }));
+  await next();
+});
+
+const at = (c: C) => { const v = c.req.query("at"); const d = v ? new Date(v) : new Date(); if (Number.isNaN(d.getTime())) throw new ValidationError("at must be ISO"); return d; };
+const id = z.string().min(1).max(64);
+const param = (c: C, name: string) => id.parse(c.req.param(name));
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+api.get("/me", async (c) => c.json(await c.var.repo.me()));
+
+api.post("/invites", async (c) => {
+  const r = await body(c, z.discriminatedUnion("role", [
+    z.object({ role: z.literal("teacher"), classId: id.optional() }),
+    z.object({ role: z.literal("student"), studentId: id }),
+    z.object({ role: z.literal("guardian"), studentId: id }),
+  ]));
+  return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME), 201);
+});
+
+api.get("/grades", async (c) => c.json(await c.var.repo.listGrades()));
+api.post("/grades", async (c) => c.json(await c.var.repo.createGrade((await body(c, z.object({ name: z.string().trim().min(1).max(60) }))).name), 201));
+api.get("/classes", async (c) => c.json(await c.var.repo.listClasses()));
+api.post("/classes", async (c) => c.json(await c.var.repo.createClass(await body(c, z.object({ gradeId: id, name: z.string().trim().min(1).max(30) }))), 201));
+api.post("/classes/:id/teachers", async (c) => { await c.var.repo.addTeacher(param(c, "id"), await body(c, z.object({ teacherId: id, subject: z.string().max(60).optional() }))); return c.body(null, 204); });
+api.get("/classes/:id/students", async (c) => c.json(await c.var.repo.listStudents(param(c, "id"))));
+api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
+
+const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
+api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
+api.post("/classes/:id/roster/commit", async (c) => {
+  const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
+  const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
+  return c.json(await c.var.repo.rosterCommit(param(c, "id"), r.rows));
+});
+
+api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.req.query("classId"))));
+api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({
+  classId: id, title: z.string().trim().min(1).max(200), subject: z.string().max(60).optional(), instructions: z.string().max(20_000),
+  dueAt: z.string().datetime({ offset: true }), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+}))), 201));
+api.get("/assignments/:id", async (c) => c.json(await c.var.repo.getAssignment(param(c, "id"))));
+api.post("/assignments/:id/transition", async (c) => c.json(await c.var.repo.transitionAssignment(param(c, "id"), (await body(c, z.object({ event: z.enum(["submit", "approve", "edit", "close", "cancel"]) }))).event)));
+api.get("/collisions", async (c) => c.json(await c.var.repo.collisions(id.parse(c.req.query("classId")), date.parse(c.req.query("date")))));
+
+api.get("/work/:id", async (c) => c.json(await c.var.repo.getWorkItem(param(c, "id"))));
+api.post("/work/:id/transition", async (c) => {
+  const r = await body(c, z.object({ event: z.enum(["progress", "stuck", "unblock", "request_revision", "complete"]), reason: z.string().max(500).optional() }));
+  return c.json(await c.var.repo.transitionWork(param(c, "id"), r.event, r.reason));
+});
+api.post("/work/:id/submissions", async (c) => {
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required"); // a chunked body would dodge the cap
+  if (len > 21 * 1024 * 1024) throw new ValidationError("too_large");
+  const form = await c.req.formData().catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  const text = form.get("text");
+  const file = form.get("file");
+  return c.json(await c.var.repo.submit(param(c, "id"), {
+    text: typeof text === "string" ? text : undefined,
+    file: file instanceof File ? { bytes: await file.arrayBuffer(), name: file.name } : undefined,
+  }), 201);
+});
+api.get("/work/:id/submissions", async (c) => c.json(await c.var.repo.listSubmissions(param(c, "id"))));
+api.post("/submissions/:id/feedback", async (c) => c.json(await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) }))), 201));
+api.get("/files/*", async (c) => {
+  const obj = await c.var.repo.readFile(z.string().max(200).parse(decodeURIComponent(c.req.path.replace(/^.*?\/files\//, ""))));
+  if (!obj) throw new NotFoundError("file");
+  return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-disposition": "attachment" } });
+});
+api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
+api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100 })));
+
+// ---------- tracker ----------
+const building = z.object({ name: z.string().trim().min(1).max(80), lat: z.number().min(-90).max(90).nullable().optional(), lng: z.number().min(-180).max(180).nullable().optional() });
+const unit = z.number().int().min(0).max(1000);
+const room = z.object({ buildingId: id, name: z.string().trim().min(1).max(80), floor: z.number().int().min(-5).max(50), x: unit, y: unit, w: unit, h: unit, kind: z.enum(["classroom", "lab", "staff", "office", "hall", "ground", "other"]) });
+api.get("/buildings", async (c) => c.json(await c.var.repo.listBuildings()));
+api.post("/buildings", async (c) => c.json(await c.var.repo.saveBuilding(await body(c, building)), 201));
+api.patch("/buildings/:id", async (c) => c.json(await c.var.repo.saveBuilding(await body(c, building), param(c, "id"))));
+api.delete("/buildings/:id", async (c) => { await c.var.repo.deleteBuilding(param(c, "id")); return c.body(null, 204); });
+api.get("/rooms", async (c) => c.json(await c.var.repo.listRooms()));
+api.post("/rooms", async (c) => c.json(await c.var.repo.saveRoom(await body(c, room)), 201));
+api.patch("/rooms/:id", async (c) => c.json(await c.var.repo.saveRoom(await body(c, room), param(c, "id"))));
+api.delete("/rooms/:id", async (c) => { await c.var.repo.deleteRoom(param(c, "id")); return c.body(null, 204); });
+
+api.get("/timetable", async (c) => c.json(await c.var.repo.listTimetable({ teacherId: c.req.query("teacherId"), weekday: Number(c.req.query("weekday")) || undefined })));
+api.post("/timetable/import", async (c) => {
+  const csv = await c.req.text();
+  if (csv.length > 512 * 1024) throw new ValidationError("too_large");
+  return c.json(await c.var.repo.importTimetable(csv, c.req.query("replace") === "true"));
+});
+api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c, z.object({ roomId: id.optional(), status: z.enum(["in_room", "free", "on_duty", "off_campus", "on_leave"]) }))), 201));
+api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
+api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));
+api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(param(c, "teacherId"), at(c))));
+
+api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
+api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
+api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
+

@@ -4,8 +4,9 @@ import type { AssignmentEvent, AssignmentState, Role, WorkEvent, WorkState } fro
 
 export type { AssignmentEvent, AssignmentState, Role, WorkEvent, WorkState };
 
-// Every non-2xx response. `reason` comes from can() on 403 ("not_your_class", "cross_school"...).
-export type ApiError = { error: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "rate_limited" | "too_large"; reason?: string; issues?: string[] };
+// Every non-2xx response is application/problem+json (toProblem in @hallpass/core).
+// On 403, `title` is the can() reason ("not_your_class", "cross_school", "turnstile"...).
+export type ApiError = { type: string; title: string; status: number; code: "validation" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rate_limited" | "upstream" | "internal"; correlationId: string };
 
 // ---------- auth ----------
 // Better Auth handles these natively (cookie session):
@@ -141,7 +142,7 @@ export type CheckinReq = { roomId?: string; status: CheckinStatus };
 export type Whereabouts = {
   teacherId: string; name: string;
   status: TeacherStatus; roomId: string | null; buildingId: string | null;
-  source: "checkin" | "timetable" | "unknown";
+  source: "checkin" | "timetable" | "leave" | "unknown";
   ageMinutes: number | null; // checkin age; null for timetable/unknown
   until: string | null; // "HH:MM" end of the current slot when known
   subject: string | null; classId: string | null;
