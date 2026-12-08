@@ -1,0 +1,83 @@
+import { actions, useStore } from "../lib/store";
+import { Card, Field, PageHeader, Select, Input, cx, fmtDue } from "../ui/kit";
+import type { WorkState } from "../mocks/types";
+
+const LANGS: [string, string][] = [["en", "English"], ["hi", "हिन्दी Hindi"], ["kn", "ಕನ್ನಡ Kannada"], ["ta", "தமிழ் Tamil"], ["mr", "मराठी Marathi"], ["bn", "বাংলা Bengali"]];
+
+// Plain words for parents: no internal state names.
+const PLAIN: Record<WorkState, string> = {
+  assigned: "not started yet", in_progress: "working on it", blocked: "asked the teacher for help",
+  submitted: "handed in, waiting for the teacher", revision_requested: "teacher asked for a small fix", completed: "done",
+};
+
+// shortcut: only the digest heading is translated here; the real digest is translated server-side at send time.
+const HEADING: Record<string, (n: string) => string> = {
+  en: (n) => `This week for ${n}`, hi: (n) => `${n} का यह सप्ताह`, kn: (n) => `${n} ಅವರ ಈ ವಾರ`, ta: (n) => `${n} இந்த வாரம்`, mr: (n) => `${n} चा हा आठवडा`, bn: (n) => `${n}-এর এই সপ্তাহ`,
+};
+
+export function GuardianHome() {
+  const s = useStore();
+  const g = s.guardians.find((x) => x.id === s.me?.userId) ?? s.guardians[0]!;
+  const kids = s.students.filter((st) => g.childIds.includes(st.id));
+  return (
+    <>
+      <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />
+      <div className="grid gap-6 lg:grid-cols-2">
+        {kids.map((k) => {
+          const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! })).sort((x, y) => x.a.dueAt - y.a.dueAt);
+          const late = items.filter(({ w, a }) => a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted");
+          const done = items.filter(({ w }) => w.state === "completed" || w.state === "submitted").length;
+          const first = k.name.split(" ")[0];
+          return (
+            <Card key={k.id} className="p-5" as="article">
+              <p className="text-sm text-ink-2">{s.classes.find((c) => c.id === k.classId)?.name} · {s.school.name}</p>
+              <h2 className="text-3xl font-black">{first}</h2>
+              <p className={cx("mt-3 rounded-md p-3 text-lg", late.length ? "bg-pen-soft" : "bg-go-soft")}>
+                {late.length
+                  ? <>{first} has <strong>{late.length}</strong> piece{late.length > 1 ? "s" : ""} of work past the due date. The teacher already knows.</>
+                  : <>{first} is on track. Nothing is overdue.</>}
+                {" "}{done} of {items.length} handed in this week.
+              </p>
+              <ul className="mt-4 divide-y divide-rule">
+                {items.map(({ w, a }) => (
+                  <li key={w.id} className="py-2.5">
+                    <p className="font-semibold">{a.subject}: {a.title}</p>
+                    <p className={cx("text-sm", w.state === "blocked" || w.state === "revision_requested" ? "text-pen" : "text-ink-2")}>{PLAIN[w.state]} · due {fmtDue(a.dueAt)}</p>
+                  </li>
+                ))}
+              </ul>
+              {!s.policies[0]!.guardianGrades && <p className="mt-3 text-xs text-ink-2">Marks aren't shared by the school in the digest. Ask the class teacher if you need them.</p>}
+            </Card>
+          );
+        })}
+      </div>
+
+      <h2 className="mt-10 mb-3 text-2xl font-black">Weekly note</h2>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="space-y-4 p-5">
+          <Field label="Language"><Select value={g.locale} onChange={(e) => actions.updateGuardian(g.id, { locale: e.target.value })}>{LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
+          <Field label="Send it on Sundays at" hint="Sent to your Telegram. Urgent notes from a teacher can still come during the week."><Input type="time" value={g.digestTime} onChange={(e) => actions.updateGuardian(g.id, { digestTime: e.target.value })} /></Field>
+          <label className="flex items-start gap-3 rounded-md border-2 border-ink p-3">
+            <input type="checkbox" className="mt-1 size-5 accent-ink" checked={g.quiet} onChange={(e) => actions.updateGuardian(g.id, { quiet: e.target.checked })} />
+            <span><span className="block font-semibold">Quiet mode</span><span className="text-sm text-ink-2">For exam weeks or travel. We hold everything except messages the school marks urgent. Same as sending /quiet to the bot.</span></span>
+          </label>
+        </Card>
+        <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip" aria-label="Preview of the weekly note">
+          <div className="rounded-xl border-2 border-ink bg-white p-4">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · Sunday {g.digestTime}{g.quiet && " · held (quiet mode)"}</p>
+            {kids.map((k) => {
+              const items = s.workItems.filter((w) => w.studentId === k.id);
+              return (
+                <div key={k.id} className="mt-2">
+                  <p className="font-bold">{(HEADING[g.locale] ?? HEADING.en!)(k.name.split(" ")[0]!)}</p>
+                  <p className="text-[15px]">Done: {items.filter((w) => w.state === "completed").length} · Waiting on teacher: {items.filter((w) => w.state === "submitted").length} · Still to do: {items.filter((w) => !["completed", "submitted"].includes(w.state)).length}</p>
+                </div>
+              );
+            })}
+            <div className="mt-3 rounded border border-sky/40 py-1.5 text-center text-sm font-semibold text-sky">Seen</div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}

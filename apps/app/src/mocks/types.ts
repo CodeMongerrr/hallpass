@@ -1,0 +1,73 @@
+// Mock API types. Shapes follow packages/db schema and packages/core contracts.
+// shortcut: hand-written until Backend publishes apps/app/worker/api/types.ts; swap imports then.
+import type { Role, WorkState } from "@hallpass/core";
+
+export type { Role, WorkState };
+
+export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string };
+
+export type School = { id: string; name: string; timezone: string; agentPaused: boolean };
+export type ClassRow = { id: string; name: string; grade: string; joinCode: string; studentCount: number; linkedCount: number; telegramLinked: boolean; teacherIds: string[] };
+export type Teacher = { id: string; name: string; initials: string; subjects: string[]; coverThisWeek: number; buildingId: string };
+export type Student = { id: string; classId: string; name: string; linked: boolean; guardianIds: string[] };
+export type Guardian = { id: string; name: string; phone: string; locale: string; digestTime: string; quiet: boolean; childIds: string[] };
+
+export type Assignment = {
+  id: string; classId: string; subject: string; title: string; instructions: string;
+  dueAt: number; state: "draft" | "pending_approval" | "published" | "closed" | "cancelled"; createdBy: string;
+};
+export type WorkItem = {
+  id: string; assignmentId: string; studentId: string; state: WorkState;
+  blockedReason?: string; lastActivityAt: number;
+};
+export type Submission = {
+  id: string; workItemId: string; attempt: number; at: number;
+  kind: "text" | "photo" | "pdf" | "voice"; text?: string; fileName?: string; transcript?: string;
+};
+export type Feedback = { id: string; submissionId: string; teacherId: string; decision: "revision" | "complete" | "comment"; body: string; at: number };
+
+export type ParsedField = { key: string; label: string; value: string; confidence: number; sourceQuote?: string };
+export type OpenQuestion = { id: string; question: string; options?: string[]; answer?: string };
+export type Proposal = {
+  id: string; correlationId: string; intent: string; source: "message" | "document";
+  documentName: string; documentText: string; classId: string; requestedBy: string;
+  fields: ParsedField[]; questions: OpenQuestion[];
+  state: "pending" | "needs_clarification" | "approved" | "rejected" | "committed" | "failed"; createdAt: number;
+};
+
+export type RosterRow = { name: string; className: string; guardianName: string; guardianPhone: string };
+export type RosterConflict = { id: string; incoming: RosterRow; existing: RosterRow & { studentId: string }; reason: string; resolution?: "merge" | "new" };
+export type RosterImport = { id: string; fileName: string; total: number; clean: number; conflicts: RosterConflict[] };
+
+export type Policy = {
+  version: number; createdAt: number; createdBy: string; note: string;
+  quietStart: string; quietEnd: string;
+  ladder: { after: string; to: "student" | "teacher" | "guardian"; channel: "telegram_dm" | "telegram_group" }[];
+  approvals: { documentParse: boolean; bulkMessage: boolean; guardianEscalation: boolean; coverPlan: boolean };
+  guardianGrades: boolean;
+};
+
+export type AuditEvent = {
+  id: string; correlationId: string; at: number; actorKind: "user" | "agent" | "system"; actorName: string;
+  action: string; resource?: string; outcome: "ok" | "denied" | "failed" | "skipped"; detail?: string;
+  channel?: "telegram" | "web" | "cron" | "queue"; latencyMs?: number; costUsd?: number;
+};
+
+export type CostDay = { day: string; usd: number; runs: number };
+
+// Tracker (PLAN section 5)
+export type Building = { id: string; name: string };
+export type RoomKind = "classroom" | "lab" | "staff" | "office" | "hall" | "ground" | "other";
+export type Room = { id: string; buildingId: string; name: string; floor: number; x: number; y: number; w: number; h: number; kind: RoomKind };
+export type TimetableSlot = { id: string; teacherId: string; classId?: string; roomId: string; subject?: string; weekday: number; start: string; end: string };
+export type TeacherStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
+export type Checkin = { teacherId: string; roomId?: string; status: TeacherStatus; at: number; via: "telegram" | "web" | "location" };
+
+export type CoverSuggestion = { teacherId: string; score: number; reasons: string[] };
+export type CoverNeed = { slotId: string; absentTeacherId: string; suggestions: CoverSuggestion[]; approvedTeacherId?: string };
+
+export type LiveEvent =
+  | { type: "work.updated"; workItem: WorkItem }
+  | { type: "checkin"; checkin: Checkin }
+  | { type: "proposal.updated"; proposal: Pick<Proposal, "id" | "state"> }
+  | { type: "audit"; event: AuditEvent };

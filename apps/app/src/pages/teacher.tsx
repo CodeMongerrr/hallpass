@@ -1,0 +1,351 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { actions, getState, useStore, type State } from "../lib/store";
+import { SUBJECTS } from "../mocks/data";
+import type { Proposal, WorkState } from "../mocks/types";
+import { ago } from "../lib/tracker";
+import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+
+const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
+const meId = (s: State) => s.me?.userId ?? "t_rao";
+const myClasses = (s: State) => s.classes.filter((c) => c.teacherIds.includes(meId(s)));
+
+// In demo mode nobody else is moving cards, so nudge one forward now and then to show the board is live.
+function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: string) => void) {
+  useEffect(() => {
+    if (!enabled) return;
+    const t = setInterval(() => {
+      const s = getState();
+      const w = s.workItems.find((x) => x.assignmentId === assignmentId && (x.state === "assigned" || x.state === "in_progress"));
+      if (!w) return;
+      const to: WorkState = w.state === "assigned" ? "in_progress" : "submitted";
+      actions.moveWork(w.id, to);
+      onMove(`${s.students.find((x) => x.id === w.studentId)?.name} → ${WORK[to].label}`);
+    }, 12_000);
+    return () => clearInterval(t);
+  }, [enabled, assignmentId, onMove]);
+}
+
+export function TeacherBoard() {
+  const s = useStore();
+  const classes = myClasses(s);
+  const [classId, setClassId] = useState(classes[0]?.id ?? "c_7b");
+  const list = s.assignments.filter((a) => a.classId === classId && a.state === "published").sort((a, b) => a.dueAt - b.dueAt);
+  const [assignmentId, setAssignmentId] = useState(list.find((a) => a.subject === "Science")?.id ?? list[0]?.id ?? "");
+  const [toast, setToast] = useState("");
+  const onMove = useMemo(() => (m: string) => setToast(m), []);
+  useDemoActivity(s.liveStatus === "mock", assignmentId, onMove);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); }, [toast]);
+
+  const a = s.assignments.find((x) => x.id === assignmentId);
+  const items = s.workItems.filter((w) => w.assignmentId === assignmentId);
+  const toMark = items.filter((w) => w.state === "submitted").length;
+  const waiting = s.proposals.filter((p) => p.requestedBy === meId(s) && (p.state === "pending" || p.state === "needs_clarification"));
+
+  return (
+    <>
+      <PageHeader kicker="Class board" title={a ? a.title : "No work yet"}>
+        <LinkButton to="/teacher/new" tone="bus">New assignment</LinkButton>
+      </PageHeader>
+      {waiting.length > 0 && (
+        <Link to={`/teacher/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
+          <span>{waiting[0]!.documentName}: {waiting[0]!.questions.filter((q) => !q.answer).length} questions before it can go out</span><span aria-hidden>→</span>
+        </Link>
+      )}
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <Field label="Class"><Select value={classId} onChange={(e) => { setClassId(e.target.value); setAssignmentId(s.assignments.find((x) => x.classId === e.target.value && x.state === "published")?.id ?? ""); }}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
+        <Field label="Assignment"><Select value={assignmentId} onChange={(e) => setAssignmentId(e.target.value)}>{list.map((x) => <option key={x.id} value={x.id}>{x.subject}: {x.title}</option>)}</Select></Field>
+        {a && <p className="pb-2 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
+      </div>
+      {!a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+        <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
+          {COLUMNS.map((col) => {
+            const cards = items.filter((w) => w.state === col);
+            return (
+              <section key={col} aria-label={WORK[col].label} className={cx("w-[78vw] max-w-72 shrink-0 snap-start rounded-lg border-2 p-2 xl:w-auto xl:max-w-none", col === "blocked" && cards.length ? "border-pen bg-pen-soft/60" : "border-ink/20 bg-white/50")}>
+                <h2 className="mb-2 flex items-center justify-between px-1 font-display font-extrabold"><span><span aria-hidden>{WORK[col].glyph} </span>{WORK[col].label}</span><span className="tabular-nums text-ink-2">{cards.length}</span></h2>
+                <ul className="space-y-2">
+                  {cards.map((w) => {
+                    const st = s.students.find((x) => x.id === w.studentId)!;
+                    const body = (
+                      <>
+                        <p className="font-semibold">{st.name}{!st.linked && <span className="ml-1 text-xs font-normal text-pen">· not on Telegram</span>}</p>
+                        {w.blockedReason && <p className="mt-1 text-sm text-pen">“{w.blockedReason}”</p>}
+                        <p className="mt-1 text-xs text-ink-2">{ago(w.lastActivityAt)}</p>
+                      </>
+                    );
+                    return (
+                      <li key={w.id}>
+                        {col === "submitted" || col === "revision_requested" || col === "completed"
+                          ? <Link to={`/teacher/submissions/${w.id}`} className="block rounded-md border-2 border-ink bg-white p-2.5 shadow-slip-sm hover:bg-bus-soft">{body}{col === "submitted" && <span className="mt-1 inline-block text-sm font-semibold underline">Mark it</span>}</Link>
+                          : <div className="rounded-md border-2 border-ink bg-white p-2.5">{body}</div>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
+      )}
+      <div role="status" aria-live="polite" className={cx("fixed bottom-4 left-1/2 -translate-x-1/2 rounded-md border-2 border-ink bg-ink px-4 py-2 text-sm font-semibold text-bus shadow-slip transition-opacity", toast ? "opacity-100" : "pointer-events-none opacity-0")}>{toast}</div>
+    </>
+  );
+}
+
+export function TeacherReviewList() {
+  const s = useStore();
+  const mine = s.proposals.filter((p) => p.requestedBy === meId(s));
+  return (
+    <>
+      <PageHeader kicker="Read from documents you sent" title="Review" />
+      {mine.length === 0 ? <Empty title="Nothing to review">Forward a brief to @hallpass_aibot and it shows up here.</Empty> : (
+        <ul className="space-y-3">
+          {mine.map((p) => (
+            <li key={p.id}><Link to={`/teacher/review/${p.id}`} className="flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+              <span><span className="block font-semibold">{p.documentName}</span><span className="text-sm text-ink-2">{ago(p.createdAt)} · {p.fields.length} fields</span></span>
+              <Tag tone={p.state === "committed" ? "go" : p.state === "rejected" ? "plain" : "pen"}>{p.state === "needs_clarification" ? "questions" : p.state === "committed" ? "published" : p.state}</Tag>
+            </Link></li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** Wrap each field's source quote in a <mark> inside the original text. */
+function Highlighted({ text, fields, active }: { text: string; fields: Proposal["fields"]; active?: string }) {
+  const marks = fields.filter((f) => f.sourceQuote).map((f) => ({ key: f.key, q: f.sourceQuote!, i: text.indexOf(f.sourceQuote!) })).filter((m) => m.i >= 0).sort((a, b) => a.i - b.i);
+  const out: ReactNode[] = [];
+  let pos = 0;
+  for (const m of marks) {
+    if (m.i < pos) continue; // overlapping quotes: first one wins
+    out.push(text.slice(pos, m.i), <mark key={m.key} id={`q-${m.key}`} className="quote" data-active={active === m.key}>{m.q}</mark>);
+    pos = m.i + m.q.length;
+  }
+  out.push(text.slice(pos));
+  return <div className="whitespace-pre-wrap font-mono text-sm leading-relaxed">{out}</div>;
+}
+
+export function dueSameDay(s: State, classId: string, due: number, exceptId?: string) {
+  const d = new Date(due).toDateString();
+  return s.assignments.filter((a) => a.id !== exceptId && a.classId === classId && a.state === "published" && new Date(a.dueAt).toDateString() === d);
+}
+
+function CollisionWarning({ classId, due, onMove }: { classId: string; due: number; onMove?: (t: number) => void }) {
+  const s = useStore();
+  const same = dueSameDay(s, classId, due);
+  if (same.length < 2) return null;
+  let next = due + 86_400_000;
+  while (dueSameDay(s, classId, next).length >= 2 || [0, 6].includes(new Date(next).getDay())) next += 86_400_000;
+  const cls = s.classes.find((c) => c.id === classId)?.name;
+  return (
+    <div role="alert" className="rounded-md border-2 border-pen bg-pen-soft p-3 text-sm">
+      <p className="font-semibold text-pen">{cls} already has {same.length} things due {new Date(due).toLocaleDateString([], { weekday: "long" })}.</p>
+      <p className="mt-1">{same.map((a) => `${a.subject}: ${a.title}`).join(" · ")}</p>
+      {onMove && <Button tone="ghost" className="mt-2" type="button" onClick={() => onMove(next)}>Move to {new Date(next).toLocaleDateString([], { weekday: "long", day: "numeric" })}</Button>}
+    </div>
+  );
+}
+
+export function TeacherReview() {
+  const { id } = useParams();
+  const s = useStore(), nav = useNavigate();
+  const p = s.proposals.find((x) => x.id === id);
+  const [active, setActive] = useState<string>();
+  if (!p) return <Empty title="Not found" />;
+  const open = p.questions.filter((q) => !q.answer).length;
+  const done = p.state === "committed" || p.state === "rejected";
+  const draft = s.assignments.find((a) => a.id === "a_draft");
+  const focus = (key: string) => { setActive(key); document.getElementById(`q-${key}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); };
+
+  return (
+    <>
+      <p className="mb-2"><Link to="/teacher/review" className="inline-flex items-center text-sm underline">← Review</Link></p>
+      <PageHeader kicker={`${p.documentName} · trace ${p.correlationId}`} title="Check what I read">
+        {!done && <>
+          <Button tone="ghost" onClick={() => { actions.decideProposal(p.id, false); nav("/teacher/review"); }}>Discard</Button>
+          <Button tone="go" disabled={open > 0} onClick={() => actions.decideProposal(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : "Approve and publish"}</Button>
+        </>}
+      </PageHeader>
+      {done && <p role="status" className={cx("mb-4 rounded-md border-2 p-3 font-semibold", p.state === "committed" ? "border-go bg-go-soft text-go" : "border-ink bg-paper")}>{p.state === "committed" ? "Published. The class group gets a new topic and students are told in DM." : "Discarded. Nothing was sent."}</p>}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="p-5 lg:sticky lg:top-16 lg:max-h-[80vh] lg:overflow-auto">
+          <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-2">Original</h2>
+          <Highlighted text={p.documentText} fields={p.fields} active={active} />
+        </Card>
+        <div className="space-y-6">
+          {p.questions.length > 0 && (
+            <Card className={cx("p-5", open > 0 && "border-pen")}>
+              <h2 className="text-lg font-extrabold">{open ? "I need you to decide" : "Your answers"}</h2>
+              <ol className="mt-3 space-y-4">
+                {p.questions.map((q) => (
+                  <li key={q.id}>
+                    <p className="font-semibold">{q.question}</p>
+                    <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label={q.question}>
+                      {q.options?.map((o) => <Button key={o} disabled={done} tone={q.answer === o ? "ink" : "ghost"} aria-pressed={q.answer === o} onClick={() => actions.answerQuestion(p.id, q.id, o)}>{o}</Button>)}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          )}
+          <Card className="p-5">
+            <h2 className="text-lg font-extrabold">Fields</h2>
+            <p className="text-sm text-ink-2">Focus a field to see the line it came from. Anything under 75% sure is marked.</p>
+            <ul className="mt-3 space-y-3">
+              {p.fields.map((f) => {
+                const low = f.confidence < 0.75;
+                return (
+                  <li key={f.key} onMouseEnter={() => setActive(f.key)} onFocus={() => focus(f.key)} className={cx("rounded-md border-2 p-3", active === f.key ? "border-ink bg-bus-soft" : "border-rule")}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">{f.label}</span>
+                      <span className={cx("font-mono text-xs", low ? "font-semibold text-pen" : "text-ink-2")}>{low && "check this · "}{Math.round(f.confidence * 100)}%</span>
+                    </div>
+                    {f.key === "instructions"
+                      ? <Textarea disabled={done} aria-label={f.label} rows={3} defaultValue={f.value} onBlur={(e) => e.target.value !== f.value && actions.editField(p.id, f.key, e.target.value)} className={cx("mt-1", low && "border-pen")} />
+                      : <Input disabled={done} aria-label={f.label} defaultValue={f.value} onBlur={(e) => e.target.value !== f.value && actions.editField(p.id, f.key, e.target.value)} className={cx("mt-1", low && "border-pen")} />}
+                    {f.sourceQuote && <p className="mt-1 text-xs text-ink-2">From: “{f.sourceQuote}”</p>}
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+          {draft && <CollisionWarning classId={p.classId} due={draft.dueAt} />}
+        </div>
+      </div>
+    </>
+  );
+}
+
+const toLocalInput = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60_000); return d.toISOString().slice(0, 16); };
+
+export function TeacherNew() {
+  const s = useStore(), nav = useNavigate();
+  const classes = myClasses(s);
+  const [classId, setClassId] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
+  // Default to the busiest upcoming day so the collision warning shows in the demo.
+  const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
+  const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState<string>("Science");
+  const [instructions, setInstructions] = useState("");
+  return (
+    <>
+      <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
+      <form className="grid gap-6 lg:grid-cols-[1fr_320px]" onSubmit={(e) => { e.preventDefault(); actions.createAssignment({ classId, subject, title, instructions, dueAt: due }); nav("/teacher"); }}>
+        <Card className="space-y-4 p-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
+            <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{SUBJECTS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
+          </div>
+          <Field label="Title"><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Food chains poster" /></Field>
+          <Field label="What students should do" hint="Students see this in Telegram, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
+          <Field label="Due"><Input type="datetime-local" required value={toLocalInput(due)} onChange={(e) => setDue(new Date(e.target.value).getTime())} /></Field>
+          <CollisionWarning classId={classId} due={due} onMove={setDue} />
+        </Card>
+        <div className="space-y-4">
+          <Card className="bg-bus-soft p-5" as="div">
+            <h2 className="font-mono text-xs uppercase tracking-wider text-ink-2">What happens when you publish</h2>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+              <li>A topic opens in the {s.classes.find((c) => c.id === classId)?.name} Telegram group.</li>
+              <li>Each student gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
+              <li>Reminders follow the school ladder (policy v{s.policies[0]!.version}), never in quiet hours.</li>
+            </ul>
+          </Card>
+          <Button className="w-full" tone="bus">Publish</Button>
+        </div>
+      </form>
+    </>
+  );
+}
+
+export function TeacherSubmission() {
+  const { id } = useParams();
+  const s = useStore();
+  const w = s.workItems.find((x) => x.id === id);
+  const [body, setBody] = useState("");
+  if (!w) return <Empty title="Not found" />;
+  const st = s.students.find((x) => x.id === w.studentId)!, a = s.assignments.find((x) => x.id === w.assignmentId)!;
+  const subs = s.submissions.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
+  const latest = subs[0];
+  const history = subs.flatMap((sub) => s.feedback.filter((f) => f.submissionId === sub.id).map((f) => ({ f, sub })));
+  return (
+    <>
+      <p className="mb-2"><Link to="/teacher" className="inline-flex items-center text-sm underline">← Class board</Link></p>
+      <PageHeader kicker={`${a.subject} · ${a.title}`} title={st.name}><StatePill state={w.state} /></PageHeader>
+      <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
+        <Card className="p-5">
+          {!latest ? <Empty title="Nothing handed in yet" /> : (
+            <>
+              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {latest.attempt} · {latest.kind} · {ago(latest.at)}{latest.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
+              {latest.fileName && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{latest.kind === "photo" ? "IMG" : "PDF"}</span><span className="font-semibold">{latest.fileName}</span></div>}
+              {latest.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{latest.transcript}</p></div>}
+              {latest.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{latest.text}</p>}
+            </>
+          )}
+          {history.length > 0 && (
+            <div className="mt-6 border-t-2 border-rule pt-4">
+              <h2 className="font-extrabold">Earlier feedback</h2>
+              <ul className="mt-2 space-y-2">{history.map(({ f, sub }) => <li key={f.id} className="text-sm"><Tag tone={f.decision === "complete" ? "go" : "pen"}>{f.decision}</Tag> <span className="text-ink-2">attempt {sub.attempt}, {ago(f.at)}:</span> {f.body}</li>)}</ul>
+            </div>
+          )}
+        </Card>
+        {latest && w.state === "submitted" ? (
+          <Card className="h-fit p-5">
+            <h2 className="text-lg font-extrabold">Your feedback</h2>
+            <p className="text-sm text-ink-2">{st.name.split(" ")[0]} gets this in a Telegram DM. {st.linked ? "" : "They haven't linked Telegram, so it waits on the web."}</p>
+            <Textarea className="mt-3" rows={5} value={body} onChange={(e) => setBody(e.target.value)} aria-label="Feedback" placeholder="What's good, and the one thing to fix" />
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button tone="ghost" disabled={!body.trim()} onClick={() => actions.giveFeedback(latest.id, "revision", body)}>Ask for revision</Button>
+              <Button tone="go" onClick={() => actions.giveFeedback(latest.id, "complete", body || "Done. Well done.")}>Mark complete</Button>
+            </div>
+          </Card>
+        ) : latest && <Card className="h-fit p-5" as="div"><p>{w.state === "completed" ? "Marked complete." : "Waiting for the next attempt."}</p></Card>}
+      </div>
+    </>
+  );
+}
+
+export function TeacherBriefing() {
+  const s = useStore(), me = meId(s);
+  const t = s.teachers.find((x) => x.id === me)!;
+  const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
+  const myAssignments = s.assignments.filter((a) => a.createdBy === me).map((a) => a.id);
+  const blocked = s.workItems.filter((w) => w.state === "blocked" && myAssignments.includes(w.assignmentId));
+  const toMark = s.workItems.filter((w) => w.state === "submitted" && myAssignments.includes(w.assignmentId)).length;
+  const approvals = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
+  const covers = Object.entries(s.coverApprovals).filter(([, tid]) => tid === me).map(([slotId]) => s.timetable.find((x) => x.id === slotId)!);
+  const room = (id: string) => s.rooms.find((r) => r.id === id)?.name;
+  const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
+  return (
+    <>
+      <PageHeader kicker="Arrives in your Telegram DM at 07:30" title="Morning briefing" />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
+        <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip">
+          <div className="rounded-xl border-2 border-ink bg-white p-4 text-[15px] leading-relaxed">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · 07:30</p>
+            <p className="mt-1">Good morning, {t.name.split(" ")[0]}. Here's {new Date().toLocaleDateString([], { weekday: "long" })}.</p>
+            <p className="mt-3 font-bold">Your periods</p>
+            <ul>{slots.map((x) => <li key={x.id} className="tabular-nums">{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul>
+            {covers.length > 0 && <><p className="mt-3 font-bold text-pen">Cover today</p><ul>{covers.map((x) => <li key={x.id}>{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul></>}
+            <p className="mt-3 font-bold">Stuck ({blocked.length})</p>
+            <ul>{blocked.slice(0, 4).map((w) => <li key={w.id}>{s.students.find((x) => x.id === w.studentId)?.name.split(" ")[0]}: {w.blockedReason}</li>)}{blocked.length > 4 && <li>and {blocked.length - 4} more</li>}</ul>
+            <p className="mt-3"><span className="font-bold">To mark:</span> {toMark} · <span className="font-bold">Waiting on you:</span> {approvals.length ? approvals.map((p) => p.documentName).join(", ") : "nothing"}</p>
+            <div className="mt-3 grid grid-cols-2 gap-1.5 text-center text-sm font-semibold text-sky">
+              <span className="rounded border border-sky/40 py-1.5">Open board</span><span className="rounded border border-sky/40 py-1.5">Answer questions</span>
+            </div>
+          </div>
+        </div>
+        <Card className="h-fit p-5" as="div">
+          <h2 className="text-lg font-extrabold">Settings</h2>
+          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+            <Field label="Send at"><Input type="time" defaultValue="07:30" /></Field>
+            <Field label="On"><Select defaultValue="weekdays"><option value="weekdays">School days</option><option value="all">Every day</option></Select></Field>
+          </div>
+          <Button tone="ghost" className="mt-4">Send me a test now</Button>
+        </Card>
+      </div>
+    </>
+  );
+}

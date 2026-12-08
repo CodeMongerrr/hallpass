@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { positionAt, rankCovers, toMin } from "./tracker";
+import { backoff } from "./live";
+import type { Room, Teacher, TimetableSlot } from "../mocks/types";
+
+const slot = (teacherId: string, start: string, end: string, subject = "Maths", roomId = "r1"): TimetableSlot =>
+  ({ id: `${teacherId}${start}`, teacherId, roomId, subject, weekday: 1, start, end });
+const tt = [slot("a", "09:00", "09:45"), slot("b", "09:00", "09:45", "English")];
+const now = new Date(2026, 11, 8, 9, 10).getTime();
+
+describe("positionAt", () => {
+  it("prefers a fresh check-in when viewing now", () => {
+    const p = positionAt("a", toMin("09:10"), toMin("09:10"), [{ teacherId: "a", roomId: "r9", status: "free", at: now - 4 * 60_000, via: "telegram" }], tt, now);
+    expect(p).toMatchObject({ source: "checkin", roomId: "r9" });
+  });
+  it("falls back to the timetable when the check-in is stale or the view is another time", () => {
+    const stale = [{ teacherId: "a", roomId: "r9", status: "free" as const, at: now - 90 * 60_000, via: "web" as const }];
+    expect(positionAt("a", toMin("09:10"), toMin("09:10"), stale, tt, now)).toMatchObject({ source: "timetable", roomId: "r1", until: "09:45" });
+    expect(positionAt("a", toMin("12:00"), toMin("09:10"), stale, tt, now)).toMatchObject({ status: "free" });
+  });
+  it("keeps leave all day", () => {
+    expect(positionAt("a", toMin("13:00"), toMin("09:10"), [{ teacherId: "a", status: "on_leave", at: now, via: "telegram" }], tt, now).status).toBe("on_leave");
+  });
+});
+
+describe("rankCovers", () => {
+  const rooms: Room[] = [{ id: "r1", buildingId: "main", name: "7-B", floor: 0, x: 0, y: 0, w: 1, h: 1, kind: "classroom" }];
+  const t = (id: string, subjects: string[], buildingId: string, coverThisWeek: number): Teacher => ({ id, name: id, initials: id, subjects, buildingId, coverThisWeek });
+  it("skips busy and absent teachers and ranks subject, block, then load", () => {
+    const teachers = [t("a", ["Maths"], "main", 0), t("b", ["Maths"], "main", 0), t("c", ["Maths"], "lab", 0), t("d", ["Art"], "main", 0), t("e", ["Maths"], "main", 2), t("f", ["Maths"], "main", 0)];
+    const ranked = rankCovers(tt[0]!, teachers, tt, rooms, new Set(["f"])).map((r) => r.teacherId);
+    expect(ranked).toEqual(["c", "e", "d"]); // c: subject 3; e: subject 3 + block 2 - load 2; d: block 2
+    expect(ranked).not.toContain("b"); // teaching at that time
+    expect(ranked).not.toContain("f"); // on leave
+  });
+});
+
+describe("backoff", () => {
+  it("doubles and caps at 30s", () => {
+    expect(backoff(0, 0.5)).toBe(1000);
+    expect(backoff(3, 0.5)).toBe(8000);
+    expect(backoff(10, 0.5)).toBe(30_000);
+  });
+});

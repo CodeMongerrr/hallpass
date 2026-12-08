@@ -1,1 +1,48 @@
 @import "tailwindcss";
+
+/* Hallpass: school-bus yellow, ink, red pen for anything that needs a human. */
+@theme {
+  --color-bus: #ffc41f;
+  --color-bus-soft: #fff3c9;
+  --color-ink: #151515;
+  --color-ink-2: #4a4740;
+  --color-paper: #fbf8f1;
+  --color-rule: #d9d3c4;
+  --color-pen: #c8201a;
+  --color-pen-soft: #fde4e1;
+  --color-go: #1d7a46;
+  --color-go-soft: #dcf1e3;
+  --color-sky: #1f5fbf;
+  --color-sky-soft: #dde8f8;
+  --color-plum: #6b3fa0;
+  --color-plum-soft: #ece3f6;
+
+  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --shadow-slip: 3px 3px 0 0 #151515;
+  --shadow-slip-sm: 2px 2px 0 0 #151515;
+}
+
+@layer base {
+  html { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  h1, h2, h3, h4 { font-family: var(--font-display); letter-spacing: -0.01em; }
+  :focus-visible { outline: 3px solid var(--color-sky); outline-offset: 2px; border-radius: 4px; }
+  ::selection { background: var(--color-bus); color: var(--color-ink); }
+  button, [role="button"], a, input, select, textarea { min-height: 44px; }
+  .tight { min-height: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+@keyframes pulse-ring { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.9); } }
+.live-ring { transform-box: fill-box; transform-origin: center; animation: pulse-ring 1.8s ease-out infinite; }
+
+/* Red-pen underline for text that needs action. */
+.pen-mark { background-image: linear-gradient(transparent 62%, #fde4e1 62%); text-decoration: underline wavy var(--color-pen) 1.5px; text-underline-offset: 4px; }
+/* Highlighted source quote in the document review screen. */
+mark.quote { background: var(--color-bus-soft); box-shadow: inset 0 -2px 0 var(--color-bus); color: inherit; padding: 0 2px; }
+mark.quote[data-active="true"] { background: var(--color-bus); }

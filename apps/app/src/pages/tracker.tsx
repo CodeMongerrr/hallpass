@@ -1,0 +1,240 @@
+// Teacher tracker (PLAN section 5): the school's own floor plan, drawn from rooms (x, y, w, h, floor).
+import { useEffect, useState } from "react";
+import { actions, useStore, type State } from "../lib/store";
+import { PERIODS } from "../mocks/data";
+import type { Room, TeacherStatus } from "../mocks/types";
+import { DAY_END, DAY_START, ago, fromMin, minuteOf, positionAt, rankCovers, toMin, type Position } from "../lib/tracker";
+import { Button, Card, Field, PageHeader, Select, cx } from "../ui/kit";
+
+type Status = TeacherStatus | "unknown";
+const STATUS: Record<Status, { label: string; fill: string; text: string }> = {
+  in_room: { label: "In class", fill: "#ffc41f", text: "#151515" },
+  free: { label: "Free", fill: "#dcf1e3", text: "#1d7a46" },
+  on_duty: { label: "On duty", fill: "#dde8f8", text: "#1f5fbf" },
+  off_campus: { label: "Off campus", fill: "#e7e3da", text: "#4a4740" },
+  on_leave: { label: "On leave", fill: "#fde4e1", text: "#c8201a" },
+  unknown: { label: "Unknown", fill: "#ffffff", text: "#4a4740" },
+};
+const ROOM_FILL: Record<Room["kind"], string> = { classroom: "#ffffff", lab: "#f4f9ff", staff: "#fff8e1", office: "#f7f3ea", hall: "#fbf8f1", ground: "#eef6e8", other: "#f7f3ea" };
+
+/** Shape carries the status as well as colour, so it reads in greyscale. */
+function Marker({ status, x, y, r }: { status: Status; x: number; y: number; r: number }) {
+  const { fill } = STATUS[status], common = { fill, stroke: "#151515", strokeWidth: 2.5 };
+  switch (status) {
+    case "free": return <rect x={x - r} y={y - r} width={r * 2} height={r * 2} rx={4} {...common} />;
+    case "on_duty": return <polygon points={`${x},${y - r * 1.25} ${x + r * 1.25},${y} ${x},${y + r * 1.25} ${x - r * 1.25},${y}`} {...common} />;
+    case "off_campus": return <polygon points={`${x},${y - r * 1.2} ${x + r * 1.15},${y + r * 0.9} ${x - r * 1.15},${y + r * 0.9}`} {...common} />;
+    case "on_leave": return <><circle cx={x} cy={y} r={r} {...common} /><path d={`M${x - r * 0.7} ${y - r * 0.7}L${x + r * 0.7} ${y + r * 0.7}`} stroke="#c8201a" strokeWidth={3} /></>;
+    default: return <circle cx={x} cy={y} r={r} {...common} strokeDasharray={status === "unknown" ? "4 3" : undefined} />;
+  }
+}
+
+function sourceText(p: Position, now: number) {
+  if (p.source === "checkin") return `checked in ${ago(p.since!, now)}`;
+  if (p.source === "timetable") return p.until ? `per timetable, until ${p.until}` : "per timetable";
+  return "no check-in or timetable";
+}
+
+function useClock() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
+  return now;
+}
+
+function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
+  const onLeave = s.checkins.filter((c) => c.status === "on_leave");
+  const leaveSet = new Set(onLeave.map((c) => c.teacherId));
+  const name = (id: string) => s.teachers.find((t) => t.id === id)?.name ?? id;
+  return (
+    <Card className="p-5" as="section">
+      <h2 id="cover" className="scroll-mt-20 text-xl font-black">Cover desk</h2>
+      {onLeave.length === 0 ? <p className="mt-2 text-ink-2">Nobody is away today.</p> : onLeave.map((c) => {
+        const slots = s.timetable.filter((x) => x.teacherId === c.teacherId).sort((a, b) => a.start.localeCompare(b.start));
+        const covered = slots.filter((x) => s.coverApprovals[x.id]).length;
+        return (
+          <div key={c.teacherId} className="mt-3">
+            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} periods covered</span></p>
+            <ol className="mt-3 space-y-3">
+              {slots.map((slot) => {
+                const chosen = s.coverApprovals[slot.id];
+                const ranked = rankCovers(slot, s.teachers, s.timetable, s.rooms, leaveSet).slice(0, 3);
+                return (
+                  <li key={slot.id} className={cx("rounded-md border-2 p-3", chosen ? "border-go bg-go-soft" : "border-pen bg-white")}>
+                    <p className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-semibold tabular-nums">{slot.start}–{slot.end} · {s.classes.find((x) => x.id === slot.classId)?.name} {slot.subject}</span>
+                      <span className="text-sm text-ink-2">{s.rooms.find((r) => r.id === slot.roomId)?.name}</span>
+                    </p>
+                    {chosen ? <p className="mt-1 text-sm font-semibold text-go">✓ {name(chosen)} is covering. They and the class group have been told.</p> : (
+                      <ul className="mt-2 space-y-1.5">
+                        {ranked.length === 0 && <li className="text-sm text-pen">Nobody is free this period. Merge with a parallel class or use a supervised study hall.</li>}
+                        {ranked.map((r, i) => (
+                          <li key={r.teacherId} className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-sm"><strong>{i + 1}. {name(r.teacherId)}</strong> <span className="text-ink-2">· {r.reasons.join(", ")}</span></span>
+                            {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" onClick={() => actions.approveCover(slot.id, r.teacherId)}>Approve</Button>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        );
+      })}
+      {!canApprove && <p className="mt-3 text-sm text-ink-2">A coordinator approves cover plans.</p>}
+    </Card>
+  );
+}
+
+export function Tracker() {
+  const s = useStore(), now = useClock();
+  const realMin = minuteOf(now);
+  const inDay = realMin >= DAY_START && realMin <= DAY_END;
+  // Outside school hours check-ins are off (privacy), so "now" for the demo is late morning.
+  const nowMin = inDay ? realMin : toMin("10:40");
+  const [view, setView] = useState<number | null>(null); // null = now
+  const minute = view ?? nowMin;
+  const [floor, setFloor] = useState(0);
+  const [selected, setSelected] = useState<string>();
+  const isTeacher = s.me?.role === "teacher";
+
+  const positions = s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now));
+  const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
+  const floorRooms = s.rooms.filter((r) => r.floor === floor);
+  const nextPeriod = PERIODS.find((p) => toMin(p.start) > minute);
+  const roomOf = (id?: string) => s.rooms.find((r) => r.id === id);
+  const sel = selected ? positions.find((p) => p.teacherId === selected) : undefined;
+  const selT = s.teachers.find((t) => t.id === selected);
+
+  const buildingBoxes = s.buildings.map((b) => {
+    const rs = floorRooms.filter((r) => r.buildingId === b.id);
+    if (!rs.length) return null;
+    const x = Math.min(...rs.map((r) => r.x)) - 10, y = Math.min(...rs.map((r) => r.y)) - 10;
+    return { b, x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x + 10, h: Math.max(...rs.map((r) => r.y + r.h)) - y + 10 };
+  });
+
+  return (
+    <>
+      <PageHeader kicker={`${s.school.name} · staff only`} title="Where is everyone" />
+      {!inDay && view === null && <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">School is closed now, so live tracking is off. Showing {fromMin(nowMin)} with this morning's check-ins.</p>}
+
+      <div className="mb-4 flex flex-wrap items-end gap-4">
+        <div role="tablist" aria-label="Floor" className="flex gap-1">
+          {floors.map((f) => <Button key={f} role="tab" aria-selected={floor === f} tone={floor === f ? "ink" : "ghost"} onClick={() => setFloor(f)}>{f === 0 ? "Ground" : `Floor ${f}`}</Button>)}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          <Button tone={view === null ? "bus" : "ghost"} onClick={() => setView(null)}>Now</Button>
+          {nextPeriod && <Button tone="ghost" onClick={() => setView(toMin(nextPeriod.start) + 1)}>Next period ({nextPeriod.start})</Button>}
+        </div>
+        <label className="min-w-64 flex-1">
+          <span className="mb-1 flex justify-between text-sm font-semibold"><span>Time</span><span className="font-mono tabular-nums">{fromMin(minute)}{view === null && " · now"}</span></span>
+          <input type="range" min={DAY_START} max={DAY_END} step={5} value={minute} onChange={(e) => setView(Number(e.target.value))} className="w-full accent-ink" aria-valuetext={fromMin(minute)} />
+          <span className="relative block h-4 text-[10px] text-ink-2" aria-hidden>
+            {PERIODS.map((p) => <span key={p.n} className="absolute -translate-x-1/2" style={{ left: `${((toMin(p.start) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{p.n}</span>)}
+          </span>
+        </label>
+      </div>
+
+      <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
+        <Card className="overflow-hidden p-2 sm:p-3" as="div">
+          <svg viewBox="0 0 1000 600" className="h-auto w-full" role="img" aria-labelledby="map-title">
+            <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
+            <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
+            <rect width="1000" height="600" fill="url(#grid)" />
+            {buildingBoxes.map((bb) => bb && (
+              <g key={bb.b.id}>
+                <rect x={bb.x} y={bb.y} width={bb.w} height={bb.h} fill="none" stroke="#151515" strokeWidth="3" rx="6" />
+                <text x={bb.x + 8} y={bb.y + bb.h + 18} fontFamily="IBM Plex Mono" fontSize="13" fill="#4a4740">{bb.b.name.toUpperCase()}</text>
+              </g>
+            ))}
+            {floorRooms.map((r) => {
+              const here = positions.filter((p) => p.roomId === r.id);
+              const cols = Math.max(1, Math.floor((r.w - 16) / 46));
+              return (
+                <g key={r.id}>
+                  <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={ROOM_FILL[r.kind]} stroke="#151515" strokeWidth="1.5" rx="3" />
+                  <text x={r.x + 8} y={r.y + 20} fontFamily="Archivo" fontWeight="800" fontSize="15" fill="#151515">{r.name}</text>
+                  {here.map((p, i) => {
+                    const t = s.teachers.find((x) => x.id === p.teacherId)!;
+                    const cx_ = r.x + 28 + (i % cols) * 46, cy_ = r.y + 52 + Math.floor(i / cols) * 46;
+                    const fresh = p.source === "checkin" && p.since && now - p.since < 10 * 60_000;
+                    return (
+                      <g key={p.teacherId} role="button" tabIndex={0} aria-label={`${t.name}, ${STATUS[p.status].label}, ${r.name}, ${sourceText(p, now)}`}
+                        onClick={() => setSelected(p.teacherId)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setSelected(p.teacherId)} className="cursor-pointer outline-none [&:focus-visible>circle:last-of-type]:stroke-sky">
+                        {fresh && <circle cx={cx_} cy={cy_} r={18} fill="none" stroke="#1d7a46" strokeWidth="2" className="live-ring" />}
+                        <Marker status={p.status} x={cx_} y={cy_} r={17} />
+                        {p.source === "timetable" && <circle cx={cx_} cy={cy_} r={21} fill="none" stroke="#151515" strokeWidth="1" strokeDasharray="3 3" />}
+                        {selected === p.teacherId && <circle cx={cx_} cy={cy_} r={24} fill="none" stroke="#1f5fbf" strokeWidth="3" />}
+                        <text x={cx_} y={cy_ + 5} textAnchor="middle" fontFamily="Archivo" fontWeight="800" fontSize="13" fill={STATUS[p.status].text} pointerEvents="none">{t.initials}</text>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </svg>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 border-t border-rule px-2 pt-2 text-xs" aria-label="Legend">
+            {(["in_room", "free", "on_duty", "off_campus", "on_leave"] as const).map((k) => (
+              <li key={k} className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><Marker status={k} x={12} y={12} r={8} /></svg>{STATUS[k].label}</li>
+            ))}
+            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="10" fill="none" stroke="#151515" strokeDasharray="3 3" /></svg>From timetable</li>
+            <li className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><circle cx="12" cy="12" r="9" fill="none" stroke="#1d7a46" strokeWidth="2" /></svg>Checked in</li>
+          </ul>
+        </Card>
+
+        <div className="space-y-4">
+          {sel && selT && (
+            <Card className="bg-bus-soft p-4" as="div">
+              <div className="flex items-start justify-between"><h2 className="text-xl font-black">{selT.name}</h2><button className="tight px-2 text-sm underline" onClick={() => setSelected(undefined)}>Close</button></div>
+              <p className="font-semibold">{STATUS[sel.status].label}{roomOf(sel.roomId) ? `, ${roomOf(sel.roomId)!.name}` : ""}</p>
+              <p className="text-sm text-ink-2">{sourceText(sel, now)}</p>
+              <h3 className="mt-3 text-sm font-semibold">Today</h3>
+              <ol className="mt-1 space-y-0.5 text-sm">
+                {s.timetable.filter((x) => x.teacherId === selT.id).sort((a, b) => a.start.localeCompare(b.start)).map((x) => (
+                  <li key={x.id} className={cx("tabular-nums", toMin(x.start) <= minute && minute < toMin(x.end) && "font-bold")}>{x.start} {s.classes.find((c) => c.id === x.classId)?.name} {x.subject} · {roomOf(x.roomId)?.name}</li>
+                ))}
+              </ol>
+            </Card>
+          )}
+          <Card className="p-4" as="div">
+            <h2 className="mb-2 font-extrabold">Everyone at {fromMin(minute)}</h2>
+            <ul className="divide-y divide-rule">
+              {positions.map((p) => {
+                const t = s.teachers.find((x) => x.id === p.teacherId)!, room = roomOf(p.roomId);
+                return (
+                  <li key={p.teacherId}>
+                    <button onClick={() => { setSelected(p.teacherId); if (room) setFloor(room.floor); }} className="flex w-full items-center gap-3 py-1.5 text-left hover:bg-bus-soft">
+                      <svg viewBox="0 0 40 40" className="size-9 shrink-0" aria-hidden><Marker status={p.status} x={20} y={20} r={13} /><text x="20" y="24.5" textAnchor="middle" fontFamily="Archivo" fontWeight="800" fontSize="12" fill={STATUS[p.status].text}>{t.initials}</text></svg>
+                      <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{t.name}</span><span className="block truncate text-xs text-ink-2">{STATUS[p.status].label}{room ? ` · ${room.name}${room.floor !== floor ? ` (${room.floor === 0 ? "ground" : `floor ${room.floor}`})` : ""}` : ""} · {sourceText(p, now)}</span></span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+          {isTeacher && <CheckIn s={s} />}
+        </div>
+      </div>
+      <div className="mt-6"><CoverDesk s={s} canApprove={s.me?.role === "admin"} /></div>
+    </>
+  );
+}
+
+function CheckIn({ s }: { s: State }) {
+  const me = s.me!.userId;
+  const [roomId, setRoomId] = useState("r_staff");
+  const [status, setStatus] = useState<TeacherStatus>("free");
+  return (
+    <Card className="p-4" as="div">
+      <h2 className="font-extrabold">I'm here</h2>
+      <p className="text-sm text-ink-2">Same as /here in Telegram. Only staff see this, and only during school hours.</p>
+      <form className="mt-2 grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); actions.checkin({ teacherId: me, roomId: status === "off_campus" || status === "on_leave" ? undefined : roomId, status, via: "web" }); }}>
+        <Field label="Room"><Select value={roomId} onChange={(e) => setRoomId(e.target.value)}>{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
+        <Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value as TeacherStatus)}>{(["in_room", "free", "on_duty", "off_campus"] as const).map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}</Select></Field>
+        <Button tone="bus" className="col-span-2">Check in</Button>
+      </form>
+    </Card>
+  );
+}
+
