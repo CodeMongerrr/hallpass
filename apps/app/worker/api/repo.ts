@@ -1153,21 +1153,24 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       };
     },
 
-    async auditTimeline(q: { correlationId?: string; limit?: number }): Promise<T.AuditEvent[]> {
+    async auditTimeline(q: { correlationId?: string; limit?: number; before?: string }): Promise<T.AuditEvent[]> {
       if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") await guard("audit.read", {});
       const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
       // Teachers see chains they took part in; admins see the whole school.
       // Audit rows carry no class, so teachers and coordinators see the chains they took part in.
       const mine = actor.role === "teacher" || actor.role === "coordinator" ? eq(t.auditEvents.actorId, actor.userId) : undefined;
-      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined);
+      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined,
+        q.before ? lt(t.auditEvents.at, new Date(q.before)) : undefined);
       if (mine) {
         if (q.correlationId) {
           const part = await db.query.auditEvents.findFirst({ where: and(where, mine) });
           if (!part) { await guard("audit.read", {}, ["correlation", q.correlationId]); }
         } else where = and(where, mine);
       }
-      const rows = await db.select().from(t.auditEvents).where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
-      return rows.map((r) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
+      const rows = await db.select({ event: t.auditEvents, actorName: t.users.name }).from(t.auditEvents)
+        .leftJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.id, t.auditEvents.actorId)))
+        .where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
+      return rows.map(({ event: r, actorName }) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorName: actor.role === "admin" || actor.userId === r.actorId ? actorName : undefined, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
     },
     // Lets the channel layer record a denial it decided on (wrong context, unlinked chat) under the same rules.
     async recordDenied(action: string, kind: string | null, id: string | null, reason: string) { await audit(action, kind, id, "denied", { reason }); },
