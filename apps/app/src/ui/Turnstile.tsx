@@ -39,5 +39,5 @@ export function useTurnstile() {
 }
 
 export function TurnstileClosed() {
-  return <p role="status" className="rounded-md border-2 border-ink bg-bus-soft p-3 text-sm">This form opens once the bot check is set up on this site. Until then, ask your school or write to us.</p>;
+  return <p role="status" className="rounded-md border-2 border-ink bg-bus-soft p-3 text-sm"><strong>Sign-up is closed on this build.</strong> If your school sent you a code, use it in Telegram for now.</p>;
 }
