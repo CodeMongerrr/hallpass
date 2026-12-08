@@ -1,6 +1,6 @@
 // House components. Hard ink borders and an offset "slip" shadow, like a paper hall pass.
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { Link, NavLink } from "react-router";
+import { Link, NavLink, useLocation } from "react-router";
 import { DEMO_ALLOWED } from "../lib/api";
 import type { WorkState } from "../mocks/types";
 
@@ -155,8 +155,12 @@ export function NotYet({ what, needs }: { what: string; needs: string }) {
 
 /** Sections inside a page, as links so each has its own URL (back button and sharing work). */
 export function Tabs({ items, label = "Sections" }: { items: [to: string, label: string, count?: number][]; label?: string }) {
+  // On a phone the row scrolls sideways; keep the current tab in view.
+  const ref = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => { ref.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [pathname]);
   return (
-    <nav aria-label={label} className="-mx-4 mb-6 overflow-x-auto border-b-2 border-ink px-4 sm:mx-0 sm:px-0">
+    <nav ref={ref} aria-label={label} className="-mx-4 mb-6 overflow-x-auto border-b-2 border-ink px-4 sm:mx-0 sm:px-0">
       <ul className="flex gap-1">
         {items.map(([to, text, count], i) => (
           <li key={to}>

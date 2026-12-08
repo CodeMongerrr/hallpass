@@ -41,7 +41,8 @@ type FieldsOf<K extends DocKind> = z.infer<(typeof SCHEMAS)[K]>;
 
 export type Ambiguity = {
   field: string;
-  reason: "missing" | "low_confidence" | "quote_not_found" | "unknown_class" | "not_your_class" | "past_date" | "bad_date" | "bad_value" | "injection" | "truncated";
+  reason: "missing" | "low_confidence" | "quote_not_found" | "unknown_class" | "not_your_class" | "past_date" | "bad_date" | "bad_value" | "injection" | "truncated"
+    | "ambiguous_date" | "class_mismatch" | "poor_scan"; // the last three come from the brief parser
   question: string;
   quote?: string;
 };
@@ -153,10 +154,19 @@ function supports(name: string, value: unknown, quote: string): boolean {
     const key = classKey(value);
     return !!key && new RegExp(`(^|[^0-9a-z])${key.split("").join("[^0-9a-z]*")}($|[^0-9a-z])`).test(quote.toLowerCase());
   }
-  if (["title", "subject", "submissionFormat"].includes(name) && typeof value === "string") {
-    const words = value.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+  // titles, subjects and the deliverables list are naturally paraphrased: one shared word is enough
+  if ((["title", "subject"].includes(name) && typeof value === "string") || name === "deliverables" || /^deliverables\[/.test(name)) {
+    const words = (Array.isArray(value) ? value.join(" ") : String(value)).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
     const q = quote.toLowerCase();
-    return words.length === 0 || words.some((w) => q.includes(w));
+    const stem = name === "title" || name === "subject" ? (w: string) => w : (w: string) => w.slice(0, 4); // "labelled" ~ "label"
+    return words.length === 0 || words.some((w) => q.includes(stem(w)));
+  }
+  // Free text the teacher will publish: most of its words must be in the quote, or a harmless quote could back
+  // instructions the document never gave.
+  if (["instructions", "submissionFormat"].includes(name)) {
+    const words = String(value).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [];
+    const q = quote.toLowerCase();
+    return words.length === 0 || words.filter((w) => q.includes(w)).length / words.length >= 0.6;
   }
   return true;
 }

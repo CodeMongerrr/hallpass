@@ -27,8 +27,7 @@ const DRAFT_KEY = "draft:"; // outbox idem key: draft:<briefId>:<version>:<inbou
 async function readBrief(r: Repo, ctx: IntentCtx, id: string) {
   const tz = (await r.me()).school.timezone;
   const { correlationId } = ctx.envelope, { schoolId } = ctx.actor;
-  return r.readBrief(id, (file) => deps.fileToText(ctx.env, file, correlationId, schoolId),
-    (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => deps.readBriefText(ctx.env, text, tz, correlationId, schoolId, original));
+  return r.readBrief(id, (file) => deps.fileToText(ctx.env, file, correlationId, schoolId), (input) => deps.readBrief(ctx.env, input, tz, correlationId, schoolId));
 }
 
 async function summary(ctx: IntentCtx, r: Repo, b: Brief, lead = "") {

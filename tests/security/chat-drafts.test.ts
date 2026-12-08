@@ -25,11 +25,13 @@ beforeEach(() => {
   deps.classify = async () => ({ result: { intent: intent as never, confidence: 0.95, entities: { classRef, dueAt, assignmentRef: assignmentRef ?? (intent === "cancel_assignment" ? "Fractions" : undefined) }, missing: [], rationale: "" }, alternatives: [], decision: "act", warnings: [], promptVersion: "t", model: "t" });
   // The brief's first read: a title and no due date. An answer "Due: ..." reads as Friday, or yesterday for "last week".
   deps.fileToText = async (_env, file) => { fileText(file.mime); return "Fractions practice, due Friday"; };
-  deps.readBriefText = async (_env, text, _tz, _c, _s, original) => {
-    read(text, original?.mime);
+  const fake = (text: string, mime?: string) => {
+    read(text, mime);
     const due = text.startsWith("Due:") ? (/last week/.test(text) ? new Date(Date.now() - 86_400_000).toISOString() : FRIDAY) : null;
     return { fields: { title: f("Fractions practice"), subject: f("Maths"), dueAt: f(due), instructions: f("Q1 to Q10"), classRef: f(null) }, ambiguities: [], injection: [], promptVersion: "t", model: "t" } as never;
   };
+  deps.readBriefText = async (_env, text) => fake(text); // a date answer
+  deps.readBrief = async (_env, input) => fake(input.text, input.original?.mime); // the brief itself
   deps.handle = async () => {};
 });
 afterEach(() => { Object.assign(deps, original); vi.unstubAllGlobals(); });

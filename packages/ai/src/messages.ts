@@ -208,7 +208,7 @@ const ROLES = new Set(["admin", "teacher", "student", "guardian", "agent", "syst
 // Audit actions are written by every seat, and some were built from user input (fixed at the source in #16).
 // Only these exact actions reach the model or the timeline: the can() actions, plus what the Worker writes
 // directly. Anything else shows as "an action", never as its text.
-const KNOWN_ACTIONS = new Set<string>([
+export const KNOWN_ACTIONS = new Set<string>([
   ...ACTIONS,
   "school.register", "invite.create", "invite.redeem", "demo.request", "idempotency.finish", "persona.switch",
   "class.create", "class.add_teacher", "building.create", "building.update", "building.delete",
@@ -219,6 +219,10 @@ const KNOWN_ACTIONS = new Set<string>([
   "send_failure", "model_failure", "dlq.retry",
   "tracker.history", "tracker.location_ignored", "tracker.location_opt_in", "demo.reset",
   "attendance.teacher.leave", "cover.cancel", "lesson.open",
+  "document.upload", "document.extract", "me.locale", "translations.read",
+  "brief.create", "brief.read", "brief.update", "brief.approve", "brief.reject",
+  "assignment.announced", "assignment.reschedule", "group.save", "reminder.run",
+  "invite.revoke", "invite.accept", "student.move", "class.remove_teacher", "coordinator.grades", "user.role",
 ]);
 const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.

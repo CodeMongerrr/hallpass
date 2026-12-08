@@ -1,7 +1,7 @@
 // Insight batch: a model call only when the evidence moved (3 new items, or any change after a day), never over the
 // school's daily ceiling, never with another school's data, and no names or ids in what the model sees.
 import { beforeEach, describe, expect, it } from "vitest";
-import { createHarness, fakeClient, type ModelRequest } from "../../packages/ai/src";
+import { createHarness, fakeClient, ModelNotConfigured, type ModelRequest } from "../../packages/ai/src";
 import { insightBatch, INSIGHT_DAILY_CEILING_USD } from "../../apps/app/worker/jobs/insights";
 import { makeEnv, seed } from "./harness";
 import { db as makeDb } from "../../packages/db/src";
@@ -36,7 +36,8 @@ describe("insight batch", () => {
     expect(await insightBatch(h.env, NOW + 15 * 60_000, harness())).toMatchObject({ refreshed: 0 });
     expect(calls).toHaveLength(1);
     // the model sees labels, not names or ids, and nothing from school B
-    expect(calls[0]!.user).not.toMatch(/Kid1|st1|d1|stuB|Riya/);
+    // Whole words only: a hash in the prompt can contain "d1" or "st1" by chance.
+    expect(calls[0]!.user).not.toMatch(/\bKid1\b|\bst1\b|\bd1\b|stuB|Riya/);
     expect(h.sql(`SELECT assignment_id, school_id FROM assignment_insights`)).toEqual([{ assignment_id: "asgA", school_id: "schA" }]);
   });
 
@@ -60,6 +61,18 @@ describe("insight batch", () => {
     const r = await insightBatch(h.env, NOW, harness());
     expect(r).toMatchObject({ refreshed: 0, overBudget: ["schA"] });
     expect(calls).toHaveLength(0);
+  });
+
+  it("a school over the overall model cap is skipped, and the schools after it still refresh", async () => {
+    for (const n of [1, 2, 3]) doubt(`d${n}`, "schA", `st${n}`, "asgA", "Q3?");
+    for (const n of [1, 2, 3]) doubt(`b${n}`, "schB", "stuB", "asgB", "Q2?");
+    const capped = createHarness(h.env as never, { client: fakeClient((req) => {
+      if (req.schoolId === "schA") throw new ModelNotConfigured("cap", { reason: "daily_cap" });
+      calls.push(req); return { summary: "Some students are stuck.", groups: [] };
+    }) });
+    const r = await insightBatch(h.env, NOW, capped);
+    expect(r).toMatchObject({ refreshed: 1, overBudget: ["schA"] });
+    expect(calls.map((c) => c.schoolId)).toEqual(["schB"]);
   });
 
   // Regression (#81, #95): the hash the batch stores is the one Backend's "stale" check computes.

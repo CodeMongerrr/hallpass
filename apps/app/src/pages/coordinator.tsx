@@ -53,7 +53,7 @@ export function CoordOverview() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <Tile to="/coordinator/teachers" label="Teachers away today" value={mineAway.length} hint={mineAway.map((t) => t.name).join(", ") || "everyone in"} alert={mineAway.length > 0} />
         <Tile to="/coordinator/teachers/map#cover" label="Periods without cover" value={uncovered.length} hint={uncovered.length ? "plan cover now" : "all covered"} alert={uncovered.length > 0} />
-        <Tile to="/coordinator/classes" label="Classes" value={classes.length} hint={`${teachers.length} teachers`} />
+        <Tile to="/coordinator/classes" label="Classes" value={classes.length} hint={`${plural(teachers.length, "teacher")}`} />
       </div>
       {uncovered.length > 0 && (
         <section className="mt-6 rounded-lg border-2 border-pen bg-white p-5 shadow-slip" aria-labelledby="uncovered-h">
@@ -120,7 +120,7 @@ export function CoordClasses() {
               <li key={c.id} className={cx("rounded-lg border-2 p-5 shadow-slip", hit.length ? "border-pen bg-pen-soft" : "border-ink bg-white")}>
                 <p className="text-sm text-ink-2">{c.grade}</p>
                 <h2 className="font-display text-3xl font-black">{c.name}</h2>
-                <p className="mt-2 text-sm">{c.studentCount} students · {c.teacherIds.length} teachers</p>
+                <p className="mt-2 text-sm">{plural(c.studentCount, "student")} · {plural(c.teacherIds.length, "teacher")}</p>
                 {hit.length > 0
                   ? <p className="mt-2 font-semibold text-pen">{hit.length} period{hit.length > 1 ? "s" : ""} today without a teacher: {hit.map((u) => u.start).join(", ")}</p>
                   : <p className="mt-2 text-sm text-ink-2">Every period covered today.</p>}
