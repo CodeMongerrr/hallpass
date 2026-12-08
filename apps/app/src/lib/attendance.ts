@@ -4,7 +4,7 @@ import type { AttendanceRow, AttendanceStatus } from "../mocks/types";
 /** Newest row per (subject, date): corrections win, history stays. */
 export function currentByDay(rows: AttendanceRow[], subjectId: string) {
   const m = new Map<string, AttendanceRow>();
-  for (const r of rows) if (r.subjectId === subjectId) { const cur = m.get(r.date); if (!cur || r.createdAt > cur.createdAt) m.set(r.date, r); }
+  for (const r of rows) if (r.subjectId === subjectId) { const cur = m.get(r.date); if (!cur || r.at > cur.at) m.set(r.date, r); }
   return m;
 }
 export const currentOn = (rows: AttendanceRow[], subjectId: string, date: string) => currentByDay(rows, subjectId).get(date);
@@ -20,9 +20,9 @@ export function percentPresent(rows: AttendanceRow[], subjectId: string, from: s
   return counted ? Math.round((attended / counted) * 100) : null;
 }
 
-export const FLAG_BELOW = 75; // percent over the period
+export const FLAG_BELOW = 85; // percent over the period, the server's default (policy attendanceMinPercent)
 export const FLAG_STREAK = 3; // absences in a row
-/** Why a student needs a look, or null: below 75% over the period, or absent on the last 3 marked days. */
+/** Demo only (the server sends concerns): below 85% over the period, or absent on the last 3 marked days. */
 export function flagReason(rows: AttendanceRow[], subjectId: string, from: string, to: string): string | null {
   const pct = percentPresent(rows, subjectId, from, to);
   const recent = [...currentByDay(rows, subjectId).entries()].filter(([d]) => d >= from && d <= to).sort(([a], [b]) => b.localeCompare(a)).slice(0, FLAG_STREAK);

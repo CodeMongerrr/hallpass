@@ -78,11 +78,16 @@ export type StoreEvent =
 // GET /ops/dead item (Distributed Systems): messages that used up their retries.
 export type DeadItem = { kind: "inbound" | "outbox"; id: string; status: "failed" | "dead"; attempts: number; error: string; correlationId: string; at: string };
 
-// Attendance (plan decision 2): one append-only table, two subjects. A correction is a new row that supersedes
-// the old one; the current value is the newest row per (subject, date).
-// shortcut: mirrors the planned table until Backend publishes the attendance types in worker/api/types.ts.
+// Attendance: Backend's types from be/attendance (apps/app/worker/api/types.ts), copied until that merges;
+// then import them from there. One append-only record per change; reads return the current row per day.
 export type AttendanceStatus = "present" | "absent" | "late" | "leave";
-export type AttendanceRow = {
-  id: string; subjectKind: "student" | "teacher"; subjectId: string; classId?: string; date: string; // YYYY-MM-DD, school time
-  status: AttendanceStatus; note?: string; markedBy: string; source: "web" | "chat" | "import"; supersedesId?: string; createdAt: number;
+export type AttendanceRecord = {
+  id: string; subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null;
+  date: string; status: AttendanceStatus; note: string | null; markedBy: string; source: "web" | "chat" | "import"; at: string;
+  supersedesId: string | null; // set when this row corrected an earlier one
 };
+export type AttendanceRow = AttendanceRecord;
+export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[] };
+export type MarkTeachersReq = { date: string; entries: { teacherId: string; status: AttendanceStatus; note?: string }[] };
+export type MarkRes = { written: number; unchanged: number; coverOpened: number; correlationId: string };
+export type AttendanceConcern = { subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null; reasons: ("low_percent" | "absent_streak")[]; percent: number | null; streak: number };
