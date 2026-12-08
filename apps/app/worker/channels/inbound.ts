@@ -104,6 +104,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (cmd === "/start" && e.chat.type === "private") { await onStart(env, e, who, args[0], reply); return true; }
   if (e.channel === "discord" && cmd === "/link") { await onStart(env, e, who, args[0], reply); return true; } // Discord /link = invite code
   if (cmd === "/link" && e.chat.type === "group") { await onLink(env, e, who, args[0], cc, reply); return true; }
+  if (cmd === "/as") { await onAs(env, e, args[0], meta, reply); return true; }
   if (e.channel === "discord" && cmd === "/hallpass") { await onHallpass(env, e, who, args[0], meta, reply); return true; }
 
   if (!who) {
@@ -357,6 +358,17 @@ async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Arra
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.byteLength; }
   return out;
+}
+
+// /as <persona>: dev-only role switch for testing with a few real accounts. On Discord, roles follow at once so
+// channel visibility matches the persona.
+async function onAs(env: Env, e: Envelope, persona: string | undefined, meta: Meta, reply: Reply) {
+  if ((env as { ENVIRONMENT?: string }).ENVIRONMENT !== "dev") return reply("Persona switching is only available in development.");
+  if (!persona) return reply("Use /as teacher, /as student, /as parent, /as admin, or /as me to switch back.");
+  const r = await deps.switchPersona(env, { channel: e.channel, channelUserId: e.from.channelUserId, persona: persona.toLowerCase() });
+  if (!r.ok) return reply(`Can't switch: ${r.reason}.`);
+  if (meta.discord?.guildId) await syncRoles(env, meta.discord.guildId);
+  return reply(`You are now ${r.name} (${r.role}). Send /as me to switch back.`);
 }
 
 // /hallpass setup | sync: a linked Hallpass admin who is also a Discord server admin.

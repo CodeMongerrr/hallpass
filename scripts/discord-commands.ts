@@ -20,6 +20,7 @@ export const COMMANDS = [
   { name: "cover", description: "Report an absence (teachers)", options: [opt("when", "today, tomorrow or a date", STRING, false)] },
   { name: "digest", description: "This week for your child (parents)" },
   { name: "quiet", description: "Pause messages for a while (parents)", options: [opt("days", "How many days", STRING, false)] },
+  { name: "as", description: "Dev only: act as a test persona", options: [opt("persona", "teacher, student, parent, admin or me")] },
   { name: "link", description: "Link your Hallpass account with an invite code", options: [opt("code", "The code your school sent you")] },
   { name: "hallpass", description: "Server admin", default_member_permissions: "8", dm_permission: false,
     options: [{ name: "setup", description: "Build channels and roles from Hallpass classes", type: SUB }, { name: "sync", description: "Reapply roles from Hallpass", type: SUB }] },

@@ -246,3 +246,29 @@ describe("review fixes", () => {
     expect(h.sql(`SELECT status, json_extract(payload, '$.token') AS t FROM outbox`)[0]).toEqual({ status: "sent", t: null });
   });
 });
+
+describe("/as persona switch", () => {
+  it("is refused unless ENVIRONMENT is dev, and never reaches the switch", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    const sw = vi.fn();
+    deps.switchPersona = async (...a) => { sw(...a); return { ok: true, userId: "tchA", role: "teacher", name: "T" }; };
+    await run(await signed(command("as1", "801", "GA", "as", [{ type: 3, name: "persona", value: "admin" }])));
+    expect(sw).not.toHaveBeenCalled();
+    expect(JSON.parse(h.sql(`SELECT payload FROM outbox`)[0].payload).text).toMatch(/only available in development/);
+  });
+
+  it("in dev, switches and re-applies Discord roles so visibility follows the persona", async () => {
+    (h.env as any).ENVIRONMENT = "dev";
+    h.sql(`UPDATE discord_guilds SET layout = ? WHERE guild_id = 'GA'`, JSON.stringify({ "role:teacher": "R_T", "role:student:clsA": "R_S", "role:teacher:clsA": "R_TA", "role:unverified": "R_U" }));
+    const g: FakeGuild = { roles: [], channels: [], members: [{ user: { id: "801" }, roles: ["R_S"] }] };
+    fakeDiscord(g);
+    deps.switchPersona = async (env, a) => {
+      // what Backend's switch does: point the link at the persona, keep the real user
+      await env.DB.prepare(`UPDATE channel_identities SET user_id = 'tchA' WHERE channel = ? AND channel_user_id = ?`).bind(a.channel, a.channelUserId).run();
+      return { ok: true, userId: "tchA", role: "teacher", name: "Teacher A" };
+    };
+    await run(await signed(command("as2", "801", "GA", "as", [{ type: 3, name: "persona", value: "Teacher" }])));
+    expect(g.members[0]!.roles.sort()).toEqual(["R_T", "R_TA"]);
+    expect(JSON.parse(h.sql(`SELECT payload FROM outbox`)[0].payload).text).toMatch(/now Teacher A \(teacher\)/);
+  });
+});

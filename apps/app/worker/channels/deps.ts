@@ -34,6 +34,11 @@ export const deps = {
   // Backend seat (Better Auth): who is calling. Default: nobody, so /live and /ops refuse.
   session: async (_req: Request, _env: Env): Promise<Session | null> => null,
 
+  // Backend seat (dev only): point this chat account at a seeded persona ("teacher", "student", "parent", "admin",
+  // or "me" to switch back). Returns who it is now, or a reason it refused. Backend audits and refuses outside dev.
+  switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string }): Promise<{ ok: true; userId: string; role: string; name: string } | { ok: false; reason: string }> =>
+    ({ ok: false, reason: "persona switch not available" }),
+
   // AI seat: document -> proposal payload for ParseDocument.
   extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {
     throw new Error("no extractor wired");

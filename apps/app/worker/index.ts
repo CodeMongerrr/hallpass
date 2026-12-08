@@ -4,7 +4,7 @@ import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
-import { syncAllGuilds } from "./channels/discord-guild";
+import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
 import { processInbound, retryable } from "./channels/inbound";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
@@ -78,6 +78,15 @@ app.post("/ops/run", async (c) => {
   if (job === "briefing" || job === "all") out.briefing = await morningBriefing(c.env, now, true, schoolId);
   if (job === "checkins" || job === "all") out.checkins = await expireCheckins(c.env, now);
   return c.json(out);
+});
+
+// Discord server build and role sync without a slash command: POST /ops/discord/setup?guild=<id>[&school=<id>]
+app.post("/ops/discord/setup", async (c) => {
+  const { userId, schoolId } = await opsActor(c);
+  const guild = c.req.query("guild") ?? "";
+  if (!schoolId || !/^\d{5,25}$/.test(guild)) throw new ValidationError("school_and_guild_required");
+  const setup = await setupGuild(c.env, guild, schoolId, userId);
+  return c.json({ setup, sync: await syncRoles(c.env, guild) });
 });
 
 // Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
