@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { SettingsTabs } from "./channels";
 import { ReminderRunPanel } from "./reminders";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
@@ -172,7 +173,7 @@ export function OpsHeader() {
   return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/activity", "Activity"], ["/admin/operations/tracker", "Staff map"]]} label="Operations sections" /></>;
 }
 function SettingsHeader() {
-  return <PageHeader title="Settings" />; // tabs come with a second settings page
+  return <><PageHeader title="Settings" /><SettingsTabs /></>;
 }
 
 export function AdminOperations() {
