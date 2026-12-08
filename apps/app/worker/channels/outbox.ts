@@ -13,6 +13,8 @@ export type OutPayload =
   | { kind: "followup"; token: string; text: string; buttons?: Button[][] }; // Discord interaction reply, ephemeral
 
 export type OutboxMsg = { outboxId: string };
+// A template parameter may not hold new lines, tabs or more than 4 spaces in a row.
+export const oneLine = (t: string) => t.replace(/\s*\n+\s*/g, " · ").replace(/\t/g, " ").replace(/ {5,}/g, "    ").slice(0, 1000);
 
 export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET, undefined, env.TELEGRAM_BOT_USERNAME);
 export const wa = (env: Env) => new WhatsApp(env.WHATSAPP_TOKEN ?? "", env.WHATSAPP_PHONE_NUMBER_ID ?? "", env.WHATSAPP_APP_SECRET ?? "", env.WHATSAPP_VERIFY_TOKEN ?? "");
@@ -100,8 +102,11 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
     else if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
     else if (p.kind === "text" && row.channel === "whatsapp" && !(await inWindow(env, row.chat_id))) {
       // Outside the 24 h window Meta refuses free text: send the template, or fail clearly (never silently drop).
-      if (!p.template) throw new ProviderError("whatsapp", 400, "outside_24h_window: no template for this message");
-      providerId = (await wa(env).sendTemplate(row.chat_id, p.template)).providerMessageId;
+      // The school's approved update template carries the message as its one parameter (Meta: one line, 1024 max).
+      const fallback = env.WHATSAPP_TEMPLATE ? { name: env.WHATSAPP_TEMPLATE, lang: env.WHATSAPP_TEMPLATE_LANG ?? "en", params: [oneLine(p.text)] } : null;
+      const template = p.template ?? fallback;
+      if (!template) throw new ProviderError("whatsapp", 400, "outside_24h_window: no template for this message");
+      providerId = (await wa(env).sendTemplate(row.chat_id, template)).providerMessageId;
     }
     else if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
     else await api.deleteMessage(row.chat_id, p.messageId);

@@ -7,7 +7,7 @@ import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
-import { HINT, myWork, status } from "./commands";
+import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
@@ -180,6 +180,16 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const actor = await loadActor(env, who);
   // Fixed commands answer privately (a work list never lands in a class group) and never go to the classifier.
   const fixed = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/)[0] : undefined;
+  if (fixed === "/channels") {
+    const m = await channelsMenu(env, actor, { channel: e.channel, id: e.from.channelUserId });
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "route") {
+    const r = await onRoute(env, actor, { channel: e.channel, id: e.from.channelUserId }, e.button.choice, e.correlationId);
+    await reply(r.text, { dm: true, buttons: r.buttons });
+    return true;
+  }
   if (fixed === "/mywork" || fixed === "/status") {
     await reply(fixed === "/mywork" ? await myWork(env, actor) : await status(env, actor), { dm: true });
     return true;
