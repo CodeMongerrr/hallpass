@@ -1,6 +1,7 @@
 // Owner: Backend. Domain tables. Every table carries school_id; D1 has no row-level
 // security, so tenancy is enforced by the scoped repo in apps/app/worker/api/repo.ts.
-import { sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
 
 const id = () => text("id").primaryKey();
 const schoolId = () => text("school_id").notNull();
@@ -114,6 +115,15 @@ export const policies = sqliteTable("policies", {
   quietStart: text("quiet_start").notNull().default("21:00"), quietEnd: text("quiet_end").notNull().default("07:00"),
   // Teacher tracking runs only inside duty hours (school time); outside them positions are not served.
   dutyStart: text("duty_start").notNull().default("07:30"), dutyEnd: text("duty_end").notNull().default("15:30"),
+  // Attendance concerns: under this percent over this many days, or this many absences in a row.
+  attendanceMinPercent: integer("attendance_min_percent").notNull().default(75),
+  attendanceWindowDays: integer("attendance_window_days").notNull().default(30),
+  attendanceAbsentStreak: integer("attendance_absent_streak").notNull().default(3),
+  // Read by the channel layer and AI: minutes after a slot ends before the "was it completed?" prompt, the
+  // languages parents may choose, and the school's daily spend ceiling for model calls.
+  lessonPromptMinutes: integer("lesson_prompt_minutes").notNull().default(5),
+  parentLanguages: text("parent_languages", { mode: "json" }).$type<string[]>().notNull().default(sql`'["en","hi"]'`),
+  aiDailyCapUsd: real("ai_daily_cap_usd").notNull().default(1),
   ladder: text("ladder", { mode: "json" }).notNull(), // escalation steps, see blueprint
   channels: text("channels", { mode: "json" }).notNull(),
   approvals: text("approvals", { mode: "json" }).notNull(),
@@ -195,3 +205,20 @@ export const idempotencyKeys = sqliteTable("idempotency_keys", {
   response: text("response"),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("idem_pk").on(t.scope, t.route, t.key), index("idem_created").on(t.createdAt)]);
+
+// Attendance for students and teachers, append-only. A correction supersedes the row before it; the current value
+// is the row nothing supersedes. The two unique indexes keep that unambiguous when two people mark at once.
+export const attendance = sqliteTable("attendance", {
+  id: id(), schoolId: schoolId(),
+  subjectKind: text("subject_kind", { enum: ["student", "teacher"] }).notNull(), subjectId: text("subject_id").notNull(),
+  classId: text("class_id"), date: text("date").notNull(), // YYYY-MM-DD, school time
+  status: text("status", { enum: ["present", "absent", "late", "leave"] }).notNull(), note: text("note"),
+  markedBy: text("marked_by").notNull(), source: text("source", { enum: ["web", "chat", "import"] }).notNull(),
+  supersedesId: text("supersedes_id"), createdAt: createdAt(),
+}, (t) => [
+  index("att_subject_date").on(t.schoolId, t.subjectKind, t.subjectId, t.date),
+  index("att_school_date").on(t.schoolId, t.date),
+  uniqueIndex("att_one_successor").on(t.supersedesId),
+  uniqueIndex("att_one_first").on(t.schoolId, t.subjectKind, t.subjectId, t.date).where(sql`supersedes_id is null`),
+]);
+

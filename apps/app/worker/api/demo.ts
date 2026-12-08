@@ -28,7 +28,7 @@ export async function resetDemoSchool(d1: D1Database, correlationId: string) {
     d1.prepare(`DELETE FROM assignment_targets WHERE assignment_id IN (SELECT id FROM assignments WHERE school_id = ?)`).bind(DEMO),
     d1.prepare(`DELETE FROM student_group_members WHERE group_id IN (SELECT id FROM student_groups WHERE school_id = ?)`).bind(DEMO),
     ...["feedback", "submissions", "work_items", "assignments", "student_groups", "cover_requests", "teacher_checkins", "timetable_slots",
-      "student_guardians", "teacher_classes", "coordinator_scopes", "students", "invites"].map(inDemo),
+      "student_guardians", "teacher_classes", "coordinator_scopes", "students", "invites", "attendance"].map(inDemo),
     // Seeded work items keep their ids (wi_*), so their reminder decisions are cleared too, or a same-day re-run
     // of the demo would find every reminder already decided. Never any other row.
     d1.prepare(`DELETE FROM reminder_decisions WHERE school_id = ? AND substr(work_item_id, 1, 3) = 'wi_'`).bind(DEMO),
