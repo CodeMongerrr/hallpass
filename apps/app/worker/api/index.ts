@@ -7,6 +7,7 @@ import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 
@@ -157,7 +158,10 @@ api.use("*", async (c, next) => {
     correlationId: c.get("correlationId"), files: c.env.FILES,
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
-      try { c.executionCtx.waitUntil(p); } catch { /* no execution context in tests */ }
+      // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
+      const a = e.type === "assignment.changed" && e.state === "published"
+        ? announceAssignment(c.env, actor.schoolId, e.assignmentId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+      try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
   }));
   await next();
@@ -330,6 +334,43 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 // ---------- classroom understanding ----------
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+
+// ---------- briefs ----------
+// Text comes from the cached document extract (Workers AI once per file); the harness reads the brief's fields from
+// it, passed in as plain text so nothing is converted twice. Document text is only ever data for the parser.
+function briefReader(c: C) {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
+  const extract = async (text: string) => {
+    const timezone = (await c.var.repo.me()).school.timezone;
+    const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+    return h.extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  };
+  return (id: string) => c.var.repo.readBrief(id, convert, extract);
+}
+// Runs after the response where the platform allows it, so an upload returns at once; the brief shows "reading".
+const inBackground = (c: C, p: Promise<unknown>) => {
+  const done = p.catch((e) => console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "brief.read", outcome: "error", error: String(e).slice(0, 200) })));
+  try { c.executionCtx.waitUntil(done); } catch { return done; } // no execution context in tests: wait for it
+};
+const briefField = z.string().max(20_000).nullable();
+api.post("/briefs", async (c) => {
+  const r = await body(c, z.object({ classId: id, documentId: id.optional(), text: z.string().max(20_000).optional() }));
+  const b = await c.var.repo.createBrief(r);
+  await inBackground(c, briefReader(c)(b.id));
+  return c.json(b, 201);
+});
+api.get("/briefs", async (c) => c.json(await c.var.repo.listBriefs(z.object({ classId: id.optional(), state: z.enum(["reading", "needs_input", "ready", "published", "failed", "rejected", "expired"]).optional() }).parse(c.req.query()))));
+api.get("/briefs/:id", async (c) => c.json(await c.var.repo.getBrief(param(c, "id"))));
+api.post("/briefs/:id/read", async (c) => c.json(await briefReader(c)(param(c, "id"))));
+api.patch("/briefs/:id", async (c) => c.json(await c.var.repo.updateBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), values: z.object({ title: briefField, subject: briefField, dueAt: briefField, instructions: briefField }).partial(),
+})))));
+api.post("/briefs/:id/approve", async (c) => c.json(await c.var.repo.approveBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  audienceHash: z.string().max(128).optional(),
+})))));
+api.post("/briefs/:id/reject", async (c) => c.json(await c.var.repo.rejectBrief(param(c, "id"))));
 
 // ---------- documents and extracts ----------
 api.post("/classes/:id/documents", async (c) => {

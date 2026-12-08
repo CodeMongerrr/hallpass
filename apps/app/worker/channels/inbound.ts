@@ -7,6 +7,7 @@ import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
+import { HINT, myWork, status } from "./commands";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
 import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
@@ -176,7 +177,18 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   }
 
   const actor = await loadActor(env, who);
-  const ctx: IntentCtx = { env, envelope: e, actor, reply };
+  // Fixed commands answer privately (a work list never lands in a class group) and never go to the classifier.
+  const fixed = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/)[0] : undefined;
+  if (fixed === "/mywork" || fixed === "/status") {
+    await reply(fixed === "/mywork" ? await myWork(env, actor) : await status(env, actor), { dm: true });
+    return true;
+  }
+  // Spoken to directly: a private chat, a Discord command (its "thinking..." waits for an answer), or a Discord
+  // message the Gateway passed on (only mentions of and replies to the bot are). Class chatter gets no "didn't catch that".
+  let replied = false;
+  const answer: Reply = (t, o) => { replied = true; return reply(t, o); };
+  const addressed = e.chat.type === "private" || !!ixToken || e.channel === "discord";
+  const ctx: IntentCtx = { env, envelope: e, actor, reply: answer, addressed };
   if (cc && e.chat.topicId) {
     const a = await env.DB.prepare(`SELECT id FROM assignments WHERE school_id = ? AND class_id = ? AND telegram_topic_id = ?`).bind(cc.schoolId, cc.classId, e.chat.topicId).first<{ id: string }>();
     if (a) ctx.topicAssignmentId = a.id;
@@ -229,6 +241,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   }
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   await deps.handle(dmCtx, c.result, c);
+  // A Discord command always gets an answer, or it stays on "thinking..." for good.
+  if (ixToken && !replied) await reply(`Done. ${HINT[who.role]}`);
   return true;
 }
 
@@ -338,7 +352,7 @@ async function tooManyAttempts(env: Env, e: Envelope) {
 export const hashCode = (code: string) => sha256Hex(new TextEncoder().encode(code.trim().toUpperCase()));
 
 async function onStart(env: Env, e: Envelope, who: Identity | null, code: string | undefined, reply: Reply) {
-  if (who && !(who.role === "guardian" && code)) return reply(`You're already linked as a ${who.role}. Try /mywork.`);
+  if (who && !(who.role === "guardian" && code)) return reply(`You're already linked as ${MENU_LABEL[who.role]}. Send /menu to see what you can do.`);
   if (!code) return reply(`Welcome to Hallpass. Open the invite link your teacher or school sent you, or send /start <code>.`);
   if (await tooManyAttempts(env, e)) return reply("Too many tries. Wait an hour and use the exact link you were sent.");
   const now = Date.now();
@@ -354,7 +368,7 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
     ? await env.DB.prepare(`SELECT id, user_id AS userId, name FROM students WHERE id = ? AND school_id = ?`).bind(inv.studentId, inv.schoolId).first<{ id: string; userId: string | null; name: string }>()
     : null;
   if (inv.role !== "teacher" && !student) return reply("That code doesn't work. Ask for a new one.");
-  if (who && (inv.role !== "guardian" || who.schoolId !== inv.schoolId)) return reply(`You're already linked as a ${who.role}. Try /mywork.`);
+  if (who && (inv.role !== "guardian" || who.schoolId !== inv.schoolId)) return reply(`You're already linked as ${MENU_LABEL[who.role]}. Send /menu to see what you can do.`);
   const userId = who?.userId ?? (inv.role === "student" && student?.userId ? student.userId : crypto.randomUUID());
   const newUser = !who && !(inv.role === "student" && student?.userId);
   const name = inv.role === "student" ? student!.name : (e.from.displayName ?? inv.role);

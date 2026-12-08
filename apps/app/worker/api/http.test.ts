@@ -98,12 +98,15 @@ describe("Idempotency-Key", SLOW, () => {
       return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": key, "content-length": "200" }, body: form });
     };
     // Bodies go into the failure messages: this test has failed rarely under full-suite load, cause not yet seen.
+    // Each body is read exactly once, into a variable, and reused in the failure messages.
     const first = await send();
-    expect(first.status, await first.clone().text()).toBe(201);
+    const firstBody = await first.text();
+    expect(first.status, firstBody).toBe(201);
     const again = await send();
-    expect(again.status, await again.clone().text()).toBe(201);
-    expect(again.headers.get("idempotent-replayed"), `${again.status} ${await again.clone().text()}`).toBe("true");
-    expect(await again.json()).toEqual(await first.json());
+    const againBody = await again.text();
+    expect(again.status, againBody).toBe(201);
+    expect(again.headers.get("idempotent-replayed"), `${again.status} ${againBody}`).toBe("true");
+    expect(againBody).toBe(firstBody);
     expect(await env.d1.prepare("SELECT count(*) AS n FROM submissions WHERE work_item_id = 'wi_riya_fr'").first()).toEqual({ n: 1 });
   });
 
@@ -125,10 +128,12 @@ describe("Idempotency-Key", SLOW, () => {
     const body = { schoolName: "Idem School", adminName: "Head", email: "idem@new.test", password: "longenough1", turnstileToken: "x" };
     const text = JSON.stringify(body);
     const send = () => call("/register", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "reg-key-0001", "content-length": String(text.length) }, body: text });
+    // Each body is read once, straight after its request.
     const first = await send();
+    const firstBody = await first.text();
     const again = await send();
     expect(again.status).toBe(201);
-    expect(await again.json()).toEqual(await first.json());
+    expect(await again.text()).toBe(firstBody);
     expect(await env.d1.prepare("SELECT count(*) AS n FROM schools WHERE name = 'Idem School'").first()).toEqual({ n: 1 });
   });
 
@@ -470,3 +475,17 @@ describe("assignment audience", { timeout: 45_000 }, () => { // three scrypt sig
     expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: "Empty", studentIds: [] })).status).toBe(400);
   });
 });
+describe("briefs over HTTP", SLOW, () => {
+  it("reads a pasted brief through the harness and leaves it for review, never published", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const text = JSON.stringify({ classId: "cls_7b", text: "Fractions worksheet for 7-B. Do Q1 to Q10. Hand in by Friday." });
+    const r = await call("/briefs", { method: "POST", headers: { cookie, "content-type": "application/json", "content-length": String(text.length) }, body: text });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    const b = (await (await call(`/briefs/${id}`, { headers: { cookie } })).json()) as { state: string; classId: string; assignmentId: string | null };
+    expect(["needs_input", "ready", "failed"]).toContain(b.state);
+    expect(b).toMatchObject({ classId: "cls_7b", assignmentId: null });
+    expect((await call(`/briefs/${id}`, { headers: { cookie: await signIn("das@hallpass.test") } })).status).toBe(403);
+  });
+});
+

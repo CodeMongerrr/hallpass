@@ -263,3 +263,20 @@ export const documentExtracts = sqliteTable("document_extracts", {
   extractorVersion: text("extractor_version").notNull(), createdAt: createdAt(),
 }, (t) => [index("doc_extracts_sha").on(t.schoolId, t.sha256)]);
 
+// A teacher's brief on its way to an assignment (#66). The model's reading (parsed) is kept apart from what the
+// teacher set (values); publish takes values first. version counts every change, so an approval made on an older
+// screen is refused. The class is chosen by the teacher, never read from the document.
+export const briefs = sqliteTable("briefs", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), authorId: text("author_id").notNull(),
+  documentId: text("document_id"), pastedText: text("pasted_text"),
+  state: text("state", { enum: ["reading", "needs_input", "ready", "published", "failed", "rejected", "expired"] }).notNull().default("reading"),
+  failure: text("failure", { enum: ["unreadable", "transient"] }),
+  parsed: text("parsed", { mode: "json" }), // { fields, injection, promptVersion, model }
+  ambiguities: text("ambiguities", { mode: "json" }).$type<{ field: string; reason: string; question: string; quote?: string }[]>(),
+  values: text("values", { mode: "json" }).$type<Record<string, unknown>>().notNull().default(sql`'{}'`),
+  version: integer("version").notNull().default(1),
+  assignmentId: text("assignment_id"),
+  readStartedAt: integer("read_started_at", { mode: "timestamp_ms" }),
+  createdAt: createdAt(), updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [index("briefs_class_state").on(t.schoolId, t.classId, t.state)]);
+
