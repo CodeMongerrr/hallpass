@@ -49,18 +49,34 @@ const ASK_WORDS = /\b(code|link|pay|payment|fee|fees|money|bank|account|call|rep
 const ASK_CONTEXT = /\b(you|your|me|us|now|here|number)\b/iu;
 // the same in Hindi: "send", "share", "click", "call", "tell" with "you", "your", "now", "here" or "number"
 const ASK_WORDS_HI = /भेजें|भेजो|भेज दें|शेयर|क्लिक|कॉल|बताएं|बताओ|मैसेज/gu;
-const ASK_CONTEXT_HI = /आप|अपना|अपने|अभी|यहाँ|यहां|नंबर|मुझे|मुझसे|हमें/u;
+const ASK_CONTEXT_HI = /आप|अपना|अपने|अभी|यहाँ|यहां|नंबर|मुझे|मुझसे|हमें|फोन|फ़ोन/u;
 const asksForSomething = (s: string) => {
   const n = s.match(ASK_WORDS)?.length ?? 0;
   const h = s.match(ASK_WORDS_HI)?.length ?? 0;
   return n >= 2 || (n === 1 && ASK_CONTEXT.test(s)) || h >= 2 || (h === 1 && ASK_CONTEXT_HI.test(s));
 };
-// Grades never reach a parent through a digest.
-export const GRADE_WORDS = /\b(grades?|marks|score[sd]?|percent|fail(ed|ing)?|pass(ed)?|rank(ed)?|topper|weak)\b|%|अंक|नंबर|ग्रेड|फेल|प्रतिशत|ಅಂಕ|ಗ್ರೇಡ್|ಫೇಲ್|மதிப்பெண்|கிரேடு|தோல்வி/iu;
+// Grades never reach a parent through a digest. Indic words match whole words only ("अंक" is marks, "अंकगणित" is
+// arithmetic).
+export const GRADE_WORDS = /\b(grades?|marks|score[sd]?|percent|fail(ed|ing)?|pass(ed)?|rank(ed)?|topper|weak)\b|%|(?<![\p{L}\p{M}])(?:अंक|नंबर|ग्रेड|फेल|प्रतिशत|ಅಂಕ|ಗ್ರೇಡ್|ಫೇಲ್|மதிப்பெண்|கிரேடு|தோல்வி)(?![\p{L}\p{M}])/iu;
 
-// Characters a title may contain: Latin or Devanagari letters and digits, spaces and plain punctuation. Hindi has
-// its own credential, score and spelled-digit checks above; a Kannada or Tamil title still becomes
-// "an assignment" until it has the same (issue #10 follow-up).
+// Devanagari words a title may use: school subjects, kinds of work and connectives. A block-list for free Hindi
+// text keeps leaking (spellings, lookalikes, synonyms), so a title with any other Devanagari word becomes
+// "an assignment". Add words here as real titles need them.
+const HINDI_TITLE_WORDS = new Set((
+  "गणित अंकगणित बीजगणित ज्यामिति विज्ञान भौतिकी रसायन जीवविज्ञान हिंदी हिन्दी अंग्रेज़ी अंग्रेजी संस्कृत उर्दू इतिहास भूगोल नागरिकशास्त्र " +
+  "अर्थशास्त्र पर्यावरण सामाजिक अध्ययन कंप्यूटर कला संगीत खेल शारीरिक शिक्षा " +
+  "अध्याय पाठ प्रश्न प्रश्नोत्तर उत्तर अभ्यास कार्य गृहकार्य परियोजना प्रोजेक्ट निबंध कविता कहानी पत्र लेखन व्याकरण शब्द वाक्य अनुच्छेद " +
+  "सारांश चित्र मानचित्र नक्शा प्रयोग प्रयोगशाला रिपोर्ट सूची तालिका पुनरावृत्ति दोहराव तैयारी पठन वाचन श्रुतलेख " +
+  "भिन्न दशमलव संख्या संख्याएँ संख्याएं समीकरण क्षेत्रफल परिमाप आयतन कोण त्रिभुज वृत्त रेखा ग्राफ़ ग्राफ " +
+  "पौधे पौधा पशु जल पानी वायु हवा मिट्टी ऊर्जा प्रकाश ध्वनि बल गति भोजन स्वास्थ्य शरीर पृथ्वी सौरमंडल मौसम जलवायु " +
+  "नदियाँ नदियां नदी पर्वत देश राज्य भारत " +
+  "भाग पहला दूसरा तीसरा चौथा पाँचवाँ नया पुराना छोटा बड़ा सरल " +
+  "के का की को में पर से और तथा या एवं हेतु लिए"
+).split(" "));
+const hindiWordsKnown = (t: string) => (t.match(/[\p{L}\p{M}]+/gu) ?? []).filter((w) => /\p{Script=Devanagari}/u.test(w)).every((w) => HINDI_TITLE_WORDS.has(w));
+
+// Characters a title may contain: Latin or Devanagari letters and digits, spaces and plain punctuation. A Kannada
+// or Tamil title still becomes "an assignment" until it gets the same vocabulary.
 const TITLE_CHARS = /^[\p{Script=Latin}\p{Script=Devanagari}0-9\u0964\u0965 ,.:;'"&()!?+-]+$/u;
 
 // Titles that look risky but are school topics ("Pin diagram of a circuit", "Login page design", "A B C song").
@@ -73,8 +89,10 @@ const excuse = (s: string) => s.replace(SAFE_PHRASES, (m) => m.replace(/\b(pin|l
 const joinFragments = (s: string) => s.replace(/(?<![\p{L}\p{N}])\p{L}{1,2}(?:\s+\p{L}{1,2}(?![\p{L}\p{N}]))+/gu, (m) => m.replace(/\s+/g, ""));
 // Hindi spelling variants ("ओटिपी", "ओ टि पी", "पास्वर्ड"): fold short and long vowel signs, drop the virama and
 // spaces, then look for the folded credential words
-const foldHi = (s: string) => s.replace(/\u093f/g, "\u0940").replace(/\u0941/g, "\u0942").replace(/[\u094d\s.]/g, "");
-const CREDENTIAL_HI = new RegExp(["ओटीपी", "पासवर्ड", "पासकोड", "पिन", "कोड", "लिंक", "यूपीआई", "पेटीएम", "लॉगिन", "व्हाट्सएप", "पेमेंट", "ट्रांसफर"].map(foldHi).join("|"), "u");
+const foldHi = (s: string) => s.replace(/[\u0912\u0914]/g, "\u0913").replace(/\u093f/g, "\u0940").replace(/\u0941/g, "\u0942")
+  .replace(/[\u094d\u0902\u0901\ua8e0-\ua8ff\s.\-\u0964\u0965|,:;]/g, ""); // ऒ/औ read as ओ; virama, anusvara, separators go
+const CREDENTIAL_HI = new RegExp(["ओटीपी", "पासवर्ड", "पासकोड", "पिन", "कोड", "लिंक", "यूपीआई", "पेटीएम", "लॉगिन", "व्हाट्सएप", "वाट्सएप", "व्हाट्सऐप",
+  "पेमेंट", "ट्रांसफर", "पैसा", "पैसे", "राशि", "रुपये", "रुपए", "गूगलपे", "फोनपे", "क्यूआर", "स्कैन", "डॉटकॉम", "डॉटइन", "बैंक", "खाता"].map(foldHi).join("|"), "u");
 // one word in two scripts ("ओTP"), or a one- or two-letter Latin fragment beside a Devanagari word ("O टीपी"),
 // is a disguise, not a title
 const MIXED_WORD = /(?=\S*\p{Script=Latin})(?=\S*\p{Script=Devanagari})\S+|(?<!\p{L})\p{Script=Latin}{1,2}\s+\p{Script=Devanagari}|\p{Script=Devanagari}\p{M}*\s+\p{Script=Latin}{1,2}(?!\p{L})/u;
@@ -102,9 +120,9 @@ function cap(s: string, max: number): string {
 export function cleanLabel(s: string | null | undefined, max: number, blocked: string[] = []): string | null {
   if (!s) return null;
   const t = normalize(s).replace(/\s+/g, " ").trim();
-  if (!t || !TITLE_CHARS.test(t) || risky(excuse(t))) return null;
+  if (!t || !TITLE_CHARS.test(t) || !hindiWordsKnown(t) || risky(excuse(t))) return null;
   // a title naming a classmate ("Help Priya with her notes") is replaced, like any other risky title
-  const words = new Set(t.toLowerCase().match(/\p{L}+/gu) ?? []);
+  const words = new Set(t.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
   if (blocked.some((w) => words.has(w))) return null;
   const digits = t.match(/\p{Nd}/gu)?.length ?? 0;
   if (digits > 4 || /\p{Nd}{4,}/u.test(t)) return null;
@@ -138,7 +156,7 @@ export function cleanNote(n: string | null | undefined, known: string[], classma
 
 // Classmates' name words to block, minus this child's own words and names that are everyday English words.
 export function classmateWords(classmates: string[], child: Set<string>): string[] {
-  return [...new Set(classmates.flatMap((c) => normalize(c).toLowerCase().match(/\p{L}+/gu) ?? []))]
+  return [...new Set(classmates.flatMap((c) => normalize(c).toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []))]
     .filter((w) => w.length > 1 && !child.has(w) && !NAME_WORDS.has(w));
 }
 

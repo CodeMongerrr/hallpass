@@ -84,7 +84,7 @@ export function digestFacts(d: DigestInput) {
   const w = WORDS[lang];
   const fmt = dateFormat(lang, d.timezone);
   const child = cleanLabel(d.childName, 40) ?? "";
-  const blocked = classmateWords(d.classmates, new Set(child.toLowerCase().match(/\p{L}+/gu) ?? []));
+  const blocked = classmateWords(d.classmates, new Set(child.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []));
   const items = d.items
     .filter((i) => !Number.isNaN(Date.parse(i.dueAt))) // a bad date drops that item, never the whole digest
     .map((i) => {
@@ -135,7 +135,7 @@ const mentions = (text: string, title: string) =>
 
 // classmates stay out of the facts (they would count as known words) but no draft may name one, in any case.
 export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: string[]) {
-  const others = classmateWords(classmates, new Set(f.child.toLowerCase().match(/\p{L}+/gu) ?? []));
+  const others = classmateWords(classmates, new Set(f.child.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []));
   return (raw: string): string[] => {
     const text = normalize(raw); // lookalike letters and invisible characters cannot hide a word from the checks
     const out: string[] = [];
@@ -147,7 +147,7 @@ export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: strin
     }
     const stray = rest.match(SCRIPT_OUTSIDE[f.lang]);
     if (stray) out.push(`script: ${stray[0]}`);
-    const words = new Set(text.toLowerCase().match(/\p{L}+/gu) ?? []);
+    const words = new Set(text.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
     for (const o of others) if (words.has(o)) out.push(`classmate: ${o}`);
     const g = text.match(GRADE_WORDS);
     if (g) out.push(g[0]);

@@ -448,7 +448,11 @@ describe("messages", () => {
     for (const t of ["Login page: enter your OTP", "OT P", "O TP please", "Share the O TP"]) expect(cleanLabel(t, 80), t).toBeNull();
     expect(unsafeForParents("send the o_t_p now").length).toBeGreaterThan(0);
     // Devanagari titles are kept, with Hindi credential, score and spelled-digit checks (#10)
-    for (const t of ["भिन्न अभ्यास", "अध्याय ४ के प्रश्न", "कविता: वह शक्ति हमें दो दयानिधे"]) expect(cleanLabel(t, 80), t).toBe(t);
+    for (const t of ["भिन्न अभ्यास", "अध्याय ४ के प्रश्न", "अंकगणित अभ्यास", "पौधे और जल: परियोजना", "Chapter 5: भिन्न"]) expect(cleanLabel(t, 80), t).toBe(t);
+    // Devanagari words must come from the school vocabulary; anything else is the stand-in (red-team on #26)
+    for (const t of ["कविता: वह शक्ति हमें दो दयानिधे", "ओ - टी - पी", "ओ। टी। पी", "ऒटीपी", "औटीपी", "ओंटीपी", "पैसा जमा करें", "राशि भेजें", "गूगल पे करें",
+      "फोनपे", "क्यूआर स्कैन करें", "वाट्सएप करें", "स्कूल डॉट कॉम", "मुझे फोन करें", "अठारह में से पच्चीस", "प्रिया के साथ अभ्यास"]) expect(cleanLabel(t, 80), t).toBeNull();
+    for (const t of ["ओ - टी - पी भेजें", "गूगल पे से राशि भेजें"]) expect(unsafeForParents(t).length, t).toBeGreaterThan(0);
     for (const t of ["कोड भेजें", "अपना पिन बताएं", "टेस्ट १८ में से २५", "टेस्ट १८ मे से २५", "नौ आठ सात छह पाँच", "बैंक खाता", "अभी यहाँ क्लिक करें",
       "कृपया रुपये ट्रांसफर करें", "रुपए जमा करें", "पेमेंट करें", "व्हाट्सएप करें", "फ़ीस जमा करें", "ओ़टीपी", "ओटिपी", "ओ टि पी", "पास्वर्ड", "ओTP", "O टीपी", "मुझे कॉल करें"]) {
       expect(cleanLabel(t, 80), t).toBeNull();
@@ -518,8 +522,10 @@ describe("messages", () => {
     const check = digestCheck(f, []);
     expect(check(`Ravi has भिन्न अभ्यास overdue, due ${f.items[0]!.due}.`)).toEqual([]);
     expect(check(`Ravi has भिन्न अभ्यास overdue, due ${f.items[0]!.due}. प्रिया भी.`)[0]).toMatch(/^script:/);
-    const g = digestFacts({ language: "en", childName: "Ravi", classmates: [], now, items: [{ title: "क", dueAt: "2026-12-10T17:00:00+05:30", state: "assigned" }] });
-    expect(digestCheck(g, [])(`Ravi has क overdue, due ${g.items[0]!.due}. ककक`)[0]).toMatch(/^script:/);
+    const hi = digestFacts({ language: "hi", childName: "Meera", classmates: ["प्रिया शर्मा"], now, items: [{ title: "भिन्न अभ्यास", dueAt: "2026-12-10T17:00:00+05:30", state: "assigned" }] });
+    expect(digestCheck(hi, ["प्रिया शर्मा"])(`Meera: भिन्न अभ्यास, प्रिया भी।`)).toContain("classmate: प्रिया"); // names split at vowel signs before
+    const g = digestFacts({ language: "en", childName: "Ravi", classmates: [], now, items: [{ title: "गणित", dueAt: "2026-12-10T17:00:00+05:30", state: "assigned" }] });
+    expect(digestCheck(g, [])(`Ravi has गणित overdue, due ${g.items[0]!.due}. गणितगणित`)[0]).toMatch(/^script:/);
   });
   it("sends the template when the model is down", async () => {
     const down = fakeClient(() => { throw new Error("503"); });
