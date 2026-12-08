@@ -652,7 +652,7 @@ api.post("/doubt-groups", async (c) => c.json(await c.var.repo.groupDoubts(await
 const attStatus = z.enum(["present", "absent", "late", "leave"]);
 const note = z.string().trim().max(300).optional();
 api.post("/attendance/students", async (c) => c.json(await c.var.repo.markStudents(await body(c, z.object({
-  classId: id, date, status: attStatus.optional(), exceptions: z.array(z.object({ studentId: id, status: attStatus, note })).max(200).optional(),
+  classId: id, date, status: attStatus.optional(), exceptions: z.array(z.object({ studentId: id, status: attStatus, note })).max(200).optional(), only: z.boolean().optional(),
 }))), 201));
 api.post("/attendance/teachers", async (c) => c.json(await c.var.repo.markTeachers(await body(c, z.object({
   date, entries: z.array(z.object({ teacherId: id, status: attStatus, note })).min(1).max(200),
@@ -670,5 +670,6 @@ api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.re
 api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
 api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
 api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
+api.post("/cover/:id/respond", async (c) => c.json(await c.var.repo.respondCover(param(c, "id"), await body(c, z.object({ accept: z.boolean(), reason: z.string().max(200).optional() })))));
 api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
 
