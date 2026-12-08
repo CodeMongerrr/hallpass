@@ -89,12 +89,13 @@ describe("Idempotency-Key", SLOW, () => {
     return { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text };
   };
 
-  it("replays a repeated submission instead of storing it twice", async () => {
+  it("replays a repeated submission instead of storing it twice", { timeout: 40_000 }, async () => {
     const cookie = await signIn("riya@hallpass.test");
+    const key = `sub-${crypto.randomUUID()}`; // unique per run
     const send = () => {
       const form = new FormData();
       form.set("text", "my answers");
-      return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": "sub-key-0001", "content-length": "200" }, body: form });
+      return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": key, "content-length": "200" }, body: form });
     };
     // Bodies go into the failure messages: this test has failed rarely under full-suite load, cause not yet seen.
     const first = await send();
@@ -222,6 +223,45 @@ describe("why did this happen", SLOW, () => {
     const cid = reg.headers.get("x-correlation-id")!;
     const admin = await signIn("admin@hallpass.test");
     expect((await call(`/trace/${cid}/why`, { headers: { cookie: admin } })).status).toBe(404);
+  });
+});
+
+describe("parent language and translations", SLOW, () => {
+  const post = (cookie: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    return call("/translations", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: text });
+  };
+
+  it("lets a user pick one of the school's languages", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const patch = (locale: string) => call("/me", { method: "PATCH", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ locale }) });
+    expect((await patch("hi")).status).toBe(204);
+    expect(((await (await call("/me", { headers: { cookie } })).json()) as Me).user.locale).toBe("hi");
+    expect((await patch("fr")).status).toBe(400); // not one of the school's languages
+  });
+
+  it("translates only values on the parent's own children's pages, by reference", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const r = await post(cookie, { locale: "hi", refs: [
+      { kind: "assignment", id: "asg_fractions" }, // Riya's
+      { kind: "assignment", id: "asg_algebra" }, // Meera's
+      { kind: "assignment", id: "asg_ratios" }, // a draft: no child has it
+      { kind: "feedback", id: "fb_riya_dec" }, // guardians never see feedback text
+      { kind: "assignment", id: "nope" },
+    ] });
+    expect(r.status).toBe(200);
+    const out = (await r.json()) as Record<string, string>;
+    expect(Object.keys(out).sort()).toEqual(["assignment:asg_algebra", "assignment:asg_fractions"]);
+    expect(Object.values(out).every((v) => typeof v === "string" && v.length > 0)).toBe(true);
+    expect((await post(await signIn("rao@hallpass.test"), { locale: "hi", refs: [{ kind: "assignment", id: "asg_fractions" }] })).status).toBe(403);
+  });
+
+  it("returns the English for English, and once the school's daily AI cap is spent", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const refs = [{ kind: "assignment", id: "asg_fractions" }];
+    expect(await (await post(cookie, { locale: "en", refs })).json()).toEqual({ "assignment:asg_fractions": "Fractions worksheet" });
+    await env.d1.prepare("INSERT INTO ai_runs (id, school_id, correlation_id, task, model, prompt_version, cost_usd, ok, cache_hit, at) VALUES ('run1', 'sch_demo', 'c', 'translate', 'm', 'v', 5, 1, 0, ?)").bind(Date.now()).run();
+    expect(await (await post(cookie, { locale: "hi", refs })).json()).toEqual({ "assignment:asg_fractions": "Fractions worksheet" });
   });
 });
 
