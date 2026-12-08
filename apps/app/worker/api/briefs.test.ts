@@ -91,12 +91,17 @@ describe("briefs", () => {
     expect(broken).toMatchObject({ state: "failed", failure: "unreadable" });
     const busy = await T7().readBrief(b.id, convert, async () => { throw new UpstreamError("model down"); });
     expect(busy).toMatchObject({ state: "failed", failure: "transient" });
-    const scan = async () => ({ ...(await clear()), ambiguities: [{ field: "instructions", reason: "poor_scan", question: "Too blurry." }] });
+    const scan = async () => ({ ...(await clear()), quality: { poorScan: true } });
     expect(await T7().readBrief(b.id, convert, scan)).toMatchObject({ state: "failed", failure: "unreadable" });
-    let seen: { mime: string; bytes: ArrayBuffer } | undefined;
-    expect(await T7().readBrief(b.id, convert, async (_text, original) => { seen = original; return clear(); })).toMatchObject({ state: "ready", failure: null });
-    expect(seen?.mime).toBe("application/pdf"); // the reader gets the PDF itself, not only its converted text
-    expect(new TextDecoder().decode(seen!.bytes)).toBe("%PDF-1.7 scanned brief");
+    let seen: { pasted: boolean; classLabel: string; original?: { mime: string; bytes: ArrayBuffer } } | undefined;
+    expect(await T7().readBrief(b.id, convert, async (input) => { seen = input; return clear(); })).toMatchObject({ state: "ready", failure: null });
+    expect(seen).toMatchObject({ pasted: false, classLabel: "7-B", original: { mime: "application/pdf" } }); // the PDF itself, and the class the teacher picked
+    expect(new TextDecoder().decode(seen!.original!.bytes)).toBe("%PDF-1.7 scanned brief");
+    // The parser's own reading: the deadline it resolved, and the text its quotes point into (a scan's transcript).
+    const parsed = async () => ({ ...(await unclear()), ambiguities: [], text: "Fractions worksheet. Due 15 January.", dueAt: { iso: DUE } });
+    const read = await T7().readBrief(b.id, convert, parsed);
+    expect(read).toMatchObject({ state: "ready", fields: { dueAt: { suggested: DUE } } });
+    expect((await T7().getBrief(b.id)).source).toBe("Fractions worksheet. Due 15 January.");
     await expect(T7().createBrief({ classId: "c8a", documentId: doc.id })).rejects.toThrow(ForbiddenError);
   });
 
