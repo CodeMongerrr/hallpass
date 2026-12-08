@@ -8,6 +8,11 @@ const API = "https://discord.com/api/v10";
 export const DISCORD_MAX_SKEW_S = 300; // interactions older than this are replays
 export const PERM = { ADMINISTRATOR: 1n << 3n, MANAGE_MESSAGES: 1n << 13n, VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, SEND_MESSAGES_IN_THREADS: 1n << 38n, CONNECT: 1n << 20n, READ_MESSAGE_HISTORY: 1n << 16n, CREATE_PUBLIC_THREADS: 1n << 35n };
 export const IX = { PING: 1, COMMAND: 2, COMPONENT: 3, AUTOCOMPLETE: 4, MODAL: 5 } as const;
+export const STUCK_MODAL = "stuck";
+// The answer to "/stuck" with nothing typed: a small form instead of a free-text option to remember.
+export const stuckModal = () => ({ type: 9, data: { custom_id: STUCK_MODAL, title: "Tell your teacher", components: [{ type: 1, components: [
+  { type: 4, custom_id: "what", label: "What are you stuck on?", style: 2, required: true, max_length: 1000, placeholder: "e.g. Q3 of the ratios worksheet" },
+] }] } });
 const EPHEMERAL = 64;
 
 // token: interaction token (slash commands, buttons); absent for chat messages read from the Gateway.
@@ -95,10 +100,16 @@ export class Discord {
       return { envelope, media, discord };
     }
     if (i.type === IX.COMPONENT) {
-      const m = /^p:([^:]+):(.+)$/.exec(i.data?.custom_id ?? "");
+      // a select menu carries the chosen option's value; a button its custom_id
+      const m = /^p:([^:]+):(.+)$/.exec(i.data?.component_type === 3 ? String(i.data?.values?.[0] ?? "") : (i.data?.custom_id ?? ""));
       if (!m) return null;
       const envelope: Envelope = { ...base, kind: "button", button: { proposalId: m[1]!, choice: m[2]! }, replyToMessageId: i.message?.id };
       return { envelope, discord };
+    }
+    // The /stuck modal: its answer is the doubt, as if typed after /stuck.
+    if (i.data?.custom_id === STUCK_MODAL) {
+      const what = (i.data?.components ?? []).flatMap((row: any) => row.components ?? []).find((c: any) => c.custom_id === "what")?.value;
+      return { envelope: { ...base, kind: "command", text: `/stuck ${String(what ?? "").slice(0, 1000)}`.trim() }, discord };
     }
     // Modal: every text input joined, labelled by its custom_id.
     const fields = (i.data?.components ?? []).flatMap((row: any) => row.components ?? []).map((c: any) => `${c.custom_id}: ${c.value ?? ""}`);
@@ -134,7 +145,12 @@ export class Discord {
     return type === IX.COMPONENT ? { type: 6 } : { type: 5, data: { flags: EPHEMERAL } };
   }
 
+  // Over 5 choices (Discord's row limit) becomes one select menu; otherwise rows of buttons.
   private components(buttons: OutMessage["buttons"]) {
+    const choices = (buttons ?? []).flat().filter((b): b is Extract<NonNullable<OutMessage["buttons"]>[number][number], { id: string }> => "id" in b);
+    if (choices.length > 5 && choices.length === (buttons ?? []).flat().length) {
+      return [{ type: 1, components: [{ type: 3, custom_id: "p:select", placeholder: "Choose…", options: choices.slice(0, 25).map((b) => ({ label: b.label.slice(0, 100), value: b.id.slice(0, 100) })) }] }];
+    }
     return buttons?.map((row) => ({ type: 1, components: row.map((b) => ("url" in b ? { type: 2, style: 5, label: b.label, url: b.url } : { type: 2, style: b.id.endsWith(":reject") ? 4 : 1, label: b.label, custom_id: b.id })) }));
   }
 
