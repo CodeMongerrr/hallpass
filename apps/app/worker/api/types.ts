@@ -12,6 +12,7 @@ export type ApiError = { type: string; title: string; status: number; code: "val
 // response with header `idempotent-replayed: true`; the same key with a different body is 422
 // (code "idempotency_key_reused"); a repeat while the first is still running is 409.
 // A replayed /register returns the body but no new session cookie.
+// 400/403 answers are replayed too: after fixing a request, send it with a new key.
 
 // ---------- auth ----------
 // Better Auth handles these natively (cookie session):
