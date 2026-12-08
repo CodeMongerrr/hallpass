@@ -58,7 +58,7 @@ export async function generate(
       });
       const text = out.data.trim();
       // an empty draft "adds" nothing, so it must fail here rather than pass the checks
-      let unsupported = text ? [...ungrounded(text, facts, opts.latin ?? "capitalized"), ...(opts.check?.(text) ?? [])] : ["empty draft"];
+      let unsupported = text ? [...ungrounded(text, facts, opts.latin ?? "capitalized"), ...assumptions(text, facts), ...(opts.check?.(text) ?? [])] : ["empty draft"];
       if (!unsupported.length && opts.verify) {
         stopIfLate();
         const v = await client.complete({
@@ -90,6 +90,18 @@ export async function generate(
   }
   if (opts.template) return { text: opts.template(), source: "template", grounded: true, unsupported: last?.unsupported ?? [], promptVersion: prompts.version, model: last?.model ?? "none" };
   return last!;
+}
+
+// Gender and reassurance the facts never give (issue #32). A word passes only if the facts contain it, e.g. a
+// teacher's note that says "she". Hindi marks gender mostly through verb endings, which a word list can't check:
+// the v5 prompt and the second-pass check cover that.
+const GENDERED = /\b(he|him|his|himself|she|her|hers|herself|son|daughter|boy|girl)\b|(?<![\p{L}\p{M}])(?:ಅವನು|ಅವನ|ಅವನಿಗೆ|ಅವನನ್ನು|ಅವಳು|ಅವಳ|ಅವಳಿಗೆ|ಅವಳನ್ನು|அவன்|அவனுக்கு|அவனை|அவனது|அவள்|அவளுக்கு|அவளை|அவளது|बेटा|बेटी|लड़का|लड़की)(?![\p{L}\p{M}])/giu;
+const REASSURANCE = /\b(?:everything(?: else)? (?:is |are )?(?:going |looks? )?(?:fine|well|good|great|ok(?:ay)?)|all (?:is )?(?:good|well|fine)|nothing (?:else )?to worry|no need to worry|(?:is|are) doing (?:well|great|fine|good)|on track|keep it up)\b|सब(?: कुछ)? ठीक|चिंता (?:की|करने की) (?:कोई )?(?:बात|ज़रूरत|जरूरत) नहीं|अच्छा कर रह|ಎಲ್ಲವೂ ಚೆನ್ನಾಗಿ|ಚಿಂತಿಸಬೇಕಿಲ್ಲ|எல்லாம் நன்றாக|கவலைப்பட வேண்டாம்/giu;
+export function assumptions(text: string, facts: string): string[] {
+  // whole words only: "he" must not count as given just because the facts contain "the"
+  const given = ` ${(facts.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []).join(" ")} `;
+  const found = [...(text.match(GENDERED) ?? []), ...(text.match(REASSURANCE) ?? [])].map((w) => w.toLowerCase());
+  return [...new Set(found.filter((w) => !given.includes(` ${(w.match(/[\p{L}\p{M}]+/gu) ?? []).join(" ")} `)))];
 }
 
 // Words a message may use without them being in the input: sentence starters and plain connectives.
