@@ -13,6 +13,7 @@ import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
+import { useAttempts } from "../lib/submissions";
 import { resolve, targets, type Audience } from "../lib/audience";
 import { saveGroup, useAudiencePreview, useGroups } from "../lib/groups";
 import { AudiencePicker, StudentChecklist } from "../ui/AudiencePicker";
@@ -316,38 +317,21 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
   );
 }
 
-/** Real mode: the work item's attempts with their feedback, reloaded whenever the school reloads. */
-function useRealSubmissions(workItemId: string, syncAt: number | null) {
-  const [data, setData] = useState<{ subs: Submission[] | null; feedback: Feedback[]; error: ApiProblem | null }>({ subs: null, feedback: [], error: null });
-  useEffect(() => {
-    if (DEMO || !workItemId) return;
-    let live = true;
-    remote.submissions(workItemId).then((list) => {
-      if (!live) return;
-      const kind = (mime: string | null): Submission["kind"] => (!mime ? "text" : mime.startsWith("image/") ? "photo" : mime.startsWith("audio/") ? "voice" : "pdf");
-      setData({
-        subs: list.map((x) => ({ id: x.id, workItemId: x.workItemId, attempt: x.attempt, at: Date.parse(x.createdAt), kind: kind(x.mime), text: x.text ?? undefined, fileKey: x.fileKey ?? undefined })),
-        feedback: list.flatMap((x) => x.feedback.map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, at: Date.parse(f.createdAt) }))),
-        error: null,
-      });
-    }, (e) => live && setData({ subs: null, feedback: [], error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the submission.", 0, "internal") }));
-    return () => { live = false; };
-  }, [workItemId, syncAt]);
-  return data;
-}
-
 export function TeacherSubmission() {
   const { id } = useParams();
   const s = useStore();
   const w = s.workItems.find((x) => x.id === id);
   const [body, setBody] = useState("");
   const m = useMutation(write(remote.giveFeedback, actions.giveFeedback));
-  const real = useRealSubmissions(id ?? "", s.sync.at);
+  const real = useAttempts(id ?? "", s.sync.at);
+  const [pickedAttempt, setPickedAttempt] = useState<number | null>(null);
   if (!w) return <Empty title="Not found" />;
   const st = s.students.find((x) => x.id === w.studentId)!, a = s.assignments.find((x) => x.id === w.assignmentId)!;
   const allSubs = DEMO ? s.submissions : real.subs ?? [], allFb = DEMO ? s.feedback : real.feedback;
   const subs = allSubs.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
   const latest = subs[0];
+  // The latest attempt by default; earlier ones on request. Feedback always answers the latest.
+  const shown = subs.find((x) => x.attempt === pickedAttempt) ?? latest;
   const history = subs.flatMap((sub) => allFb.filter((f) => f.submissionId === sub.id).map((f) => ({ f, sub })));
   if (!DEMO && real.error) return <ProblemNotice problem={real.error} />;
   if (!DEMO && !real.subs) return <p aria-busy="true" className="text-ink-2">Loading the submission…</p>;
@@ -357,12 +341,19 @@ export function TeacherSubmission() {
       <PageHeader kicker={`${a.subject} · ${a.title}`} title={st.name}><StatePill state={w.state} /></PageHeader>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.3fr_1fr]">
         <Card className="p-5">
-          {!latest ? <Empty title="Nothing handed in yet" /> : (
+          {!shown ? <Empty title="Nothing handed in yet" /> : (
             <>
-              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {latest.attempt} · {latest.kind} · {ago(latest.at)}{latest.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
-              {(latest.fileName || latest.fileKey) && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{latest.kind === "photo" ? "IMG" : latest.kind === "voice" ? "AUD" : "PDF"}</span>{latest.fileKey ? <a className="font-semibold underline" href={`/api/files/${encodeURIComponent(latest.fileKey)}`}>Download the file</a> : <span className="font-semibold">{latest.fileName}</span>}</div>}
-              {latest.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{latest.transcript}</p></div>}
-              {latest.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{latest.text}</p>}
+              {subs.length > 1 && (
+                <div role="tablist" aria-label="Attempts" className="mb-3 flex flex-wrap gap-1">
+                  {[...subs].reverse().map((x) => <button key={x.id} type="button" role="tab" aria-selected={x === shown} onClick={() => setPickedAttempt(x.attempt)}
+                    className={cx("min-h-11 rounded-md border-2 border-ink px-3 text-sm font-semibold", x === shown ? "bg-ink text-bus" : "bg-white hover:bg-bus-soft")}>Attempt {x.attempt}{x === latest ? " (latest)" : ""}</button>)}
+                </div>
+              )}
+              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {shown.attempt} · {shown.kind} · {ago(shown.at)}{shown.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
+              {(shown.fileName || shown.fileKey) && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{shown.kind === "photo" ? "IMG" : shown.kind === "voice" ? "AUD" : "PDF"}</span>{shown.fileKey ? <a className="font-semibold underline" href={`/api/files/${encodeURIComponent(shown.fileKey)}`}>Download the file</a> : <span className="font-semibold">{shown.fileName}</span>}</div>}
+              {shown.kind === "voice" && shown.fileKey && <audio controls preload="none" src={`/api/files/${encodeURIComponent(shown.fileKey)}`} className="mt-3 w-full" aria-label={`Voice note, attempt ${shown.attempt}`} />}
+              {shown.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{shown.transcript}</p></div>}
+              {shown.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{shown.text}</p>}
             </>
           )}
           {history.length > 0 && (

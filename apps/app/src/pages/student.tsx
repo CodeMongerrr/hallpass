@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
 import { remote } from "../lib/remote";
 import { ClassNotes } from "./lessons";
 import { DEMO, api, useMutation } from "../lib/api";
-import type { DayChange, DayChanges } from "../../worker/api/types";
+import type { DayChange, DayChanges, TranscribeRes } from "../../worker/api/types";
+import type { Feedback, Submission } from "../mocks/types";
+import { useAttempts } from "../lib/submissions";
 
 import { ago, dayAround, minuteOf, schoolDate, schoolMinute, toMin } from "../lib/tracker";
 import { todayWeekday, useSchedule } from "./student-schedule";
@@ -243,60 +245,168 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
   );
 }
 
-type Kind = "text" | "photo" | "pdf";
+type Kind = "photo" | "pdf" | "voice" | "text";
+const MAX_MB = 20;
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(n < 1024 * 1024 ? 2 : 1)} MB`;
+
+/** Record a voice note; the words come back to edit, and the recording itself is handed in too. */
+function VoiceHandIn({ onDone }: { onDone: (file: File, transcript: string | null) => void }) {
+  const [state, setState] = useState<"idle" | "recording" | "working">("idle");
+  const [note, setNote] = useState("");
+  const rec = useRef<MediaRecorder | null>(null);
+  if (typeof MediaRecorder === "undefined") return <p className="text-sm text-ink-2">This browser can't record. Send a voice note to @hallpass_aibot in Telegram instead.</p>;
+  const start = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [], r = new MediaRecorder(stream);
+      r.ondataavailable = (e) => chunks.push(e.data);
+      r.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setState("working");
+        const type = r.mimeType || "audio/webm";
+        const file = new File(chunks, `voice-note.${type.includes("mp4") ? "m4a" : "webm"}`, { type });
+        let words: string | null = null;
+        try {
+          const form = new FormData(); form.append("file", file);
+          words = DEMO ? "In the poster I showed the sun, then grass, then a rabbit and a fox." : (await api<TranscribeRes>("/api/doubts/transcribe", { method: "POST", body: form })).text || null;
+        } catch { setNote("I couldn't write down what you said, but your recording will still be handed in."); }
+        onDone(file, words); setState("idle");
+      };
+      rec.current = r; r.start(); setState("recording"); setNote("");
+    } catch { setNote("Hallpass can't use the microphone here. Choose a file or type it instead."); }
+  };
+  return (
+    <div className="space-y-2 rounded-md border-2 border-dashed border-ink bg-paper p-6 text-center">
+      {state === "recording" ? <Button type="button" tone="pen" onClick={() => rec.current?.stop()}>Stop recording</Button>
+        : <Button type="button" tone="ghost" disabled={state === "working"} onClick={() => void start()}>{state === "working" ? "Writing it down…" : "Record a voice note"}</Button>}
+      <p role="status" className="text-sm text-ink-2">{state === "recording" ? "Recording… say your answer." : note}</p>
+    </div>
+  );
+}
+
+/** What each attempt is now, in the words the student and teacher both see. */
+function attemptStatus(sub: Submission, fb: Feedback | undefined, latest: boolean) {
+  if (fb?.decision === "revision") return { text: "Revision requested", tone: "pen" as const };
+  if (fb?.decision === "complete") return { text: "Done", tone: "go" as const };
+  return latest ? { text: "Awaiting feedback", tone: "bus" as const } : { text: "Received", tone: "plain" as const };
+}
+
 export function StudentSubmit() {
-  const { workId } = useParams();
+  const { workId = "" } = useParams();
+  const [params] = useSearchParams();
   const s = useStore();
   const [kind, setKind] = useState<Kind>("photo");
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [sent, setSent] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [receipt, setReceipt] = useState<{ attempt: number; at: number } | null>(null);
+  useEffect(() => { if (!file) return setPreview(null); const u = URL.createObjectURL(file); setPreview(u); return () => URL.revokeObjectURL(u); }, [file]);
   const m = useMutation(write(
-    (k, id: string, sub: { kind: Kind; text?: string; file?: File | null }) => remote.submitWork(k, id, sub),
+    (k, id: string, sub: { kind: Kind; text?: string; file?: File | null }) => remote.submitWork(k, id, sub, (sent, total) => setProgress(sent / total)),
     (id: string, sub: { kind: Kind; text?: string; file?: File | null }) => actions.submitWork(id, { kind: sub.kind, text: sub.text, fileName: sub.file?.name }),
   ));
+  const real = useAttempts(workId, s.sync.at);
   const w = s.workItems.find((x) => x.id === workId);
-  if (!w) return <Empty title="Not found" />;
+  if (!w) return <Empty title="Not found">This work isn't yours, or it has been removed.</Empty>;
   const a = s.assignments.find((x) => x.id === w.assignmentId)!;
-  if (sent) return (
-    <>
-      <PageHeader title="Handed in" />
-      <Card className="bg-go-soft p-5" as="div">
-        <p className="text-lg">Got it. <strong>{a.title}</strong> is with {a.subject === "Science" ? "Ms. Rao" : "your teacher"}{file ? <>: <span className="font-mono">{file.name}</span></> : ""}.</p>
-        <p className="mt-1 text-sm text-ink-2">{a.dueAt < Date.now() ? "It was after the due time, so it's marked late." : "On time."} You'll hear back in Telegram.</p>
-        <LinkButton to="/student" className="mt-4">Back to my work</LinkButton>
-      </Card>
-    </>
-  );
+  const subs = (DEMO ? s.submissions.filter((x) => x.workItemId === w.id) : real.subs ?? []).slice().sort((x, y) => y.attempt - x.attempt);
+  const fbs = DEMO ? s.feedback : real.feedback;
+  const fbFor = (id: string) => fbs.filter((f) => f.submissionId === id).sort((x, y) => y.at - x.at)[0];
+  const done = w.state === "completed";
+  const lastFb = subs[0] && fbFor(subs[0].id);
+  const tooBig = !!file && file.size > MAX_MB * 1024 * 1024;
+  const ready = kind === "text" ? !!text.trim() : !!file && !tooBig;
+  const send = async () => {
+    setProgress(file ? 0 : null);
+    const ok = await m.run(w.id, kind === "text" ? { kind, text } : { kind, file, text: kind === "voice" && text.trim() ? text.trim() : undefined });
+    setProgress(null);
+    if (ok) { setReceipt({ attempt: (subs[0]?.attempt ?? 0) + 1, at: Date.now() }); setFile(null); setText(""); }
+  };
+  const focus = Number(params.get("attempt")) || null;
+
   return (
     <>
-      <p className="mb-2"><Link to="/student" className="inline-flex items-center text-sm underline">← My work</Link></p>
-      <PageHeader kicker={`${a.subject} · due ${fmtDue(a.dueAt)}`} title={a.title} />
+      <p className="mb-2"><Link to="/student" className="inline-flex min-h-11 items-center text-sm underline">← My work</Link></p>
+      <PageHeader kicker={`${a.subject} · due ${fmtDue(a.dueAt)}`} title={a.title}><StatePill state={w.state} /></PageHeader>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1.2fr]">
-        <Card className="h-fit p-5" as="div"><h2 className="font-mono text-xs uppercase tracking-wider text-ink-2">What to do</h2><p className="mt-2">{a.instructions || "See the brief in your class group topic."}</p></Card>
-        <Card className="p-5">
-          <div role="tablist" aria-label="How to hand in" className="mb-4 grid grid-cols-3 gap-1 rounded-md border-2 border-ink p-1">
-            {(["photo", "pdf", "text"] as const).map((k) => (
-              <button key={k} role="tab" aria-selected={kind === k} onClick={() => { setKind(k); setFile(null); }} className={cx("rounded px-2 py-2 font-semibold", kind === k ? "bg-ink text-bus" : "hover:bg-bus-soft")}>
-                {{ photo: "Photo", pdf: "File", text: "Type it" }[k]}
-              </button>
-            ))}
-          </div>
-          <form onSubmit={async (e) => { e.preventDefault(); if (await m.run(w.id, kind === "text" ? { kind, text } : { kind, file })) setSent(true); }} className="space-y-4">
-            {kind === "text" ? (
-              <Field label="Your answer"><Textarea required rows={8} value={text} onChange={(e) => setText(e.target.value)} /></Field>
-            ) : (
-              <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed border-ink bg-paper p-8 text-center hover:bg-bus-soft">
-                <span className="font-display text-lg font-extrabold">{file ? file.name : kind === "photo" ? "Take or choose a photo" : "Choose a PDF or document"}</span>
-                <span className="text-sm text-ink-2">{file ? `${Math.round(file.size / 1024)} KB · tap to change` : "Handwriting is fine. I'll read it and tell you what I understood."}</span>
-                <input type="file" required className="sr-only" accept={kind === "photo" ? "image/*" : ".pdf,.doc,.docx,image/*"} {...(kind === "photo" ? { capture: "environment" as const } : {})} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-              </label>
-            )}
-            {m.error && <ProblemNotice compact problem={m.error} />}
-            <Button tone="bus" className="w-full" disabled={m.pending || (kind === "text" ? !text.trim() : !file)}>{m.pending ? "Sending…" : m.error ? "Try again" : "Hand in"}</Button>
-            <p className="text-center text-sm text-ink-2">You can also send it to @hallpass_aibot in Telegram, including as a voice note.</p>
-          </form>
-        </Card>
+        <div className="space-y-4">
+          <Card className="h-fit p-5" as="div"><h2 className="font-mono text-xs uppercase tracking-wider text-ink-2">What to do</h2><p className="mt-2 whitespace-pre-wrap">{a.instructions || "See the brief in your class group topic."}</p></Card>
+          {w.state === "revision_requested" && lastFb && (
+            <Card className="border-plum bg-plum-soft p-5" as="div">
+              <h2 className="font-extrabold">What to fix</h2>
+              <p className="mt-1 whitespace-pre-wrap">{lastFb.body}</p>
+              <p className="mt-2 text-sm">Next: fix it and hand in again below. It becomes attempt {(subs[0]?.attempt ?? 0) + 1}.</p>
+            </Card>
+          )}
+        </div>
+        <div className="space-y-4">
+          {receipt && (
+            <Card className="bg-go-soft p-5" as="div">
+              <p role="status" className="text-lg font-semibold">Received: attempt {receipt.attempt}, at {new Date(receipt.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.</p>
+              <p className="mt-1 text-sm">{receipt.at > a.dueAt ? "It was after the due time, so it's marked late." : "On time."} Awaiting feedback; you'll hear back here and in Telegram.</p>
+            </Card>
+          )}
+          {done ? <Card className="p-5" as="div"><p className="font-semibold">Your teacher marked this done. Nothing more to hand in.</p></Card> : (
+            <Card className="p-5">
+              <h2 className="mb-3 text-lg font-extrabold">{subs.length ? "Hand in again" : "Hand in work"}</h2>
+              <div role="tablist" aria-label="How to hand in" className="mb-4 grid grid-cols-4 gap-1 rounded-md border-2 border-ink p-1">
+                {(["photo", "pdf", "voice", "text"] as const).map((k) => (
+                  <button key={k} type="button" role="tab" aria-selected={kind === k} onClick={() => { setKind(k); setFile(null); setText(""); }} className={cx("min-h-11 rounded px-1 text-sm font-semibold", kind === k ? "bg-ink text-bus" : "hover:bg-bus-soft")}>
+                    {{ photo: "Photo", pdf: "File", voice: "Voice", text: "Type it" }[k]}
+                  </button>
+                ))}
+              </div>
+              <form onSubmit={(e) => { e.preventDefault(); void send(); }} className="space-y-4">
+                {kind === "text" && <Field label="Your answer"><Textarea required rows={8} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+                {(kind === "photo" || kind === "pdf") && (
+                  <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed border-ink bg-paper p-8 text-center hover:bg-bus-soft">
+                    <span className="font-display text-lg font-extrabold">{file ? file.name : kind === "photo" ? "Take or choose a photo" : "Choose a PDF or document"}</span>
+                    <span className="text-sm text-ink-2">{file ? `${mb(file.size)} · tap to change` : `Up to ${MAX_MB} MB. Handwriting is fine.`}</span>
+                    <input type="file" className="sr-only" accept={kind === "photo" ? "image/*" : ".pdf,.docx,image/*"} {...(kind === "photo" ? { capture: "environment" as const } : {})} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+                  </label>
+                )}
+                {kind === "voice" && !file && <VoiceHandIn onDone={(f, words) => { setFile(f); setText(words ?? ""); }} />}
+                {tooBig && <p role="alert" className="text-sm font-semibold text-pen">That file is {mb(file!.size)}; the limit is {MAX_MB} MB. Take a smaller photo or split the PDF.</p>}
+                {file && !tooBig && preview && (
+                  <div className="rounded-md border-2 border-rule p-3">
+                    <p className="mb-2 text-sm font-semibold">Check before you hand in</p>
+                    {file.type.startsWith("image/") ? <img src={preview} alt="Your photo" className="max-h-72 rounded border border-rule" />
+                      : file.type.startsWith("audio/") ? <audio controls src={preview} className="w-full" />
+                      : <a className="underline" href={preview} target="_blank" rel="noreferrer">Open {file.name} to check it</a>}
+                    {kind === "voice" && <div className="mt-3"><Field label="What you said" hint="Fix any words I got wrong. Your teacher gets this and the recording."><Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} /></Field>
+                      <button type="button" className="min-h-11 text-sm underline" onClick={() => { setFile(null); setText(""); }}>Record again</button></div>}
+                  </div>
+                )}
+                {progress !== null && m.pending && (
+                  <div role="status"><p className="text-sm">Uploading {file ? mb(file.size) : ""}… {Math.round(progress * 100)}%</p>
+                    <div className="mt-1 h-2 w-full overflow-hidden rounded bg-rule"><div className="h-full bg-ink" style={{ width: `${Math.round(progress * 100)}%` }} /></div></div>
+                )}
+                {m.error && <ProblemNotice compact problem={{ ...m.error, title: `${m.error.title} Nothing was lost; try again and it stays one attempt.` }} />}
+                <Button tone="bus" className="w-full" disabled={m.pending || !ready}>{m.pending ? "Sending…" : m.error ? "Try again" : `Hand in as attempt ${(subs[0]?.attempt ?? 0) + 1}`}</Button>
+                <p className="text-center text-sm text-ink-2">You can also send it to @hallpass_aibot in Telegram.</p>
+              </form>
+            </Card>
+          )}
+          {subs.length > 0 && (
+            <section aria-labelledby="attempts">
+              <h2 id="attempts" className="mb-2 text-lg font-extrabold">Your attempts</h2>
+              <ol className="space-y-2">
+                {subs.map((sub, i) => {
+                  const fb = fbFor(sub.id), st = attemptStatus(sub, fb, i === 0);
+                  return (
+                    <li key={sub.id} id={`attempt-${sub.attempt}`} className={cx("rounded-md border-2 bg-white p-3", focus === sub.attempt ? "border-ink" : "border-rule")}>
+                      <p className="flex flex-wrap items-center gap-2 text-sm"><strong>Attempt {sub.attempt}</strong><span className="text-ink-2">{new Date(sub.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })} · {sub.kind}</span><Tag tone={st.tone}>{st.text}</Tag></p>
+                      {sub.fileKey && <a className="text-sm underline" href={`/api/files/${encodeURIComponent(sub.fileKey)}`}>Open what you sent</a>}
+                      {sub.text && <p className="mt-1 line-clamp-3 text-sm">{sub.text}</p>}
+                      {fb && <p className="mt-2 rounded border-l-4 border-plum bg-plum-soft p-2 text-sm">{fb.body}</p>}
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )}
+        </div>
       </div>
     </>
   );
