@@ -325,6 +325,37 @@ export type DocumentExtract = { documentId: string; sha256: string; extractorVer
 // GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
 export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
 
+// ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
+// States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use
+// the manual editor; transient: retry); rejected; expired (untouched for 14 days). All routes: the class's teacher
+// or an admin (assignment.create).
+export type BriefState = "reading" | "needs_input" | "ready" | "published" | "failed" | "rejected" | "expired";
+export type BriefField = "title" | "subject" | "dueAt" | "instructions";
+export type BriefQuestion = { field: string; reason: string; question: string; quote?: string; answered: boolean };
+export type Brief = {
+  id: string; classId: string; authorId: string; documentId: string | null; hasPastedText: boolean;
+  state: BriefState; failure: "unreadable" | "transient" | null;
+  // per field: what the model read (with its source quote) and what the teacher set; publish uses value ?? suggested
+  fields: Record<BriefField, { suggested: unknown; confidence: number | null; sourceQuote: string | null; value: unknown | null }>;
+  questions: BriefQuestion[]; // open ones block publishing
+  warnings: string[]; // instruction-like text found in the document: shown, never acted on
+  timezone: string; // dueAt is shown and confirmed in this school time zone
+  version: number; assignmentId: string | null; createdAt: string; updatedAt: string;
+};
+// POST /api/briefs { classId, documentId? | text? } -> Brief (reading; the read runs in the background)
+//   documentId from POST /api/classes/:id/documents (PDF, DOCX, photo); text for a pasted brief (max 20,000 chars).
+export type CreateBriefReq = { classId: string; documentId?: string; text?: string };
+// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief
+// POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
+// PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
+export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };
+// POST /api/briefs/:id/approve { version, targets?, audienceHash? } -> { brief, assignment }   publishes once; a repeat
+//   returns the same assignment. 409 if the brief changed since that version, or (audience_changed) if the recipients
+//   moved since the preview; 400 while questions are open.
+export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
+export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
+// POST /api/briefs/:id/reject -> Brief
+
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =
   | { type: "work.changed"; workItemId: string; assignmentId: string; classId: string; state: WorkState }
