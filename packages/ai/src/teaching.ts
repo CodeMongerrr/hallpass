@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ModelClient } from "./client";
 import { dataBlock } from "./prompts";
 import { TEACHING } from "./prompts/teaching";
+import { assumptions } from "./generate";
 import { normalize } from "./teacher-text";
 import { GRADE_WORDS } from "./teacher-text";
 import { safeText, scrub, type InsightEvidence, type InsightGroup } from "./insights";
@@ -39,9 +40,6 @@ export type TeachingDraft = {
 const LOGISTICS = /\b(cancel(l?ed)?|postponed?|extended|no need to (submit|do)|deadline (is|has) (moved|changed)|holiday)\b/iu;
 const JUDGEMENT = /\b(lazy|careless(ness)?|cheat(ed|ing)?|cop(y|ied|ying) from|plagiari[sz]|(didn'?t|did not) (try|bother|care)|not trying|not paying attention|inattentive|distracted|punish(ment)?|detention|weak student|slow learner|stupid|dumb|disappoint(ed|ing)?|warning|behaviou?r|discipline|attitude|irresponsible|no effort|poor effort)\b|लापरवाह|आलसी|नकल/iu;
 
-// a draft about students never gives them a gender
-// shortcut: duplicates part of assumptions() from #99 (generate.ts); use that once it is on main
-const GENDERED = /\b(he|him|his|himself|she|her|hers|herself|boy|girl)\b/i;
 
 const TextOut = z.object({ text: z.string().max(900) });
 const PracticeOut = z.object({ questions: z.array(z.object({ prompt: z.string().max(400), answer: z.string().max(300) })).min(1).max(5) });
@@ -103,8 +101,8 @@ export function teachingProblems(text: string, factsJson: string, nameWords: str
   if (j) out.push(j[0]);
   const words = new Set(t.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
   for (const w of nameWords) if (w.length > 2 && words.has(w)) out.push(`name: ${w}`);
-  const g0 = t.match(GENDERED);
-  if (g0 && kind !== "practice") out.push(g0[0].toLowerCase()); // word problems may say "she"; a recap or reply may not
+  // a recap or reply never gives students a gender or says all is well; word problems may say "she"
+  if (kind !== "practice") out.push(...assumptions(t, factsJson));
   if (kind !== "practice") {
     const g = t.match(GRADE_WORDS) ?? t.match(LOGISTICS);
     if (g) out.push(g[0]);
