@@ -129,7 +129,7 @@ describe("missed cron ticks", () => {
 
   it("stale check-ins are found across a skipped tick", async () => {
     const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
-    const t0 = Date.now();
+    const t0 = IST(10, 0); // a school-day time: check-ins outside duty hours are never announced
     await expireCheckins(h2.env, t0);
     h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('k1', 'schA', 'tchA', NULL, 'in_room', 'web', ?, ?)`, t0, t0 + 20 * 60_000);
     // next run comes 30 minutes later (one tick missed); the check-in expired 10 minutes before it
@@ -140,7 +140,7 @@ describe("missed cron ticks", () => {
 
   it("the check-in look-back is capped at one day, and the last-run time never moves back", async () => {
     const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
-    const t0 = Date.now();
+    const t0 = IST(10, 0); // a school-day time: check-ins outside duty hours are never announced
     h2.sql(`INSERT INTO job_runs (name, last_run_at) VALUES ('expire_checkins', ?)`, t0 - 10 * 24 * 3_600_000);
     h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('old', 'schA', 'tchA', NULL, 'in_room', 'web', 0, ?)`, t0 - 5 * 24 * 3_600_000);
     expect(await expireCheckins(h2.env, t0)).toEqual({ expired: 0 }); // five days old: outside the one-day cap
@@ -152,5 +152,25 @@ describe("missed cron ticks", () => {
     await morningBriefing(h2.env, IST(7, 30), false, "schA");
     expect((await morningBriefing(h2.env, IST(10, 0), true, "schA")).sent).toBe(0);
     expect(h2.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(1);
+  });
+
+  it("malformed duty hours fall back to 07:30-15:30, the same rule as the API", async () => {
+    const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
+    h2.sql(`INSERT INTO policies (id, school_id, version, ladder, channels, approvals, created_at) VALUES ('p9', 'schA', 9, '{}', '{}', '{}', 0)`);
+    try { h2.sql(`ALTER TABLE policies ADD COLUMN duty_start text`); h2.sql(`ALTER TABLE policies ADD COLUMN duty_end text`); } catch { /* already there */ }
+    h2.sql(`UPDATE policies SET duty_start = '07:30', duty_end = '25:00' WHERE id = 'p9'`); // would mean "until midnight"
+    const evening = IST(20, 0);
+    h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('ev', 'schA', 'tchA', NULL, 'in_room', 'web', ?, ?)`, evening, evening + 60_000);
+    expect(await expireCheckins(h2.env, evening + 120_000)).toEqual({ expired: 0 });
+  });
+
+  it("a check-in made off duty is never announced as stale", async () => {
+    const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
+    const evening = IST(17, 0), dayTime = IST(10, 0);
+    h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('off', 'schA', 'tchA', NULL, 'in_room', 'web', ?, ?)`, evening, evening + 90 * 60_000);
+    h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('on', 'schA', 'tchA', NULL, 'in_room', 'web', ?, ?)`, dayTime, dayTime + 90 * 60_000);
+    expect(await expireCheckins(h2.env, dayTime + 100 * 60_000)).toEqual({ expired: 1 });
+    expect(await expireCheckins(h2.env, evening + 100 * 60_000)).toEqual({ expired: 0 });
+    expect(h2.broadcasts).toHaveLength(1);
   });
 });
