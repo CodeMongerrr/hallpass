@@ -115,11 +115,11 @@ describe("page states", () => {
 
   it("STATE-3 an unknown detail id shows an empty state with a way back to its list", async () => {
     signInAs("admin");
-    const p = await open("/admin/operations/audit/no-such-trace");
+    const p = await open("/admin/operations/audit/no-such-trace"); // an old address, redirected to Activity
     await p.loaded();
-    expect(p.el.querySelector("main")?.textContent).toContain("No trace with that id");
-    await click([...p.el.querySelectorAll("main a")].find((a) => a.getAttribute("href") === "/admin/operations/audit"));
-    await p.until("back on the audit timeline", () => p.at() === "/admin/operations/audit");
+    expect(p.el.querySelector("main")?.textContent).toContain("This activity isn't here");
+    await click([...p.el.querySelectorAll("main a")].find((a) => a.getAttribute("href") === "/admin/operations/activity"));
+    await p.until("back on Activity", () => p.at() === "/admin/operations/activity");
   });
 
   it("STATE-4 saving a form: a failure keeps the text and says why; the retry saves and confirms", async () => {

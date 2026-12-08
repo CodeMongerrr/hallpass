@@ -137,6 +137,9 @@ export const invites = sqliteTable("invites", {
   studentId: text("student_id"), classId: text("class_id"),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
   usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  // Revoking also moves expires_at to now, so every redeem path (web and chat) refuses it with no extra check.
+  revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  createdBy: text("created_by"), createdAt: integer("created_at", { mode: "timestamp_ms" }),
 }, (t) => [uniqueIndex("invite_code").on(t.codeHash)]);
 
 export const channelIdentities = sqliteTable("channel_identities", {

@@ -23,9 +23,11 @@ const h = createHarness(env, { sink: d1RunSink(db(env.DB)) });
 ## AI Gateway settings
 
 Logging is **off**: student messages must not sit in a third-party log; `ai_runs` is our record.
-- In the dashboard: Logs → collect logs **off**. Keep analytics, caching, rate limiting and the spend limit on.
-- The client also sends `cf-aig-collect-log: false` on every gateway request, so a dashboard change cannot turn
-  prompt logging back on by accident.
+- In the dashboard: Logs → collect logs **off**, caching **off**. Keep analytics, rate limiting and the spend limit on.
+- The client also sends `cf-aig-collect-log: false` and `cf-aig-skip-cache: true` on every gateway request, so a
+  dashboard change cannot turn prompt logging or caching back on by accident. D1 already caches insights and translations.
+- A gateway block (DLP, guardrails) ends as a refusal. Direct OpenRouter is used only when the gateway is down, never
+  to get around a block or a gateway rate limit.
 
 ## Calls
 

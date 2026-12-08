@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
+import { policyFor, reminderSweep } from "../jobs/reminders";
 import type { AssignmentSummary, GuardianChild, Me, TraceWhy, Whereabouts } from "./types";
 
 // The real Hono API over the seeded D1: Better Auth sign-in, cookie session, scoped endpoints.
@@ -80,6 +81,42 @@ describe("HTTP API on the seed", SLOW, () => {
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
     expect(me).toMatchObject({ user: { role: "admin" }, school: { name: "New School" } });
     expect(await (await call("/classes", { headers: { cookie } })).json()).toEqual([]);
+  });
+});
+
+describe("Published reminder policy", () => {
+  const post = (cookie: string, value: unknown) => ({ method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(value) });
+  it("publishes a version consumed by reminders, with a scoped audit trail and stale-version protection", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const versions = await (await call("/policies", { headers: { cookie } })).json() as { version: number }[];
+    const policy = { baseVersion: versions[0]!.version, quietStart: "20:30", quietEnd: "07:30", telegramReminders: false,
+      ladder: { firstNudgeH: 36, secondNudgeH: 12, guardianOverdueH: 48, guardianBlockedH: 24, guardian: false } };
+    const { baseVersion, ...settings } = policy;
+    const preview = await call("/policies/preview", post(cookie, { document: JSON.stringify(settings) }));
+    expect(await preview.json()).toEqual(settings);
+    expect((await call("/policies/preview", post(cookie, { document: "{}" }))).status).toBe(400);
+    const before = await (await call("/policies", { headers: { cookie } })).json();
+    expect(before).toEqual(versions);
+    const response = await call("/policies", post(cookie, policy));
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ version: policy.baseVersion + 1, quietStart: "20:30" });
+    expect((await call("/policies", post(cookie, policy))).status).toBe(409);
+    const receipt = await env.d1.prepare("SELECT correlation_id FROM audit_events WHERE action = 'policy.published'").first<{ correlation_id: string }>();
+    const trace = await (await call(`/audit?correlationId=${receipt!.correlation_id}`, { headers: { cookie } })).json();
+    expect(trace).toMatchObject([{ actorId: "usr_admin", action: "policy.published", outcome: "ok" }]);
+    expect(await env.d1.prepare("SELECT json_extract(ladder, '$.secondNudgeH') AS step, json_extract(ladder, '$.telegramReminders') AS telegram FROM policies WHERE school_id = 'sch_demo' ORDER BY version DESC LIMIT 1").first()).toEqual({ step: 12, telegram: 0 });
+    const runtime = { DB: env.d1 } as unknown as Env;
+    expect(await policyFor(runtime, "sch_demo")).toMatchObject({ quietStart: "20:30", telegramReminders: false, ladder: { secondNudgeH: 12 } });
+    // Family approval: turned off explicitly, then kept when a later publish leaves it out.
+    const off = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 1, ladder: { ...policy.ladder, guardianApproval: false } }));
+    expect(await off.json()).toMatchObject({ ladder: { guardianApproval: false } });
+    const kept = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 2 }));
+    expect(await kept.json()).toMatchObject({ version: policy.baseVersion + 3, ladder: { guardianApproval: false } });
+    expect((await policyFor(runtime, "sch_demo")).ladder.guardianApproval).toBe(false);
+    expect(await reminderSweep(runtime, Date.now(), "sch_demo")).toEqual({ decisions: 0, sent: 0, skipped: 0, byOutcome: { queued: {}, held_quiet: {}, waiting_approval: {}, no_destination: {} } });
+    const student = await signIn("riya@hallpass.test");
+    expect((await call("/policies", { headers: { cookie: student } })).status).toBe(403);
+    expect((await call("/policies/preview", post(student, { document: JSON.stringify(settings) }))).status).toBe(403);
   });
 });
 
@@ -227,6 +264,8 @@ describe("why did this happen", SLOW, () => {
     const cid = denied.headers.get("x-correlation-id")!;
     const row = await env.d1.prepare("SELECT id FROM audit_events WHERE correlation_id = ? AND outcome = 'denied'").bind(cid).first<{ id: string }>();
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toMatchObject([{ actorName: "Ms. Rao", action: "assignment.create", outcome: "denied" }]);
     const r = await call(`/trace/${cid}/why`, { headers: { cookie: admin } });
     expect(r.status).toBe(200);
     const why = (await r.json()) as TraceWhy;
@@ -241,6 +280,8 @@ describe("why did this happen", SLOW, () => {
     const reg = await call("/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ schoolName: "Other School", adminName: "Head", email: "head@other.test", password: "longenough1", turnstileToken: "x" }) });
     const cid = reg.headers.get("x-correlation-id")!;
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toEqual([]);
     expect((await call(`/trace/${cid}/why`, { headers: { cookie: admin } })).status).toBe(404);
   });
 });
@@ -284,6 +325,23 @@ describe("parent language and translations", SLOW, () => {
   });
 });
 
+
+describe("activity paging", { timeout: 45_000 }, () => {
+  it("returns only events older than before, and rejects a bad time", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    for (const title of ["One", "Two", "Three"]) {
+      await call("/assignments", { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ classId: "cls_7b", title, instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" }) });
+      await new Promise((r) => setTimeout(r, 5)); // distinct timestamps
+    }
+    const admin = await signIn("admin@hallpass.test");
+    const all = (await (await call("/audit?limit=500", { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(all.length).toBeGreaterThan(1);
+    const cut = all[Math.floor(all.length / 2)]!.at;
+    const older = (await (await call(`/audit?limit=500&before=${encodeURIComponent(cut)}`, { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(older.every((e) => e.at < cut)).toBe(true);
+    expect((await call("/audit?before=yesterday", { headers: { cookie: admin } })).status).toBe(400);
+  });
+});
 
 
 describe("Roster CSV", () => {
