@@ -2,8 +2,27 @@
 // Telegram first (webhook, secret token header). WhatsApp Cloud API later behind the same interface.
 import type { Envelope } from "@hallpass/core";
 
+// A file the provider holds; the inbound consumer downloads it to R2 (keyed by sha256) off the hot path.
+export type MediaRef = { fileId: string; mime: string; bytes?: number; name?: string };
+
+// Membership change in a chat (someone joined or left, or the bot was added or removed).
+export type MemberEvent = {
+  chatId: string; userId: string; displayName?: string; isBot: boolean;
+  from: string; to: string; // provider status, e.g. "left" -> "member"
+  self: boolean; // the bot itself changed (my_chat_member)
+};
+
+export type Inbound = { envelope: Envelope; media?: MediaRef; member?: MemberEvent; callbackId?: string };
+
+export type Button = { id: string; label: string } | { url: string; label: string };
+export type OutMessage = { chatId: string; topicId?: string; text: string; buttons?: Button[][]; replyTo?: string };
+
 export interface ChannelAdapter {
   verify(req: Request): Promise<boolean>;
-  toEnvelope(update: unknown, correlationId: string): Envelope | null;
-  send(msg: { chatId: string; topicId?: string; text: string; buttons?: { id: string; label: string }[][] }): Promise<{ providerMessageId: string }>;
+  parse(update: unknown, correlationId: string, id: string): Inbound | null;
+  send(msg: OutMessage): Promise<{ providerMessageId: string }>;
+  deleteMessage(chatId: string, messageId: string): Promise<void>;
 }
+
+export * from "./telegram";
+export * from "./upload";

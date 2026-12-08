@@ -6,20 +6,24 @@ export const inboundMessages = sqliteTable("inbound_messages", {
   id: text("id").primaryKey(), channel: text("channel").notNull(), providerMessageId: text("provider_message_id").notNull(),
   schoolId: text("school_id"), correlationId: text("correlation_id").notNull(),
   envelope: text("envelope", { mode: "json" }).notNull(),
+  meta: text("meta", { mode: "json" }), // provider extras: media file ref, member change, callback id
   status: text("status", { enum: ["received", "processing", "done", "failed", "dead"] }).notNull().default("received"),
   attempts: integer("attempts").notNull().default(0), error: text("error"),
+  lockedUntil: integer("locked_until", { mode: "timestamp_ms" }), // lease: a crashed consumer's claim expires
   receivedAt: integer("received_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [uniqueIndex("inbound_dedupe").on(t.channel, t.providerMessageId), index("inbound_status").on(t.status)]);
 
 // Every outbound message is a row first, then a queue message. idem_key makes resends no-ops.
 export const outbox = sqliteTable("outbox", {
-  id: text("id").primaryKey(), idemKey: text("idem_key").notNull(), schoolId: text("school_id").notNull(),
+  id: text("id").primaryKey(), idemKey: text("idem_key").notNull(),
+  schoolId: text("school_id"), // null only for onboarding replies to people not linked to a school yet
   correlationId: text("correlation_id").notNull(),
   channel: text("channel").notNull(), chatId: text("chat_id").notNull(), topicId: text("topic_id"),
   payload: text("payload", { mode: "json" }).notNull(),
   status: text("status", { enum: ["pending", "sent", "failed", "dead"] }).notNull().default("pending"),
   providerMessageId: text("provider_message_id"), attempts: integer("attempts").notNull().default(0), error: text("error"),
   notBefore: integer("not_before", { mode: "timestamp_ms" }), // quiet hours push this forward
+  lockedUntil: integer("locked_until", { mode: "timestamp_ms" }), // lease so two deliveries of one row cannot both send
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [uniqueIndex("outbox_idem").on(t.idemKey), index("outbox_status").on(t.status, t.notBefore)]);
 
