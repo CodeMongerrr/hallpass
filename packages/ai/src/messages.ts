@@ -217,6 +217,8 @@ const KNOWN_ACTIONS = new Set<string>([
   "submission.moved_to_dm", "proposal.approve", "proposal.reject", "proposal.expired",
   "discord.hallpass", "discord.setup", "discord.sync", "discord.role_reverted",
   "send_failure", "model_failure", "dlq.retry",
+  "tracker.history", "tracker.location_ignored", "tracker.location_opt_in", "demo.reset",
+  "attendance.teacher.leave", "cover.cancel", "lesson.open",
 ]);
 const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.

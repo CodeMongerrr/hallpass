@@ -1,10 +1,11 @@
 import { v1, type PromptSet } from "./v1";
 import { v2 } from "./v2";
 import { v3 } from "./v3";
+import { v4 } from "./v4";
 
 export type { PromptSet };
-const SETS: Record<string, PromptSet> = { v1, v2, v3 };
-export const DEFAULT_PROMPT_VERSION = "v3";
+const SETS: Record<string, PromptSet> = { v1, v2, v3, v4 };
+export const DEFAULT_PROMPT_VERSION = "v4";
 
 // The school's prompt_version flag picks the set; an unknown flag falls back to the default, never throws.
 export const promptsFor = (flag?: string | null): PromptSet => SETS[flag ?? ""] ?? SETS[DEFAULT_PROMPT_VERSION]!;

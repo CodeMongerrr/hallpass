@@ -21,6 +21,7 @@ export * from "./qa";
 export * from "./generate";
 export * from "./messages";
 export * from "./teacher-text";
+export * from "./style";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";

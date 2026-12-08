@@ -6,6 +6,7 @@ import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
+import { PERSONAS } from "../api/repo";
 
 // rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
 type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
@@ -63,7 +64,7 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
 // Provider errors know whether they are worth retrying (403 is not); everything else follows core's rule.
 export const retryable = (err: unknown) => (err instanceof ProviderError ? err.retryable : isRetryable(err));
 
-type Identity = { userId: string; schoolId: string; role: Role };
+type Identity = { userId: string; schoolId: string; role: Role; personaUserId?: string | null };
 type ClassChat = { schoolId: string; classId: string };
 
 // Returns false when the message was ignored (unknown sender), so the caller redacts it.
@@ -76,7 +77,7 @@ export const MODEL_UNREADABLE_REPLY = "I couldn't read that. Please send it agai
 async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promise<boolean> {
   const api = tg(env);
   let who = await env.DB.prepare(
-    `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role FROM channel_identities ci JOIN users u ON u.id = ${actsAs(env)}
+    `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role, ci.persona_user_id AS personaUserId FROM channel_identities ci JOIN users u ON u.id = ${actsAs(env)}
      WHERE ci.channel = ? AND ci.channel_user_id = ?`,
   ).bind(e.channel, e.from.channelUserId).first<Identity>();
   const cc = e.chat.type === "group"
@@ -99,11 +100,14 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   // Discord chat read from the Gateway: answers go to the person's DM unless a handler asks otherwise, since the
   // bot reads class channels and a personal answer must not land there.
   const dmByDefault = e.channel === "discord" && !ixToken && e.chat.type === "group";
-  const reply: Reply = (text, o) => { const opts = dmByDefault && o?.dm === undefined ? { ...o, dm: true } : o; return enqueue(env, {
+  // While a tester acts as a persona (dev and staging only), every reply says so, so nobody mistakes whose view it is.
+  const testingAs = personaOn(env) && who?.personaUserId ? (Object.values(PERSONAS).find((p) => p.userId === who!.personaUserId)?.label ?? "another user") : null;
+  const plainReply: Reply = (text, o) => { const opts = dmByDefault && o?.dm === undefined ? { ...o, dm: true } : o; return enqueue(env, {
     idemKey: opts?.key ? `${opts.key}:${e.id}` : `reply:${e.id}:${n++}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: e.channel,
     chatId: opts?.dm ? (e.channel === "discord" ? `dm:${e.from.channelUserId}` : e.from.channelUserId) : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
     payload: ixToken ? { kind: "followup", token: ixToken, text, buttons: opts?.buttons } : { kind: "text", text, buttons: opts?.buttons },
   }).then(() => undefined); };
+  const reply: Reply = testingAs ? (text, o) => plainReply(`Testing as ${testingAs}\n${text}`, o) : plainReply;
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
   // Each message can cost a reply, a file download or a model call: cap it per person (RATE_LIMIT, 20 a minute),
@@ -123,7 +127,9 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (cmd === "/start" && e.chat.type === "private") { await onStart(env, e, who, args[0], reply); return true; }
   if (e.channel === "discord" && cmd === "/link") { await onStart(env, e, who, args[0], reply); return true; } // Discord /link = invite code
   if (cmd === "/link" && e.chat.type === "group") { await onLink(env, e, who, args[0], cc, reply); return true; }
-  if (cmd === "/as") { await onAs(env, e, args[0], meta, reply); return true; }
+  // /as and its buttons answer with their own "Testing as" line, so they use the reply without the prefix.
+  if (cmd === "/as") { await onAs(env, e, args[0], meta, plainReply); return true; }
+  if (e.kind === "button" && e.button?.proposalId === "persona") { await onAs(env, e, e.button.choice, meta, plainReply); return true; }
   if (e.channel === "discord" && cmd === "/hallpass") { await onHallpass(env, e, who, args[0], meta, reply); return true; }
 
   if (!who) {
@@ -394,7 +400,12 @@ async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Arra
 // channel visibility matches the persona.
 async function onAs(env: Env, e: Envelope, persona: string | undefined, meta: Meta, reply: Reply) {
   if (!personaOn(env)) return reply("Persona switching is only available in development and staging.");
-  if (!persona) return reply("Use /as teacher, /as student, /as parent, /as admin, or /as me to switch back.");
+  // No name: one button per persona (WhatsApp shows 10 as a list; Telegram and Discord as rows of two).
+  if (!persona) {
+    const keys = Object.keys(PERSONAS).slice(0, 10);
+    const buttons = Array.from({ length: Math.ceil(keys.length / 2) }, (_, i) => keys.slice(i * 2, i * 2 + 2).map((k) => ({ id: `p:persona:${k}`, label: PERSONAS[k]!.label.slice(0, 24) })));
+    return reply("Who do you want to test as? Send /as me to switch back.", { buttons });
+  }
   const r = await deps.switchPersona(env, { channel: e.channel, channelUserId: e.from.channelUserId, persona, correlationId: e.correlationId });
   if (!r.ok) return reply(`Can't switch: ${r.reason.replace(/_/g, " ")}.${r.personas ? ` Try: ${r.personas.join(", ")}.` : ""}`);
   if (meta.discord?.guildId) await syncRoles(env, meta.discord.guildId);

@@ -7,6 +7,7 @@ import type { ModelClient } from "./client";
 import { z } from "zod";
 import { dataBlock, promptsFor } from "./prompts";
 import { VERIFY } from "./prompts/verify";
+import { style } from "./style";
 
 export type GenKind = "morning_briefing" | "parent_digest" | "stuck_followup" | "why_summary" | "cover_plan";
 export type Generated = {
@@ -68,7 +69,8 @@ export async function generate(
         if (!v.data.supported || v.data.unsupported.length) unsupported = v.data.unsupported.length ? v.data.unsupported : ["unsupported claim"];
       }
       last = { text, source: "model", grounded: unsupported.length === 0, unsupported, promptVersion: prompts.version, model: out.model };
-      if (last.grounded) return last;
+      // checked text only: the style pass keeps every name, number and reference, or leaves the text as it was
+      if (last.grounded) return { ...last, text: style(text).text };
       note = `Your last draft used ${unsupported.map((u) => `"${u}"`).join(", ")}, which is not in the input. Use only the input.\n\n`;
     }
     return undefined;
