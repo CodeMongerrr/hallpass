@@ -1,0 +1,115 @@
+// Owner: Backend. Chat intents -> repo calls, with the same scoping as the web API.
+// The inbound consumer resolves who and where; this file only decides what to do and what to say.
+import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
+import { db as makeDb, type DB } from "@hallpass/db";
+import { localParts } from "./tracker";
+import { normName, repo, type Repo } from "./repo";
+import type { Whereabouts } from "./types";
+
+type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
+export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply };
+type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
+
+const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
+
+// Which of the student's open items "it" means: explicit ref, then the forum topic, then the only one.
+async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult) {
+  const open = await r.myOpenWork();
+  const ref = ir.entities.assignmentRef;
+  let hits = ref ? open.filter((w) => w.assignmentId === ref || normName(w.title).includes(normName(ref))) : open;
+  if (!ref && ctx.envelope.chat.topicId) {
+    const inTopic = open.filter((w) => w.topic === ctx.envelope.chat.topicId);
+    if (inTopic.length) hits = inTopic;
+  }
+  if (hits.length === 1) return hits[0]!;
+  await ctx.reply(open.length ? `Which one do you mean? ${open.slice(0, 5).map((w) => `"${w.title}"`).join(", ")}` : "You have no open work right now.", { dm: true });
+  return null;
+}
+
+const text = (ctx: ChatCtx, ir: IntentResult) => ir.entities.text ?? ctx.envelope.text ?? "";
+
+function feedback(decision: "revision" | "complete" | "comment"): Handler {
+  return async (r, ctx, ir) => {
+    const { assignmentRef, studentRef } = ir.entities;
+    if (!assignmentRef || !studentRef) return ctx.reply("Tell me the student and the assignment, e.g. \"Riya, fractions: show working for Q3\".", { dm: true });
+    const hits = await r.findWork(assignmentRef, studentRef);
+    if (hits.length !== 1) return ctx.reply(hits.length ? "That matches more than one student or assignment; be more specific." : "I couldn't find that student's work in your classes.", { dm: true });
+    const sub = await r.latestSubmission(hits[0]!.id);
+    if (!sub) return ctx.reply(`${hits[0]!.name} hasn't submitted "${hits[0]!.title}" yet.`, { dm: true });
+    await r.giveFeedback(sub.id, { decision, body: text(ctx, ir) || (decision === "complete" ? "Marked complete." : "Please revise.") });
+    await ctx.reply(`Sent to ${hits[0]!.name}: ${decision === "revision" ? "revision requested" : decision === "complete" ? "marked complete" : "comment added"}.`, { dm: true });
+  };
+}
+
+const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
+  progress_update: async (r, ctx, ir) => {
+    const w = await pickWork(r, ctx, ir);
+    if (w) { await r.transitionWork(w.id, "progress"); await ctx.reply(`Noted: you're working on "${w.title}".`, { dm: true }); }
+  },
+  blocked_help: async (r, ctx, ir) => {
+    const w = await pickWork(r, ctx, ir);
+    if (w) { await r.transitionWork(w.id, "stuck", text(ctx, ir)); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
+  },
+  submission: async (r, ctx, ir) => {
+    const w = await pickWork(r, ctx, ir);
+    if (!w) return;
+    const m = ctx.envelope.media;
+    const s = await r.submit(w.id, { text: text(ctx, ir) || undefined, fileKey: m?.key, mime: m?.mime });
+    await ctx.reply(`Got it: "${w.title}" submitted (attempt ${s.attempt})${m ? ` with your ${m.mime.split("/")[0] === "application" ? "file" : m.mime.split("/")[0]}` : ""}.`, { dm: true });
+  },
+  teacher_checkin: async (r, ctx, ir) => {
+    const ref = ir.entities.roomRef;
+    if (!ref && ctx.envelope.location) { await r.checkin({ status: "on_duty" }, "telegram_location"); return ctx.reply("Checked in on campus."); }
+    const room = ref ? (await r.listRooms()).find((x) => normName(x.name) === normName(ref)) : undefined;
+    if (!room) return ctx.reply(ref ? `I don't know a room called "${ref}".` : "Which room? e.g. /here Lab 2");
+    await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");
+    await ctx.reply(`Checked in at ${room.name}.`);
+  },
+  where_is_teacher: async (r, ctx, ir) => {
+    const ref = ir.entities.teacherRef;
+    const t = ref ? (await r.listTeachers()).filter((x) => normName(x.name).includes(normName(ref.replace(/^(mr|mrs|ms|dr|sir|madam)\.?\s+/i, "")))) : [];
+    if (t.length !== 1) return ctx.reply(t.length ? "More than one teacher matches; use their full name." : "Which teacher?");
+    const w = await r.whereIs(t[0]!.id, new Date());
+    const rooms = await r.listRooms();
+    const room = w.roomId ? rooms.find((x) => x.id === w.roomId)?.name : null;
+    const src = w.source === "checkin" ? `checked in ${w.ageMinutes} min ago` : w.source === "timetable" ? "per timetable" : w.source === "leave" ? "leave reported" : "no check-in or timetable entry";
+    await ctx.reply(`${w.name} is ${STATUS[w.status]}${room ? ` in ${room}` : ""}${w.until ? ` until ${w.until}` : ""} (${src}).`);
+  },
+  leave_request: async (r, ctx, ir) => {
+    const tz = (await r.me()).school.timezone;
+    const date = ir.entities.dueAt ? localParts(new Date(ir.entities.dueAt), tz).date : localParts(new Date(), tz).date;
+    const covers = await r.requestLeave({ date });
+    await ctx.reply(covers.length ? `Logged your leave for ${date}. ${covers.length} period(s) need cover; the coordinator will confirm.` : `Logged your leave for ${date}. You have no periods that day.`, { dm: true });
+  },
+};
+HANDLERS.resubmission = HANDLERS.submission;
+HANDLERS.teacher_feedback = feedback("comment");
+HANDLERS.revision_request = feedback("revision");
+HANDLERS.completion_decision = feedback("complete");
+
+export function chatRepo(env: Env, db: DB, actor: Actor, correlationId: string) {
+  return repo(db, actor, {
+    correlationId, actorKind: "agent", files: env.FILES,
+    live: (e) => env.SCHOOL_LIVE.get(env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e),
+  });
+}
+
+// Entry point for the inbound consumer. Permanent errors become a plain reply; retryable ones are rethrown.
+export async function handleIntent(ctx: ChatCtx, ir: IntentResult) {
+  const h = HANDLERS[ir.intent];
+  if (!h || ir.confidence < MIN_CONFIDENCE) {
+    if (ctx.envelope.chat.type === "private") await ctx.reply("I didn't catch that. Try /mywork, /stuck or /submit.");
+    return;
+  }
+  const r = chatRepo(ctx.env, makeDb(ctx.env.DB), ctx.actor, ctx.envelope.correlationId);
+  try {
+    await h(r, ctx, ir);
+  } catch (err) {
+    if (!(err instanceof AppError) || err.retryable) throw err;
+    if (err instanceof ForbiddenError && err.message === "not_your_class") {
+      const mine = (await r.listClasses()).filter((c) => ctx.actor.classIds?.includes(c.id)).map((c) => c.name);
+      return ctx.reply(`That's not one of your classes. You teach ${mine.join(", ") || "no classes yet"}.`, { dm: true });
+    }
+    await ctx.reply(err instanceof ForbiddenError ? "You can't do that here." : `That didn't work: ${err.message.replace(/_/g, " ")}.`, { dm: true });
+  }
+}
