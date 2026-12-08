@@ -95,7 +95,18 @@ export type AssignmentSummary = {
 };
 // GET /api/assignments?classId= -> AssignmentSummary[]
 // POST /api/assignments -> AssignmentSummary (state "draft"; work items created on approve)
-export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[] };
+// audienceHash: from POST /api/assignments/preview. If the targets now resolve to other students -> 409
+// { code: "audience_changed", before: <the hash sent>, after: AudiencePreview }. Group and student audiences
+// are stored as their resolved students, so a later group edit never adds or removes work.
+export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[]; audienceHash?: string };
+// POST /api/assignments/preview  staff who can set work for the class. Empty audience -> 400.
+export type AudiencePreviewReq = { classId: string; targets: Target[] };
+export type AudiencePreview = { recipients: number; chat: number; webOnly: number; audienceHash: string };
+// GET  /api/classes/:id/groups -> StudentGroup[]      POST /api/classes/:id/groups SaveGroupReq -> { id }
+// PUT  /api/groups/:id SaveGroupReq -> { id }          staff of the class (teacher, coordinator, admin) only;
+// members must be students of the group's class; empty name or no members -> 400. Groups are never shown to students.
+export type StudentGroup = { id: string; name: string; studentIds: string[]; inUse: number };
+export type SaveGroupReq = { name: string; studentIds: string[] };
 // GET /api/assignments/:id -> AssignmentDetail
 export type AssignmentDetail = AssignmentSummary & { instructions: string; targets: Target[]; work: WorkItem[] };
 // POST /api/assignments/:id/transition -> AssignmentSummary
@@ -306,6 +317,17 @@ export type AssignmentInsight = {
   generatedAt: string; stale: boolean;
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
+
+// ---------- documents and extracts ----------
+// POST /api/classes/:id/documents  multipart: file (pdf, image; max 20 MB), type "assignment_brief" -> Document
+//   teacher of the class or admin. The same file twice is one document.
+export type Document = { id: string; sha256: string; mime: string; bytes: number; type: string; createdAt: string };
+// POST /api/documents/:id/extract -> DocumentExtract   extracted once per file, then served from the cache.
+//   Teacher of the owning class, the uploader, or admin.
+export type ExtractSection = { id: number; heading: string; chars: number };
+export type DocumentExtract = { documentId: string; sha256: string; extractorVersion: string; cached: boolean; sections: ExtractSection[] };
+// GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
+export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

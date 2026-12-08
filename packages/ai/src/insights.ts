@@ -23,6 +23,7 @@ export type InsightEvidence = {
   questionRef?: string | null; // "Q3"
   text?: string | null; // what the student or teacher wrote: untrusted
   at?: string;
+  rev?: string; // changes when the record does (a doubt's state, a new reply): part of the hash, never sent to the model
 };
 export type InsightInput = {
   assignmentId: string;
@@ -121,9 +122,29 @@ export async function evidenceHash(input: InsightInput): Promise<string> {
   const ev = usable(input);
   const ids = new Set(ev.map((e) => e.studentId));
   const roster = input.students.filter((s) => ids.has(s.id)).map((s) => [s.id, s.name]).sort((a, b) => a[0]!.localeCompare(b[0]!));
-  const key = ev.map((e) => [e.id, e.studentId, e.kind, e.by ?? "student", e.questionRef ?? "", e.text ?? ""]);
+  const key = ev.map((e) => [e.id, e.studentId, e.kind, e.by ?? "student", e.questionRef ?? "", e.text ?? "", e.rev ?? ""]);
   return sha256(JSON.stringify([INSIGHT.version, input.assignmentTitle, roster, key]));
 }
+
+// Backend's evidence records (GET /api/assignments/:id/evidence) as this generator's input. Backend's "stale" check,
+// the insight batch and the generator all go through here and evidenceHash, so the stored hash and the current one
+// are computed the same way.
+export type EvidenceRecord = {
+  id: string; studentId: string; kind: InsightEvidence["kind"]; by: "student" | "teacher";
+  questionRef?: string | null; text?: string; state?: string; messageIds?: string[];
+};
+export function insightInputFromEvidence(a: {
+  assignmentId: string; schoolId: string; assignmentTitle: string; students: { id: string; name: string }[]; items: readonly EvidenceRecord[];
+}): InsightInput {
+  return {
+    assignmentId: a.assignmentId, schoolId: a.schoolId, assignmentTitle: a.assignmentTitle, students: a.students,
+    evidence: a.items.map((i) => ({
+      id: i.id, studentId: i.studentId, kind: i.kind, by: i.by, questionRef: i.questionRef ?? null, text: i.text ?? null,
+      rev: `${i.state ?? ""}:${i.messageIds?.length ?? 0}`,
+    })),
+  };
+}
+export const insightEvidenceHash = (a: Parameters<typeof insightInputFromEvidence>[0]) => evidenceHash(insightInputFromEvidence(a));
 
 export async function assignmentInsight(
   client: ModelClient, input: InsightInput,

@@ -9,6 +9,7 @@ import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
+import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
 
 // rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
 type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
@@ -69,9 +70,21 @@ export const retryable = (err: unknown) => (err instanceof ProviderError ? err.r
 // Quick actions per role: the commands people use most, as one-tap buttons.
 const QUICK: Partial<Record<Role, [cmd: string, label: string][]>> = {
   student: [["mywork", "My work"], ["stuck", "I'm stuck"], ["submit", "Submit"]],
-  teacher: [["status", "Class status"], ["here", "Check in"]],
+  teacher: [["assign", "Set homework"], ["status", "Class status"], ["here", "Check in"], ["cover", "Report absence"]],
   guardian: [["digest", "This week"], ["quiet", "Pause messages"]],
   admin: [["status", "School status"]],
+  coordinator: [["status", "School status"], ["cover", "Report absence"]],
+};
+const MENU_LABEL: Record<Role, string> = {
+  student: "Student", teacher: "Teacher", guardian: "Family", coordinator: "Coordinator", admin: "School admin",
+};
+const menuButtons = (role: Role, includeHome = true) => [
+  ...(QUICK[role] ?? []).map(([cmd, label]) => ({ id: `p:menu:${cmd}`, label })),
+  ...(includeHome ? [{ id: "p:menu:menu", label: "Main menu" }] : []),
+];
+const menuRows = (role: Role, includeHome = true) => {
+  const buttons = menuButtons(role, includeHome);
+  return Array.from({ length: Math.ceil(buttons.length / 2) }, (_, i) => buttons.slice(i * 2, i * 2 + 2));
 };
 
 type Identity = { userId: string; schoolId: string; role: Role; personaUserId?: string | null };
@@ -120,8 +133,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const labelled: Reply = testingAs ? (text, o) => plainReply(`Testing as ${testingAs}\n${text}`, o) : plainReply;
   // In a private chat (or a Discord private answer), a reply with no buttons of its own ends with that person's quick
   // actions, so nobody has to remember a command. A tap is the same as typing it. Class groups stay quiet.
-  const quick = who && (e.chat.type === "private" || ixToken) ? QUICK[who.role] : undefined;
-  const reply: Reply = quick ? (text, o) => labelled(text, o?.buttons?.length ? o : { ...o, buttons: [quick.map(([cmd, label]) => ({ id: `p:menu:${cmd}`, label }))] }) : labelled;
+  const quick = who && (e.chat.type === "private" || ixToken) ? who.role : undefined;
+  const reply: Reply = quick ? (text, o) => labelled(text, o?.buttons?.length ? o : { ...o, buttons: menuRows(quick) }) : labelled;
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
   // Each message can cost a reply, a file download or a model call: cap it per person (RATE_LIMIT, 20 a minute),
@@ -137,8 +150,13 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (limiter && !meta.rateOk) await env.DB.prepare(`UPDATE inbound_messages SET meta = json_set(COALESCE(meta, '{}'), '$.rateOk', json('true')) WHERE id = ?`).bind(e.id).run();
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
+  if (e.kind === "button" && e.button?.proposalId === "menu" && e.button.choice === "menu" && who && (e.chat.type === "private" || ixToken)) {
+    await onMenu(who.role, reply);
+    return true;
+  }
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
   if (cmd === "/start" && e.chat.type === "private") { await onStart(env, e, who, args[0], reply); return true; }
+  if (cmd === "/menu" && who && (e.chat.type === "private" || ixToken)) { await onMenu(who.role, reply); return true; }
   if (e.channel === "discord" && cmd === "/link") { await onStart(env, e, who, args[0], reply); return true; } // Discord /link = invite code
   if (cmd === "/link" && e.chat.type === "group") { await onLink(env, e, who, args[0], cc, reply); return true; }
   // /as and its buttons answer with their own "Testing as" line, so they use the reply without the prefix.
@@ -180,6 +198,16 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (meta.media) {
     const stored = await storeMedia(env, e, meta.media);
     if (!stored.ok) { await reply(`I couldn't accept that file (${stored.reason.replace(/_/g, " ")}). Send a PDF, photo, Word file or voice note under 20 MB.`, { dm: true }); return true; }
+    const lessonId = who.role === "teacher" ? await lessonForReply(env, e) : null;
+    if (lessonId) {
+      try { await chatRepo(env, makeDb(env.DB), actor, e.correlationId).attachNotes(lessonId, { bytes: stored.bytes.slice().buffer }); }
+      catch (err) {
+        if (err instanceof AppError && !isRetryable(err)) { await reply("I couldn't share that file as notes. Send a PDF or a photo.", { dm: true }); return true; }
+        throw err;
+      }
+      await reply("Notes shared with the class.", { dm: true });
+      return true;
+    }
   }
 
   const open = await openAssignments(env, actor, e);
@@ -223,7 +251,7 @@ async function storeMedia(env: Env, e: Envelope, m: NonNullable<Meta["media"]>) 
   const key = `${e.schoolId}/${sha}`; // content-addressed per school; the same file twice is one object
   if (!(await env.FILES.head(key))) await env.FILES.put(key, bytes, { httpMetadata: { contentType: v.mime } });
   e.media = { key, mime: v.mime, sha256: sha, bytes: bytes.byteLength };
-  return { ok: true as const };
+  return { ok: true as const, bytes };
 }
 
 export async function loadActor(env: Env, who: Identity): Promise<Actor> {
@@ -254,6 +282,28 @@ async function openAssignments(env: Env, a: Actor, e: Envelope) {
   const i = e.chat.topicId ? list.findIndex((x) => x.topic === e.chat.topicId) : -1;
   if (i > 0) list.unshift(...list.splice(i, 1));
   return list.map(({ id, title, topic }) => ({ id, title, topicId: topic ?? undefined }));
+}
+
+// Completed / Partly / Not held under the lesson prompt (jobs/lesson-prompt.ts): p:lesson:<id>:<status>.
+// Backend's completeLesson checks the teacher has the class; a later tap changes the answer.
+async function onLessonButton(env: Env, ctx: IntentCtx, choice: string) {
+  const m = /^([\w-]{1,40}):(completed|partial|not_held)$/.exec(choice);
+  if (!m) return;
+  try { await chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId).completeLesson(m[1]!, { status: m[2] as AnsweredStatus }); }
+  catch (err) {
+    if (err instanceof AppError && !isRetryable(err)) return ctx.reply("I couldn't save that for this lesson.", { dm: true });
+    throw err;
+  }
+  await ctx.reply(m[2] === "completed" ? "Saved. Reply to the question with your notes any time to share them." : "Saved. The topic carries over to the next lesson.", { dm: true });
+}
+
+// A file sent as a reply to the lesson prompt is that lesson's notes. Found by the prompt's provider message id in
+// this private chat, so only the teacher who was asked, in their own chat, can attach to it.
+async function lessonForReply(env: Env, e: Envelope) {
+  if (e.chat.type !== "private" || !e.replyToMessageId) return null;
+  const r = await env.DB.prepare(`SELECT idem_key FROM outbox WHERE channel = ? AND chat_id = ? AND provider_message_id = ? AND idem_key LIKE '${LESSON_ASK}%'`)
+    .bind(e.channel, e.chat.id, e.replyToMessageId).first<{ idem_key: string }>();
+  return r ? r.idem_key.slice(LESSON_ASK.length) : null;
 }
 
 // "Got it" / "Still stuck" under a teacher's reply (jobs/doubt-replies.ts): p:doubt:<id>:<resolve|reopen>.
@@ -322,8 +372,27 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
   if (res[0]!.meta.changes !== 1) return reply("That code was just used. Ask for a new one.");
   e.schoolId = inv.schoolId; e.from.userId = userId;
   await audit(env, e, userId, "telegram.linked", "ok", { role: inv.role });
-  const hello = { student: "You're linked. I'll show your work with /mywork; tell me if you're stuck with /stuck.", guardian: `You're linked to ${student?.name}. You'll get a short weekly digest; send /quiet to pause.`, teacher: "You're linked as a teacher. Add me to your class group as admin and send /link <class join code> there.", coordinator: "You're linked as a coordinator. Teacher attendance and cover alerts for your grades will come here.", admin: "" } as const;
-  return reply(hello[inv.role]);
+  const hello = {
+    student: "You're linked. Choose an action below to check your work, ask for help, or submit it.",
+    guardian: `You're linked to ${student?.name}. Choose an action below to see this week's update or pause messages.`,
+    teacher: "You're linked as a teacher. Choose an action below, or add me as an admin to your class group and send /link with its class code.",
+    coordinator: "You're linked as a coordinator. Choose an action below to check school status or report an absence.",
+    admin: "You're linked as a school admin. Use the menu below to get started.",
+  } as const;
+  return reply(hello[inv.role], { buttons: menuRows(inv.role) });
+}
+
+async function onMenu(role: Role, reply: Reply) {
+  const intro = {
+    student: "Check your work, ask your teacher for help, or hand in an assignment.",
+    teacher: "Set homework, check class progress, check in, or report an absence.",
+    guardian: "See your child's weekly update or pause messages.",
+    coordinator: "Check school status or report an absence.",
+    admin: "Check school status or open Hallpass for admin tasks.",
+  } as const;
+  return reply(`Hallpass · ${MENU_LABEL[role]}\n\n${intro[role]}\nChoose an action:`, {
+    buttons: menuRows(role, false),
+  });
 }
 
 async function onLink(env: Env, e: Envelope, who: Identity | null, code: string | undefined, cc: ClassChat | null, reply: Reply) {
@@ -362,6 +431,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
+  if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)
     .first<{ id: string; schoolId: string; intent: string; state: string; workflowId: string | null; payload: string }>();

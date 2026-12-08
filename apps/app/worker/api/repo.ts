@@ -1,13 +1,13 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
+import { ASSIGNMENT, WORK, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, type TraceEvent } from "@hallpass/ai";
+import { coverFacts, coverTemplate, insightEvidenceHash, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -285,6 +285,34 @@ export function decidingEvent(events: TraceEvent[]) {
   return last((o) => o === "denied" || o === "failed") ?? last((o) => o === "skipped") ?? sorted.at(-1);
 }
 
+// ---------- document sections (pure) ----------
+export const EXTRACTOR_VERSION = "md-v1";
+const SECTION_TARGET = 3000; // characters; long sections are cut at paragraph breaks near this size
+// Markdown -> numbered sections: one per heading (#, ##, ###); text before the first heading is "Introduction".
+// A document with no headings is cut into paragraph runs, so the model still gets small pieces.
+export function splitSections(md: string): { id: number; heading: string; text: string }[] {
+  const lines = md.replace(/\r/g, "").split("\n");
+  const raw: { heading: string; text: string[] }[] = [{ heading: "Introduction", text: [] }];
+  for (const line of lines) {
+    const h = /^#{1,3}\s+(.+?)\s*#*$/.exec(line);
+    if (h) raw.push({ heading: h[1]!.trim().slice(0, 120), text: [] });
+    else raw.at(-1)!.text.push(line);
+  }
+  const out: { heading: string; text: string }[] = [];
+  for (const r of raw) {
+    const body = r.text.join("\n").trim();
+    if (!body && r.heading === "Introduction") continue;
+    if (body.length <= SECTION_TARGET) { out.push({ heading: r.heading, text: body }); continue; }
+    let chunk = "", part = 1;
+    for (const para of body.split(/\n\s*\n/)) {
+      if (chunk && chunk.length + para.length > SECTION_TARGET) { out.push({ heading: `${r.heading} (part ${part++})`, text: chunk.trim() }); chunk = ""; }
+      chunk += para + "\n\n";
+    }
+    if (chunk.trim()) out.push({ heading: part > 1 ? `${r.heading} (part ${part})` : r.heading, text: chunk.trim() });
+  }
+  return out.map((x, id) => ({ id, ...x }));
+}
+
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);
@@ -542,8 +570,31 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .map((x) => ({ kind: "late" as const, by: "student" as const, id: x.id, studentId: studentOf.get(x.workItemId) ?? "", workItemId: x.workItemId, minutesLate: Math.round((x.createdAt.getTime() - a.dueAt.getTime()) / 60_000) })),
       ...work.filter((w) => a.dueAt < now() && !subs.some((x) => x.workItemId === w.id)).map((w) => ({ kind: "missing" as const, by: "student" as const, id: w.id, studentId: w.studentId })),
     ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
-    const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
+    // The same hash the insight generator stores (packages/ai), so "stale" compares like with like.
+    const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+    const evidenceHash = await insightEvidenceHash({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items });
     return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
+  }
+
+  // ----- documents -----
+  // R2 first, then the documents row; the same bytes in a school are one document (sha256), so a re-upload reuses it.
+  async function storeDocument(bytes: ArrayBuffer, type: "notes" | "assignment_brief", classId: string) {
+    if (bytes.byteLength > MAX_UPLOAD) throw new ValidationError("too_large", { maxBytes: MAX_UPLOAD });
+    const mime = sniffMime(new Uint8Array(bytes));
+    if (!mime) throw new ValidationError("unsupported file type");
+    if (!ctx.files) throw new Error("R2 binding missing");
+    const sha = await sha256Hex(bytes);
+    const fileKey = `${S}/${sha}`;
+    await ctx.files.put(fileKey, bytes, { httpMetadata: { contentType: mime } });
+    await db.insert(t.documents).values({ id: uid(), schoolId: S, sha256: sha, fileKey, mime, bytes: bytes.byteLength, type, ownerKind: "class", ownerId: classId, uploadedBy: actor.userId }).onConflictDoNothing();
+    return (await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.sha256, sha)) }))!;
+  }
+  // A document is the class's work material: its teachers, the uploader and admins may extract or read it.
+  async function getReadableDocument(id: string) {
+    const d = await found(await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.id, id)) }), "document", id, "assignment.create");
+    if (d.uploadedBy === actor.userId) return d;
+    await guard("assignment.create", { classId: d.ownerKind === "class" ? d.ownerId : undefined }, ["document", id]);
+    return d;
   }
 
   const self = {
@@ -693,24 +744,74 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (id) { const prev = await db.query.assignments.findFirst({ where: and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id)) }); if (prev) return (await summaries([prev]))[0]!; }
       const dueAt = new Date(r.dueAt);
       if (Number.isNaN(dueAt.getTime())) throw new ValidationError("dueAt must be an ISO date");
-      const targets = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
-      for (const tg of targets) await checkTarget(r.classId, tg);
+      const given = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
+      const aud = await audience(r.classId, given);
+      if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
+      // Snapshot: a group or individual audience is stored as its resolved students, so a later group edit
+      // can't add or remove work. The group rows stay for "where is this group used". A class stays a class.
+      const classWide = given.some((tg) => tg.kind === "class");
+      const targets = classWide ? given : [...given.filter((tg) => tg.kind === "group"), ...aud.studentIds.map((sid) => ({ kind: "student" as const, id: sid }))];
       const a = { id: id ?? uid(), schoolId: S, classId: r.classId, createdBy: actor.userId, title: r.title.trim(), subject: r.subject ?? null, instructions: r.instructions, dueAt, state: "draft" as const };
       await batch(db, [
         db.insert(t.assignments).values(a),
-        ...targets.map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
-        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: targets.length }),
+        ...[...new Map(targets.map((tg) => [`${tg.kind}:${tg.id}`, tg])).values()].map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
+        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: given.length, recipients: aud.recipients }),
       ]);
       live({ type: "assignment.changed", assignmentId: a.id, classId: a.classId, state: "draft" });
       return (await summaries([{ ...a, sourceDocumentId: null, telegramTopicId: null, createdAt: now() }]))[0]!;
     },
+    async previewAudience(r: T.AudiencePreviewReq): Promise<T.AudiencePreview> {
+      await getClass(r.classId, "assignment.create");
+      await guard("assignment.create", { classId: r.classId }, ["class", r.classId]);
+      const { studentIds: _, ...p } = await audience(r.classId, r.targets);
+      return p;
+    },
+    async listGroups(classId: string): Promise<T.StudentGroup[]> {
+      await getClass(classId, "assignment.create");
+      await guard("assignment.create", { classId }, ["class", classId]);
+      const groups = await db.select().from(t.studentGroups).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.classId, classId))).orderBy(asc(t.studentGroups.name));
+      if (!groups.length) return [];
+      const ids = groups.map((g) => g.id);
+      const members = await db.select({ g: t.studentGroupMembers.groupId, s: t.studentGroupMembers.studentId }).from(t.studentGroupMembers)
+        .innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId)).where(and(inArray(t.studentGroupMembers.groupId, ids), eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const uses = await db.select({ g: t.assignmentTargets.targetId, n: sql<number>`count(*)` }).from(t.assignmentTargets).innerJoin(t.assignments, eq(t.assignments.id, t.assignmentTargets.assignmentId))
+        .where(and(eq(t.assignments.schoolId, S), eq(t.assignmentTargets.kind, "group"), inArray(t.assignmentTargets.targetId, ids), inArray(t.assignments.state, ["pending_approval", "published"]))).groupBy(t.assignmentTargets.targetId);
+      return groups.map((g) => ({ id: g.id, name: g.name, studentIds: members.filter((m) => m.g === g.id).map((m) => m.s), inUse: Number(uses.find((u) => u.g === g.id)?.n ?? 0) }));
+    },
+    async saveGroup(classId: string | null, groupId: string | null, r: T.SaveGroupReq): Promise<{ id: string }> {
+      const g = groupId ? await found(await db.query.studentGroups.findFirst({ where: and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, groupId)) }), "group", groupId, "group.save") : null;
+      const cid = g?.classId ?? classId!;
+      await getClass(cid, "group.save");
+      await guard("assignment.create", { classId: cid }, ["class", cid]);
+      const name = r.name.trim(), studentIds = [...new Set(r.studentIds)];
+      if (!name) throw new ValidationError("a group needs a name");
+      if (!studentIds.length) throw new ValidationError("a group needs at least one student");
+      const ok = await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, cid), inArray(t.students.id, studentIds)));
+      if (ok.length !== studentIds.length) throw new ValidationError("every member must be a student of this class");
+      const id = g?.id ?? uid();
+      await batch(db, [
+        g ? db.update(t.studentGroups).set({ name }).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, id))) : db.insert(t.studentGroups).values({ id, schoolId: S, classId: cid, name }),
+        db.delete(t.studentGroupMembers).where(eq(t.studentGroupMembers.groupId, id)),
+        ...studentIds.map((sid) => db.insert(t.studentGroupMembers).values({ groupId: id, studentId: sid })),
+        audit("group.save", "group", id, "ok", { classId: cid, members: studentIds.length }),
+      ]);
+      return { id };
+    },
     async getAssignment(id: string): Promise<T.AssignmentDetail> {
       const a = await getAssignment(id, "progress.view");
-      await guard("progress.view", { classId: a.classId }, ["assignment", id]);
-      const targets = await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
+      // Students and parents only reach work set for them; anyone else gets the same answer as a wrong id.
+      if (actor.role === "student" || actor.role === "guardian") {
+        const mine = actor.role === "student" ? (actor.studentId ? [actor.studentId] : []) : (actor.childIds ?? []);
+        const w = mine.length ? await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), inArray(t.workItems.studentId, mine)) }) : undefined;
+        if (!w) { await audit("progress.view", "assignment", id, "denied", { reason: "not_a_recipient" }); throw new NotFoundError("assignment"); }
+        await guard("progress.view", { studentId: w.studentId }, ["assignment", id]);
+      } else await guard("progress.view", { classId: a.classId }, ["assignment", id]);
+      const own = actor.role === "student" ? [actor.studentId!] : actor.role === "guardian" ? (actor.childIds ?? []) : null;
+      // Who else got targeted work is staff-only: students and parents see no targets and only their own work.
+      const targets = own ? [] : await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
       const work = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, studentName: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
-        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id))).orderBy(asc(t.students.name));
+        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), own ? inArray(t.workItems.studentId, own) : undefined)).orderBy(asc(t.students.name));
       return { ...(await summaries([a]))[0]!, instructions: a.instructions, targets, work: work.map(toWorkItem) };
     },
     async transitionAssignment(id: string, event: AssignmentEvent): Promise<T.AssignmentSummary> {
@@ -1154,6 +1255,42 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
     },
 
+    // ===== documents and extracts =====
+    async uploadDocument(classId: string, file: { bytes: ArrayBuffer }): Promise<T.Document> {
+      await getClass(classId, "assignment.create");
+      await guard("assignment.create", { classId }, ["class", classId]);
+      const d = await storeDocument(file.bytes, "assignment_brief", classId);
+      await audit("document.upload", "document", d.id, "ok", { classId, mime: d.mime });
+      return { id: d.id, sha256: d.sha256, mime: d.mime, bytes: d.bytes, type: d.type, createdAt: d.createdAt.toISOString() };
+    },
+    // convert turns the file into markdown (Workers AI toMarkdown in the Worker, a stub in tests). It runs once per
+    // document; the same bytes in a school are always the same document, so this is also once per file.
+    async extractDocument(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>): Promise<T.DocumentExtract> {
+      const d = await getReadableDocument(id);
+      const view = (x: typeof t.documentExtracts.$inferSelect, cached: boolean): T.DocumentExtract => ({ documentId: id, sha256: x.sha256, extractorVersion: x.extractorVersion, cached, sections: x.sections });
+      const mine = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, id)) });
+      if (mine) return view(mine, true);
+      if (!ctx.files) throw new Error("R2 binding missing");
+      const obj = await ctx.files.get(d.fileKey);
+      if (!obj) throw new NotFoundError("file");
+      const markdown = await convert({ name: `${d.id}`, mime: d.mime, bytes: await obj.arrayBuffer() });
+      const parts = splitSections(markdown);
+      const markdownKey = `${S}/extracts/${d.sha256}.md`;
+      await ctx.files.put(markdownKey, markdown, { httpMetadata: { contentType: "text/markdown" } }); // R2 first, then the row
+      const row = { documentId: id, schoolId: S, sha256: d.sha256, markdownKey, sections: parts.map(({ id, heading, text }) => ({ id, heading, chars: text.length })), extractorVersion: EXTRACTOR_VERSION, createdAt: now() };
+      await batch(db, [db.insert(t.documentExtracts).values(row).onConflictDoNothing(), audit("document.extract", "document", id, "ok", { sections: parts.length, chars: markdown.length })]);
+      return view(row, false);
+    },
+    async extractSections(id: string, sectionIds: number[]): Promise<T.ExtractSectionsRes> {
+      await getReadableDocument(id);
+      const x = await found(await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, id)) }), "extract", id, "assignment.create");
+      const obj = await ctx.files?.get(x.markdownKey);
+      if (!obj) throw new NotFoundError("extract");
+      const parts = splitSections(await obj.text());
+      const want = new Set(sectionIds);
+      return { sections: parts.filter((p) => want.has(p.id)).map(({ id, heading, text }) => ({ id, heading, text })) };
+    },
+
     // ===== lessons and class notes =====
     async openLesson(r: T.OpenLessonReq): Promise<T.Lesson> {
       checkDate(r.date);
@@ -1192,15 +1329,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async attachNotes(id: string, file: { bytes: ArrayBuffer }): Promise<T.Lesson> {
       const l = await getLessonRow(id, "notes.share");
       await guard("notes.share", { classId: l.classId }, ["lesson", id]);
-      if (file.bytes.byteLength > MAX_UPLOAD) throw new ValidationError("too_large", { maxBytes: MAX_UPLOAD });
-      const mime = sniffMime(new Uint8Array(file.bytes));
-      if (!mime) throw new ValidationError("unsupported file type");
-      if (!ctx.files) throw new Error("R2 binding missing");
-      const sha = await sha256Hex(file.bytes);
-      const fileKey = `${S}/${sha}`;
-      await ctx.files.put(fileKey, file.bytes, { httpMetadata: { contentType: mime } }); // R2 first, then the rows
-      await db.insert(t.documents).values({ id: uid(), schoolId: S, sha256: sha, fileKey, mime, bytes: file.bytes.byteLength, type: "notes", ownerKind: "class", ownerId: l.classId, uploadedBy: actor.userId }).onConflictDoNothing();
-      const doc = (await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.sha256, sha)) }))!;
+      const doc = await storeDocument(file.bytes, "notes", l.classId);
       await batch(db, [db.update(t.lessons).set({ notesDocumentId: doc.id }).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.id, id))), audit("notes.share", "lesson", id, "ok", { documentId: doc.id })]);
       return (await lessonViews([(await getLessonRow(id, "notes.share"))]))[0]!;
     },
@@ -1468,14 +1597,28 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
+  /** Unique students an audience reaches now, with a hash the teacher's preview is checked against. */
+  async function audience(classId: string, targets: T.Target[]) {
+    for (const tg of targets) await checkTarget(classId, tg);
+    const ids = new Set<string>();
+    for (const tg of targets) {
+      if (tg.kind === "student") ids.add(tg.id);
+      if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
+        .where(and(eq(t.studentGroupMembers.groupId, tg.id), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+    }
+    const studentIds = [...ids].sort();
+    if (!studentIds.length) throw new ValidationError("no students in this audience");
+    const linked = studentIds.length ? (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds), isNotNull(t.students.userId)))).length : 0;
+    return { studentIds, recipients: studentIds.length, chat: linked, webOnly: studentIds.length - linked, audienceHash: await sha256Hex(`${classId}|${studentIds.join(",")}`) };
+  }
   async function targetStudents(assignmentId: string, classId: string) {
     const targets = await db.select().from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, assignmentId));
     const ids = new Set<string>();
+    // Group rows are skipped: their members were snapshotted as student rows when the assignment was created.
     for (const tg of targets) {
       if (tg.kind === "student") ids.add(tg.targetId);
       if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
-      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
-        .where(and(eq(t.studentGroupMembers.groupId, tg.targetId), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
     }
     return [...ids];
   }
