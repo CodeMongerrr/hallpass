@@ -9,12 +9,15 @@
 -- Test personas for `/as <persona>` in chat (ENVIRONMENT=dev only) use these stable user ids; see PERSONAS in api/repo.ts.
 -- Join codes for /link in the groups: 7-B = HP7B42, 8-A = HP8A42.
 
-INSERT OR IGNORE INTO schools (id, name, timezone, created_at) VALUES ('sch_demo', 'Hallpass Demo School', 'Asia/Kolkata', CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT INTO schools (id, name, timezone, created_at) VALUES ('sch_demo', 'Lodha World School', 'Asia/Kolkata', CAST(strftime('%s','now') AS INTEGER) * 1000)
+  ON CONFLICT(id) DO UPDATE SET name = excluded.name, timezone = excluded.timezone;
 
-INSERT OR IGNORE INTO policies (id, school_id, version, quiet_start, quiet_end, ladder, channels, approvals, created_at) VALUES
-  ('pol_demo_1', 'sch_demo', 1, '21:00', '07:00',
+-- School policy as agreed for the demo: duty hours 07:30-14:00.
+INSERT INTO policies (id, school_id, version, quiet_start, quiet_end, duty_start, duty_end, ladder, channels, approvals, created_at) VALUES
+  ('pol_demo_1', 'sch_demo', 1, '21:00', '07:00', '07:30', '14:00',
    '[{"at":"T-48h","to":"student"},{"at":"T-24h","to":"student"},{"at":"overdue","to":["student","teacher"]},{"at":"overdue+48h","to":"guardian"}]',
-   '["telegram"]', '["create_assignment","roster_import","leave_request"]', CAST(strftime('%s','now') AS INTEGER) * 1000);
+   '["telegram"]', '["create_assignment","roster_import","leave_request"]', CAST(strftime('%s','now') AS INTEGER) * 1000)
+  ON CONFLICT(id) DO UPDATE SET duty_start = excluded.duty_start, duty_end = excluded.duty_end;
 
 -- Converge an older seed: drop links that changed shape, and rows from an earlier version of this file.
 DELETE FROM teacher_classes WHERE school_id = 'sch_demo';
