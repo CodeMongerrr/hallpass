@@ -45,3 +45,9 @@ export const discordGuilds = sqliteTable("discord_guilds", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   syncedAt: integer("synced_at", { mode: "timestamp_ms" }),
 }, (t) => [index("discord_guilds_school").on(t.schoolId)]);
+
+// When a periodic job last finished, so the next run covers everything since then even if a cron tick was skipped.
+export const jobRuns = sqliteTable("job_runs", {
+  name: text("name").primaryKey(),
+  lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }).notNull(),
+});

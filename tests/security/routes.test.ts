@@ -19,10 +19,22 @@ describe("/ops/run", () => {
     expect((await call("/ops/run", { method: "POST" })).status).toBe(401);
     expect((await call("/ops/run", { method: "POST", headers: { Authorization: "Bearer guess" } })).status).toBe(401);
     deps.session = async () => ({ userId: "tchA", schoolId: "schA", role: "teacher" });
-    expect((await call("/ops/run", { method: "POST" })).status).toBe(403);
+    expect((await call("/ops/run", { method: "POST" })).status).toBe(401); // outside dev a session never runs jobs
+    (h.env as any).ENVIRONMENT = "dev";
+    expect((await call("/ops/run", { method: "POST" })).status).toBe(403); // in dev, admins only
+  });
+
+  it("outside dev, an admin session cannot run jobs or Discord setup; only the ops token can", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    expect((await call("/ops/run?job=sweep", { method: "POST" })).status).toBe(401);
+    expect((await call("/ops/discord/setup?guild=12345678", { method: "POST" })).status).toBe(401);
+    expect((await call("/ops/run?job=sweep", { method: "POST", headers: { Authorization: "Bearer ops-token" } })).status).toBe(200);
+    expect((await call("/ops/dead", {})).status).toBe(200); // read-only dead letters stay open to the admin
+    expect((await call("/ops/dead/outbox/none/retry", { method: "POST" })).status).toBe(404); // retry too: reaches the lookup, not 401
   });
 
   it("an admin session runs its own school only, whatever ?school= says", async () => {
+    (h.env as any).ENVIRONMENT = "dev";
     h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('asgB', 'schB', 'clsB', 'tchB', 'E', 'x', ?, 'published', 0)`, Date.now() - 3_600_000);
     h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiB', 'schB', 'asgB', 'stuB', 'assigned')`);
     deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
@@ -82,8 +94,24 @@ describe("dead letters", () => {
   });
 });
 
+describe("dead outbox retry", () => {
+  it("a dead send the provider confirmed is not resent (409); unconfirmed dead and failed rows are", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    const row = (id: string, status: string, pid: string | null) => h.sql(`INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, provider_message_id, created_at)
+      VALUES (?, ?, 'schA', 'c', 'telegram', '1', '{"kind":"text","text":"x"}', ?, 8, ?, 0)`, id, id, status, pid);
+    row("sent1", "dead", "777"); row("lost1", "dead", null); row("fail1", "failed", null);
+    const r = await call("/ops/dead/outbox/sent1/retry", { method: "POST" });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { title: string }).title).toBe("already delivered, not resent");
+    expect((await call("/ops/dead/outbox/lost1/retry", { method: "POST" })).status).toBe(204);
+    expect((await call("/ops/dead/outbox/fail1/retry", { method: "POST" })).status).toBe(204);
+    expect(h.sql(`SELECT id, status FROM outbox ORDER BY id`)).toEqual([{ id: "fail1", status: "pending" }, { id: "lost1", status: "pending" }, { id: "sent1", status: "dead" }]);
+  });
+});
+
 describe("ops hardening", () => {
   it("refuses a cross-site POST even with an admin session", async () => {
+    (h.env as any).ENVIRONMENT = "dev";
     deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
     expect((await call("/ops/run?job=sweep", { method: "POST", headers: { origin: "https://evil.example" } })).status).toBe(403);
     expect((await call("/ops/run?job=sweep", { method: "POST", headers: { origin: "https://x" } })).status).toBe(200);

@@ -3,6 +3,7 @@ import { AppError, AuthError, ForbiddenError, RateLimited, ValidationError, isRe
 import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
+import { personaOn } from "./channels/persona";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
 import { processInbound, retryable } from "./channels/inbound";
@@ -61,9 +62,12 @@ app.use("/ops/*", async (c, next) => {
   if (limiter && !(await limiter.limit({ key: `ops:${c.req.header("cf-connecting-ip") ?? "?"}` })).success) throw new RateLimited("rate_limited", 60);
   await next();
 });
-async function opsActor(c: { req: { header(n: string): string | undefined; raw: Request; query(k: string): string | undefined }; env: Env }) {
+// sessionOk: whether an admin session may call this route. Jobs that message real people (reminders, briefings)
+// and Discord setup take the ops token only, except in local dev, where the admin's demo button may run them.
+async function opsActor(c: { req: { header(n: string): string | undefined; raw: Request; query(k: string): string | undefined }; env: Env }, sessionOk = true) {
   const bearer = c.req.header("Authorization")?.replace(/^Bearer /, "");
   if (bearer && c.env.OPS_TOKEN && (await safeEqual(bearer, c.env.OPS_TOKEN))) return { userId: "ops", schoolId: c.req.query("school") || undefined };
+  if (!sessionOk) throw new AuthError("ops_token_required");
   const s = await deps.session(c.req.raw, c.env);
   if (!s) throw new AuthError("no_session");
   if (s.role !== "admin") throw new ForbiddenError("role_lacks_action");
@@ -72,7 +76,7 @@ async function opsActor(c: { req: { header(n: string): string | undefined; raw: 
 
 // Demo trigger: POST /ops/run?job=sweep|briefing|checkins|all
 app.post("/ops/run", async (c) => {
-  const { schoolId } = await opsActor(c);
+  const { schoolId } = await opsActor(c, personaOn(c.env));
   const job = c.req.query("job") ?? "all";
   const now = Date.now();
   const out: Record<string, unknown> = {};
@@ -84,7 +88,7 @@ app.post("/ops/run", async (c) => {
 
 // Discord server build and role sync without a slash command: POST /ops/discord/setup?guild=<id>[&school=<id>]
 app.post("/ops/discord/setup", async (c) => {
-  const { userId, schoolId } = await opsActor(c);
+  const { userId, schoolId } = await opsActor(c, personaOn(c.env));
   const guild = c.req.query("guild") ?? "";
   if (!schoolId || !/^\d{5,25}$/.test(guild)) throw new ValidationError("school_and_guild_required");
   const setup = await setupGuild(c.env, guild, schoolId, userId);
