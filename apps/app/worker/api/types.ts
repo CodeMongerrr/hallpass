@@ -95,7 +95,18 @@ export type AssignmentSummary = {
 };
 // GET /api/assignments?classId= -> AssignmentSummary[]
 // POST /api/assignments -> AssignmentSummary (state "draft"; work items created on approve)
-export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[] };
+// audienceHash: from POST /api/assignments/preview. If the targets now resolve to other students -> 409
+// { code: "audience_changed", before: <the hash sent>, after: AudiencePreview }. Group and student audiences
+// are stored as their resolved students, so a later group edit never adds or removes work.
+export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[]; audienceHash?: string };
+// POST /api/assignments/preview  staff who can set work for the class. Empty audience -> 400.
+export type AudiencePreviewReq = { classId: string; targets: Target[] };
+export type AudiencePreview = { recipients: number; chat: number; webOnly: number; audienceHash: string };
+// GET  /api/classes/:id/groups -> StudentGroup[]      POST /api/classes/:id/groups SaveGroupReq -> { id }
+// PUT  /api/groups/:id SaveGroupReq -> { id }          staff of the class (teacher, coordinator, admin) only;
+// members must be students of the group's class; empty name or no members -> 400. Groups are never shown to students.
+export type StudentGroup = { id: string; name: string; studentIds: string[]; inUse: number };
+export type SaveGroupReq = { name: string; studentIds: string[] };
 // GET /api/assignments/:id -> AssignmentDetail
 export type AssignmentDetail = AssignmentSummary & { instructions: string; targets: Target[]; work: WorkItem[] };
 // POST /api/assignments/:id/transition -> AssignmentSummary

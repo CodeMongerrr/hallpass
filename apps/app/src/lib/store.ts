@@ -188,11 +188,11 @@ export const actions = {
     });
   },
 
-  createAssignment(a: Omit<Assignment, "id" | "state" | "createdBy">) {
+  createAssignment({ studentIds, targets: _, audienceHash: __, ...a }: Omit<Assignment, "id" | "state" | "createdBy"> & { studentIds?: string[]; targets?: unknown; audienceHash?: string }) {
     const id = uid("a");
     set((s) => ({
       assignments: [...s.assignments, { ...a, id, state: "published", createdBy: s.me?.userId ?? "t_rao" }],
-      workItems: [...s.workItems, ...s.students.filter((st) => st.classId === a.classId).map((st) => ({ id: uid("w"), assignmentId: id, studentId: st.id, state: "assigned" as const, lastActivityAt: Date.now() }))],
+      workItems: [...s.workItems, ...s.students.filter((st) => st.classId === a.classId && (!studentIds || studentIds.includes(st.id))).map((st) => ({ id: uid("w"), assignmentId: id, studentId: st.id, state: "assigned" as const, lastActivityAt: Date.now() }))],
       audit: [log({ correlationId: cor(), actorKind: "user", actorName: myName(s), action: "assignment.published", outcome: "ok", channel: "web", detail: a.title }), ...s.audit],
     }));
     return id;
