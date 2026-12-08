@@ -8,6 +8,7 @@ import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gat
 import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
 import { loadActor, processInbound, retryable } from "./channels/inbound";
 import type { LiveScope } from "./live/school-live";
+import { gatewayOn } from "./channels/discord-gateway";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
 import { reconcile } from "./jobs/reconcile";
@@ -102,6 +103,18 @@ app.post("/ops/discord/setup", async (c) => {
   return c.json({ setup, sync: await syncRoles(c.env, guild) });
 });
 
+// Discord Gateway: POST /ops/discord/gateway?action=start|stop|status (needs DISCORD_GATEWAY=on to start).
+// One connection serves every school, so only the ops token may touch it, not a school admin.
+app.post("/ops/discord/gateway", async (c) => {
+  const bearer = c.req.header("Authorization")?.replace(/^Bearer /, "");
+  if (!bearer || !c.env.OPS_TOKEN || !(await safeEqual(bearer, c.env.OPS_TOKEN))) throw new AuthError("ops_token_required");
+  const gw = c.env.DISCORD_GW.get(c.env.DISCORD_GW.idFromName("main"));
+  const action = c.req.query("action") ?? "status";
+  if (action === "start") return c.json(await gw.start());
+  if (action === "stop") return c.json(await gw.stop());
+  return c.json(await gw.status());
+});
+
 // Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
 app.get("/ops/dead", async (c) => {
   const { schoolId } = await opsActor(c);
@@ -148,7 +161,9 @@ export default {
     const now = ctrl.scheduledTime;
     // One per-minute trigger runs everything: the Workers Free plan allows 5 crons per account, shared by all Workers.
     const quarter = new Date(now).getUTCMinutes() % 15 === 0;
-    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env), purgeIdempotency(makeDb(env.DB), new Date(now))] : [])];
+    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env),
+      purgeIdempotency(makeDb(env.DB), new Date(now)),
+      ...(gatewayOn(env) ? [env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] : [])] : [])]; // ensure() re-arms a lost Gateway supervisor
     ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
       for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
     }));
@@ -156,4 +171,5 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 export { SchoolLive } from "./live/school-live";
+export { DiscordGateway } from "./channels/discord-gateway";
 export { ParseDocument } from "./jobs/parse-document";

@@ -1,6 +1,6 @@
 // POST /webhooks/telegram. Verify, dedupe, enqueue, answer 200 fast. No model calls, no downloads here:
 // Telegram retries slow webhooks, and the consumer is where retries belong.
-import { Discord, IX } from "@hallpass/channels";
+import { Discord, IX, type Inbound } from "@hallpass/channels";
 import { discord } from "./discord-guild";
 import { tg } from "./outbox";
 
@@ -21,20 +21,23 @@ export async function telegramWebhook(req: Request, env: Env): Promise<Response>
   const parsed = api.parse(update, correlationId, id);
   if (!parsed) return new Response("ok"); // stickers, edits, channel posts: nothing to do
 
+  await ingest(env, parsed);
+  return new Response("ok");
+}
+
+// Store, then enqueue: shared by both webhooks and the Discord Gateway. A replay (same channel and provider id)
+// is dropped by the unique index. Stored means safe: if the enqueue fails, the row stays 'received' and the
+// reconciler (jobs/reconcile.ts) picks it up, so callers may acknowledge as soon as this returns.
+export async function ingest(env: Env, parsed: Inbound): Promise<boolean> {
   const { envelope, ...meta } = parsed;
-  const now = Date.now();
   const ins = await env.DB.prepare(
     `INSERT INTO inbound_messages (id, channel, provider_message_id, correlation_id, envelope, meta, status, attempts, received_at)
-     VALUES (?, 'telegram', ?, ?, ?, ?, 'received', 0, ?) ON CONFLICT(channel, provider_message_id) DO NOTHING`,
-  ).bind(id, envelope.providerMessageId, correlationId, JSON.stringify(envelope), JSON.stringify(meta), now).run();
-
-  // A replay (changes = 0) is dropped here. Stored means safe: if this send fails, the row stays
-  // 'received' and the reconciler (jobs/reconcile.ts) enqueues it, so we still answer 200.
-  if (ins.meta.changes === 1) {
-    await env.INBOUND.send({ inboundId: id } satisfies InboundMsg).catch((err) =>
-      console.error(JSON.stringify({ at: "gateway.enqueue", correlationId, error: String((err as Error)?.message ?? err).slice(0, 200) })));
-  }
-  return new Response("ok");
+     VALUES (?, ?, ?, ?, ?, ?, 'received', 0, ?) ON CONFLICT(channel, provider_message_id) DO NOTHING`,
+  ).bind(envelope.id, envelope.channel, envelope.providerMessageId, envelope.correlationId, JSON.stringify(envelope), JSON.stringify(meta), Date.now()).run();
+  if (ins.meta.changes !== 1) return false;
+  await env.INBOUND.send({ inboundId: envelope.id } satisfies InboundMsg).catch((err) =>
+    console.error(JSON.stringify({ at: "ingest.enqueue", correlationId: envelope.correlationId, error: String((err as Error)?.message ?? err).slice(0, 200) })));
+  return true;
 }
 
 // POST /webhooks/discord. Discord wants an answer within 3 s: verify, store, enqueue, answer "thinking"
@@ -49,17 +52,8 @@ export async function discordWebhook(req: Request, env: Env): Promise<Response> 
   try { ix = JSON.parse(body); } catch { return new Response("bad json", { status: 400 }); }
   if (ix.type === IX.PING) return Response.json({ type: 1 });
 
-  const id = crypto.randomUUID(), correlationId = crypto.randomUUID();
-  const parsed = d.parse(ix, correlationId, id);
+  const parsed = d.parse(ix, crypto.randomUUID(), crypto.randomUUID());
   if (!parsed) return Response.json({ type: 4, data: { content: "Not supported yet.", flags: 64 } });
-  const { envelope, ...meta } = parsed;
-  const ins = await env.DB.prepare(
-    `INSERT INTO inbound_messages (id, channel, provider_message_id, correlation_id, envelope, meta, status, attempts, received_at)
-     VALUES (?, 'discord', ?, ?, ?, ?, 'received', 0, ?) ON CONFLICT(channel, provider_message_id) DO NOTHING`,
-  ).bind(id, envelope.providerMessageId, correlationId, JSON.stringify(envelope), JSON.stringify(meta), Date.now()).run();
-  if (ins.meta.changes === 1) {
-    await env.INBOUND.send({ inboundId: id } satisfies InboundMsg).catch((err) =>
-      console.error(JSON.stringify({ at: "gateway.discord.enqueue", correlationId, error: String((err as Error)?.message ?? err).slice(0, 200) })));
-  }
+  await ingest(env, parsed);
   return Response.json(Discord.deferred(ix.type!));
 }

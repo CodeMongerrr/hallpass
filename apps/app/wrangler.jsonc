@@ -21,8 +21,9 @@
     ]
   },
   // Live dashboards (WebSocket per school) and teacher tracker presence.
-  "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SchoolLive"] }],
+  // DISCORD_GW: the single Discord Gateway connection (optional, DISCORD_GATEWAY=on).
+  "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SchoolLive"] }, { "tag": "v2", "new_sqlite_classes": ["DiscordGateway"] }],
   // Document parse -> wait for teacher approval -> commit. Durable across restarts.
   "workflows": [{ "name": "parse-document", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
   // Workers AI: toMarkdown for PDF/DOCX/images, Whisper for voice notes, embeddings.
@@ -51,7 +52,7 @@
           { "queue": "hallpass-outbox-staging", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-staging" }
         ]
       },
-      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
       "workflows": [{ "name": "parse-document-staging", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
       "ai": { "binding": "AI" },
       "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-staging" }],
@@ -70,7 +71,7 @@
           { "queue": "hallpass-outbox-production", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-production" }
         ]
       },
-      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
       "workflows": [{ "name": "parse-document-production", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
       "ai": { "binding": "AI" },
       "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-production" }],

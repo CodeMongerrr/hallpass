@@ -6,11 +6,12 @@ import { ProviderError } from "./telegram";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const API = "https://discord.com/api/v10";
 export const DISCORD_MAX_SKEW_S = 300; // interactions older than this are replays
-export const PERM = { ADMINISTRATOR: 1n << 3n, VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, SEND_MESSAGES_IN_THREADS: 1n << 38n, CONNECT: 1n << 20n, READ_MESSAGE_HISTORY: 1n << 16n, CREATE_PUBLIC_THREADS: 1n << 35n };
+export const PERM = { ADMINISTRATOR: 1n << 3n, MANAGE_MESSAGES: 1n << 13n, VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, SEND_MESSAGES_IN_THREADS: 1n << 38n, CONNECT: 1n << 20n, READ_MESSAGE_HISTORY: 1n << 16n, CREATE_PUBLIC_THREADS: 1n << 35n };
 export const IX = { PING: 1, COMMAND: 2, COMPONENT: 3, AUTOCOMPLETE: 4, MODAL: 5 } as const;
 const EPHEMERAL = 64;
 
-export type DiscordMeta = { guildId?: string; permissions?: string; token: string; isAdmin: boolean };
+// token: interaction token (slash commands, buttons); absent for chat messages read from the Gateway.
+export type DiscordMeta = { guildId?: string; permissions?: string; token?: string; isAdmin: boolean; messageId?: string };
 
 const hex = (s: string) => {
   if (!/^(?:[0-9a-f]{2})+$/i.test(s)) return null;
@@ -96,6 +97,29 @@ export class Discord {
     const fields = (i.data?.components ?? []).flatMap((row: any) => row.components ?? []).map((c: any) => `${c.custom_id}: ${c.value ?? ""}`);
     const envelope: Envelope = { ...base, kind: "text", text: `[${i.data?.custom_id}]\n${fields.join("\n")}`.slice(0, 8000) };
     return { envelope, discord };
+  }
+
+  // A chat message from the Gateway (MESSAGE_CREATE). parentOf maps a thread to its channel (forum posts).
+  // Only what is meant for the bot: a DM, a file, a mention of the bot, or a reply to the bot. Class chatter is not read
+  // further, not stored and not sent to the model (Discord has no privacy mode; this is ours).
+  parseMessage(m: unknown, correlationId: string, id: string, parentOf?: string, botId?: string): (Inbound & { discord: DiscordMeta }) | null {
+    const d = m as any;
+    if (!d?.id || !d.author?.id || d.author.bot || d.webhook_id || (d.type !== 0 && d.type !== 19)) return null; // user text and replies only
+    const att = d.attachments?.[0];
+    const forUs = !d.guild_id || !!att || (botId && (d.mentions?.some((u: any) => u.id === botId) || d.referenced_message?.author?.id === botId));
+    if (!forUs) return null;
+    const mime: string = att?.content_type ?? "application/octet-stream";
+    const kind: Envelope["kind"] = !att ? "text" : mime.startsWith("image/") ? "image" : mime.startsWith("audio/") ? "audio" : mime.startsWith("video/") ? "video" : "document";
+    if (!att && !d.content) return null;
+    const envelope: Envelope = {
+      id, correlationId, channel: "discord", providerMessageId: `msg:${d.id}`, receivedAt: new Date().toISOString(), kind,
+      from: { channelUserId: String(d.author.id), displayName: d.member?.nick ?? d.author.global_name ?? d.author.username },
+      chat: parentOf ? { id: parentOf, type: "group", topicId: String(d.channel_id) } : { id: String(d.channel_id), type: d.guild_id ? "group" : "private" },
+      text: d.content ? String(d.content).slice(0, 8000) : undefined,
+      replyToMessageId: d.message_reference?.message_id,
+    };
+    const media: MediaRef | undefined = att ? { fileId: att.url, mime, bytes: att.size, name: att.filename } : undefined;
+    return { envelope, media, discord: { guildId: d.guild_id, isAdmin: false, messageId: String(d.id) } };
   }
 
   // The 3-second answer to an interaction: "thinking", visible only to the person who asked.
