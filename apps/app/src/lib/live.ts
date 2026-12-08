@@ -15,7 +15,7 @@ export function applyLiveEvent(e: LiveEvent) {
   if (!DEMO) {
     const s = getState();
     // A teacher's screens only show their own classes; other classes' events change nothing for them.
-    if (s.me?.role === "teacher" && "classId" in e && !(s.me.classIds ?? []).includes(e.classId)) return;
+    if ((s.me?.role === "teacher" || s.me?.role === "coordinator") && "classId" in e && !(s.me.classIds ?? []).includes(e.classId)) return;
     // Our own write already reloaded; its echo from the socket doesn't need another full reload.
     if (s.sync.at && Date.now() - s.sync.at < 1500) return;
     return reloadSoon();
