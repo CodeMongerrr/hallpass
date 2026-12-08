@@ -24,6 +24,9 @@ export function doubtStatus(d: Doubt) {
 
 const who = (s: State, id: string, d?: Doubt) => (d && id === d.studentId ? d.studentName : undefined) ?? s.students.find((x) => x.id === id)?.name ?? s.teachers.find((x) => x.id === id)?.name ?? (s.me?.userId === id ? "You" : "Someone");
 const ms = (iso: string) => Date.parse(iso);
+/** Messages carry the author's user id, not the student record id, so name them by role. */
+const author = (s: State, m: DoubtMessage, d: Doubt) =>
+  m.authorId === s.me?.userId ? "You" : m.authorRole === "student" ? d.studentName : s.teachers.find((t) => t.id === m.authorId)?.name ?? "Teacher";
 const nextSchoolDay = () => { const d = new Date(); do d.setDate(d.getDate() + 1); while (d.getDay() === 0); return d.toLocaleDateString("en-CA"); };
 
 /** The conversation and the actions the viewer may take. Students never see internal notes. */
@@ -62,7 +65,7 @@ function Thread({ doubt }: { doubt: Doubt }) {
       <ol className="space-y-2">
         {msgs.map((m) => (
           <li key={m.id} className={cx("rounded-lg border-2 p-3", m.internal ? "border-dashed border-ink/40 bg-paper" : m.authorId === doubt.studentId ? "border-ink bg-white" : "border-ink bg-bus-soft")}>
-            <p className="text-xs text-ink-2">{who(s, m.authorId, doubt)} · {ago(ms(m.at))}{m.internal && " · note for staff only"}</p>
+            <p className="text-xs text-ink-2">{author(s, m, doubt)} · {ago(ms(m.at))}{m.internal && " · note for staff only"}</p>
             <p className="mt-1 whitespace-pre-wrap">{m.body}</p>
           </li>
         ))}
