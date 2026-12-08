@@ -192,7 +192,8 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
   );
 }
 
-export function Tracker() {
+/** `embedded`: shown as a tab inside another page (Operations, Teachers), which supplies the heading. */
+export function Tracker({ embedded = false }: { embedded?: boolean }) {
   const s = useStore(), now = useClock();
   const realMin = DEMO ? minuteOf(now) : schoolMinute(s.school.timezone, new Date(now));
   // Each school's duty hours come from /api/me; the server enforces the same window.
@@ -226,7 +227,7 @@ export function Tracker() {
 
   return (
     <>
-      <PageHeader kicker={`${s.school.name} · staff only`} title="Where is everyone" />
+      {embedded ? <h2 className="mb-4 text-2xl font-black">Where is everyone</h2> : <PageHeader kicker={`${s.school.name} · staff only`} title="Where is everyone" />}
       {!DEMO && real.error && <div className="mb-3"><ProblemNotice compact problem={real.error} /></div>}
       {DEMO && !inDay && view === null && <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">School is closed now, so live tracking is off. Showing {fromMin(nowMin)} with this morning's check-ins.</p>}
 
@@ -329,7 +330,7 @@ export function Tracker() {
           {isTeacher && <CheckIn s={s} />}
         </div>
       </div>
-      <div className="mt-6">{DEMO ? <CoverDesk s={s} canApprove={s.me?.role === "admin"} /> : <CoverDeskLive s={s} canApprove={s.me?.role === "admin"} />}</div>
+      <div className="mt-6">{DEMO ? <CoverDesk s={s} canApprove={s.me?.role === "admin" || s.me?.role === "coordinator"} /> : <CoverDeskLive s={s} canApprove={s.me?.role === "admin" || s.me?.role === "coordinator"} />}</div>
     </>
   );
 }

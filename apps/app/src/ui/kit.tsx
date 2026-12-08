@@ -1,6 +1,6 @@
 // House components. Hard ink borders and an offset "slip" shadow, like a paper hall pass.
-import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { Link } from "react-router";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { Link, NavLink } from "react-router";
 import { DEMO_ALLOWED } from "../lib/api";
 import type { WorkState } from "../mocks/types";
 
@@ -27,12 +27,13 @@ export function Card({ className, children, as: As = "section" }: { className?: 
   return <As className={cx("rounded-lg border-2 border-ink bg-white shadow-slip", className)}>{children}</As>;
 }
 
-export function PageHeader({ kicker, title, children }: { kicker?: string; title: ReactNode; children?: ReactNode }) {
+export function PageHeader({ kicker, title, children, level = 1 }: { kicker?: string; title: ReactNode; children?: ReactNode; level?: 1 | 2 }) {
+  const H = level === 1 ? "h1" : "h2";
   return (
     <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
         {kicker && <p className="font-mono text-xs uppercase tracking-[0.18em] text-ink-2">{kicker}</p>}
-        <h1 className="text-3xl font-black leading-tight sm:text-4xl">{title}</h1>
+        <H className={level === 1 ? "text-3xl font-black leading-tight sm:text-4xl" : "text-2xl font-black leading-tight"}>{title}</H>
       </div>
       {children && <div className="flex flex-wrap gap-2">{children}</div>}
     </header>
@@ -146,5 +147,40 @@ export function NotYet({ what, needs }: { what: string; needs: string }) {
       <p className="font-display text-lg font-bold">{what} isn't connected yet</p>
       <p className="mt-1 text-ink-2">It needs <code className="font-mono text-sm">{needs}</code> on the server.{DEMO_ALLOWED && <> To see this screen with sample data, open it with <a className="underline" href="?demo">?demo</a>.</>}</p>
     </div>
+  );
+}
+
+/** Sections inside a page, as links so each has its own URL (back button and sharing work). */
+export function Tabs({ items, label = "Sections" }: { items: [to: string, label: string, count?: number][]; label?: string }) {
+  return (
+    <nav aria-label={label} className="-mx-4 mb-6 overflow-x-auto border-b-2 border-ink px-4 sm:mx-0 sm:px-0">
+      <ul className="flex gap-1">
+        {items.map(([to, text, count], i) => (
+          <li key={to}>
+            <NavLink end={i === 0} to={to} className={({ isActive }) => cx("-mb-[2px] flex min-h-11 items-center gap-2 border-b-4 px-3 font-semibold whitespace-nowrap", isActive ? "border-ink" : "border-transparent text-ink-2 hover:text-ink")}>
+              {text}{count ? <span className="rounded-full bg-pen px-1.5 text-xs text-white tabular-nums">{count}</span> : null}
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+/** A side panel for detail that shouldn't take the user off the page. Native <dialog>: focus trap and Esc for free. */
+export function Drawer({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const d = ref.current; if (!d) return; if (open && !d.open) d.showModal(); if (!open && d.open) d.close(); }, [open]);
+  return (
+    <dialog ref={ref} onClose={onClose} onClick={(e) => e.target === ref.current && onClose()} aria-label={title}
+      className="m-0 ml-auto h-dvh max-h-dvh w-full max-w-lg border-l-2 border-ink bg-paper p-0 text-ink backdrop:bg-ink/40">
+      <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between gap-3 border-b-2 border-ink bg-bus px-5 py-3">
+        <h2 className="font-display text-lg font-extrabold">{title}</h2>
+        <Button tone="ghost" className="px-3" onClick={onClose} aria-label="Close">Close</Button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-5">{open && children}</div>
+      </div>
+    </dialog>
   );
 }

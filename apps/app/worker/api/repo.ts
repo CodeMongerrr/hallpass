@@ -19,6 +19,7 @@ export type RepoCtx = {
   now?: () => Date; // tests pin the clock
 };
 
+export type AttendanceQuery = { kind: "student" | "teacher"; from?: string; to?: string; gradeId?: string; classId?: string; teacherId?: string; studentId?: string; status?: T.AttendanceStatus };
 export const uid = () => crypto.randomUUID();
 // Same defaults as the policies columns, for a school with no policy row yet.
 // A malformed or inverted policy ("9:30", "25:00", start after end) falls back to the defaults instead of failing open.
@@ -303,10 +304,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     ({ id: uid(), schoolId: S, correlationId: ctx.correlationId, actorId: actor.userId, actorKind, action, resourceKind: kind, resourceId: id, outcome, detail: detail ?? null, at: now() });
   const audit = (...a: Parameters<typeof auditRow>) => db.insert(t.auditEvents).values(auditRow(...a));
 
-  async function guard(action: Action, res: { classId?: string; studentId?: string; schoolId?: string }, ref: [string, string | null] = ["school", S]) {
-    const d = can(actor, action, { schoolId: res.schoolId ?? S, classId: res.classId, studentId: res.studentId });
+  async function guard(action: Action, res: { classId?: string; studentId?: string; teacherId?: string; schoolId?: string }, ref: [string, string | null] = ["school", S]) {
+    const d = can(actor, action, { schoolId: res.schoolId ?? S, classId: res.classId, studentId: res.studentId, teacherId: res.teacherId });
     if (d.allow) return;
-    await audit(action, ref[0], ref[1], "denied", { reason: d.reason, classId: res.classId, studentId: res.studentId });
+    await audit(action, ref[0], ref[1], "denied", { reason: d.reason, classId: res.classId, studentId: res.studentId, teacherId: res.teacherId });
     throw new ForbiddenError(d.reason);
   }
   async function found<R>(row: R | undefined, kind: string, id: string, action: string): Promise<R> {
@@ -381,6 +382,84 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     const rows = await db.select({ id: t.rooms.id, b: t.rooms.buildingId }).from(t.rooms).where(eq(t.rooms.schoolId, S));
     const m = new Map(rows.map((r) => [r.id, r.b]));
     return (roomId: string) => m.get(roomId) ?? null;
+  }
+
+  const checkDate = (d: string) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d))) throw new ValidationError("date must be YYYY-MM-DD"); return d; };
+  const currentRow = sql`not exists (select 1 from attendance b where b.supersedes_id = ${t.attendance.id})`;
+  async function currentFor(kind: "student" | "teacher", date: string, subjectIds: string[]) {
+    if (!subjectIds.length) return new Map<string, typeof t.attendance.$inferSelect>();
+    const rows = await db.select().from(t.attendance).where(and(eq(t.attendance.schoolId, S), eq(t.attendance.subjectKind, kind), eq(t.attendance.date, date), inArray(t.attendance.subjectId, subjectIds), currentRow));
+    return new Map(rows.map((r) => [r.subjectId, r]));
+  }
+  // Appends a row only where the status or note changes, pointing at the row it corrects. A concurrent mark makes
+  // one of the unique indexes fail and the whole batch roll back, reported as a conflict.
+  async function writeMarks(kind: "student" | "teacher", date: string, source: "web" | "chat" | "import",
+    entries: { subjectId: string; classId: string | null; status: T.AttendanceStatus; note: string | null }[], ref: { action: string; kind: string; id: string }) {
+    const cur = await currentFor(kind, date, entries.map((e) => e.subjectId));
+    const rows = entries.filter((e) => { const c = cur.get(e.subjectId); return !c || c.status !== e.status || (c.note ?? null) !== e.note; })
+      .map((e) => ({ id: uid(), schoolId: S, subjectKind: kind, subjectId: e.subjectId, classId: e.classId, date, status: e.status, note: e.note?.slice(0, 300) ?? null, markedBy: actor.userId, source, supersedesId: cur.get(e.subjectId)?.id ?? null, createdAt: now() }));
+    if (rows.length) {
+      try {
+        await batch(db, [...rows.map((r) => db.insert(t.attendance).values(r)), audit(ref.action, ref.kind, ref.id, "ok", { date, written: rows.length, corrected: rows.filter((r) => r.supersedesId).length })]);
+      } catch (e) {
+        if (String(e).includes("UNIQUE")) throw new ConflictError("attendance changed, reload");
+        throw e;
+      }
+    }
+    return { written: rows.length, unchanged: entries.length - rows.length };
+  }
+  async function openCover(teacherId: string, date: string) {
+    const slots = (await slotsFor([teacherId])).filter((x) => x.weekday === weekdayOf(date));
+    if (!slots.length) { await audit("cover.request", "teacher", teacherId, "skipped", { date, reason: "no_slots" }); return 0; }
+    await batch(db, [
+      ...slots.map((x) => db.insert(t.coverRequests).values({ id: uid(), schoolId: S, absentTeacherId: teacherId, slotId: x.id, date, state: "open" })
+        .onConflictDoUpdate({ target: [t.coverRequests.slotId, t.coverRequests.date], set: { state: "open", coverTeacherId: null }, setWhere: sql`${t.coverRequests.state} = 'cancelled'` })),
+      audit("cover.request", "teacher", teacherId, "ok", { date, slots: slots.length }),
+    ]);
+    const reqs = await db.select({ id: t.coverRequests.id, state: t.coverRequests.state }).from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.absentTeacherId, teacherId), eq(t.coverRequests.date, date)));
+    for (const c of reqs) live({ type: "cover.changed", coverRequestId: c.id, state: c.state });
+    return slots.length;
+  }
+  async function cancelCover(teacherId: string, date: string) {
+    await batch(db, [
+      db.update(t.coverRequests).set({ state: "cancelled" }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.absentTeacherId, teacherId), eq(t.coverRequests.date, date), inArray(t.coverRequests.state, ["open", "proposed"]))),
+      audit("cover.cancel", "teacher", teacherId, "ok", { date, reason: "attendance_corrected" }),
+    ]);
+  }
+  async function subjectNames(kind: "student" | "teacher", ids: string[]) {
+    if (!ids.length) return new Map<string, string>();
+    const rows = kind === "student"
+      ? await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, ids)))
+      : await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, ids)));
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+  // Who may see which attendance rows, as one SQL condition (always current rows in the date range); null = none.
+  async function attendanceScope(q: AttendanceQuery): Promise<SQL | null> {
+    const to = q.to ? checkDate(q.to) : localParts(now(), (await school()).timezone).date;
+    const from = q.from ? checkDate(q.from) : new Date(Date.parse(`${to}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10);
+    const base = and(eq(t.attendance.schoolId, S), eq(t.attendance.subjectKind, q.kind), gte(t.attendance.date, from), lte(t.attendance.date, to), currentRow);
+    const gradeClasses = q.gradeId ? (await db.select({ id: t.classes.id }).from(t.classes).where(and(eq(t.classes.schoolId, S), eq(t.classes.gradeId, q.gradeId)))).map((x) => x.id) : null;
+    if (q.kind === "student") {
+      const action = "attendance.student.view" as const;
+      let cond: SQL | undefined;
+      if (q.studentId) { const st = await getStudent(q.studentId, action); await guard(action, { classId: st.classId, studentId: st.id }, ["student", st.id]); cond = eq(t.attendance.subjectId, st.id); }
+      else if (q.classId) { await getClass(q.classId, action); await guard(action, { classId: q.classId }, ["class", q.classId]); cond = eq(t.attendance.classId, q.classId); }
+      else if (actor.role === "admin") { await guard(action, {}); }
+      else if (actor.role === "teacher" || actor.role === "coordinator") { if (!actor.classIds?.length) return null; cond = inArray(t.attendance.classId, actor.classIds); }
+      else if (actor.role === "student") { await guard(action, { studentId: actor.studentId }); cond = eq(t.attendance.subjectId, actor.studentId!); }
+      else if (actor.role === "guardian") { if (!actor.childIds?.length) return null; cond = inArray(t.attendance.subjectId, actor.childIds); }
+      else await guard(action, {});
+      return and(base, cond, gradeClasses ? inArray(t.attendance.classId, gradeClasses.length ? gradeClasses : ["-"]) : undefined)!;
+    }
+    const action = "attendance.teacher.view" as const;
+    let cond: SQL | undefined;
+    if (q.teacherId) { await getTeacher(q.teacherId, action); await guard(action, { teacherId: q.teacherId }, ["teacher", q.teacherId]); cond = eq(t.attendance.subjectId, q.teacherId); }
+    else if (actor.role === "admin") { await guard(action, {}); }
+    else if (actor.role === "coordinator") { if (!actor.teacherIds?.length) return null; cond = inArray(t.attendance.subjectId, actor.teacherIds); }
+    else if (actor.role === "teacher") { await guard(action, { teacherId: actor.userId }); cond = eq(t.attendance.subjectId, actor.userId); }
+    else await guard(action, {});
+    const gradeTeachers = gradeClasses ? (gradeClasses.length ? (await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), inArray(t.teacherClasses.classId, gradeClasses)))).map((x) => x.t) : []) : null;
+    return and(base, cond, gradeTeachers ? inArray(t.attendance.subjectId, gradeTeachers.length ? gradeTeachers : ["-"]) : undefined)!;
   }
 
   const self = {
@@ -838,6 +917,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           return { ignored: "location_not_opted_in", firstTime: changed(r) };
         }
       }
+      if ((r.status as string) === "on_leave") throw new ValidationError("leave is recorded as attendance, not a check-in");
       if (r.roomId) await getRoom(r.roomId, "tracker.checkin");
       const at = now();
       if (!(await onDuty(at)).on) return { ignored: "outside_duty_hours" }; // nothing is stored outside duty hours
@@ -889,13 +969,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const checkins = await db.select().from(t.teacherCheckins).where(and(eq(t.teacherCheckins.schoolId, S), inArray(t.teacherCheckins.teacherId, ids), lte(t.teacherCheckins.at, at), gte(t.teacherCheckins.expiresAt, new Date(at.getTime() - CHECKIN_TTL_MS))))
         .orderBy(desc(t.teacherCheckins.at));
       const covers = await db.select().from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.date, date), inArray(t.coverRequests.state, ["open", "proposed", "assigned"])));
+      // Leave comes from attendance, the one source of truth; check-ins are location only.
+      const away = new Set([...(await currentFor("teacher", date, ids)).values()].filter((r) => r.status === "absent" || r.status === "leave").map((r) => r.subjectId));
       const bOf = await roomBuildings();
       return teachers.map((tch) => whereIs({
         teacher: tch, at, tz: s.timezone,
         checkin: useCheckins ? (checkins.find((c) => c.teacherId === tch.id) ?? null) : null,
         slots: slots.filter((x) => x.teacherId === tch.id),
         coverSlots: covers.filter((c) => c.coverTeacherId === tch.id && c.state === "assigned").flatMap((c) => slots.filter((x) => x.id === c.slotId)),
-        onLeave: covers.some((c) => c.absentTeacherId === tch.id),
+        onLeave: away.has(tch.id),
         buildingOfRoom: bOf,
       }));
     },
@@ -908,23 +990,87 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");
     },
 
+    // ===== attendance =====
+    async markStudents(r: T.MarkStudentsReq, source: "web" | "chat" | "import" = "web"): Promise<T.MarkRes> {
+      checkDate(r.date);
+      await getClass(r.classId, "attendance.student.mark");
+      await guard("attendance.student.mark", { classId: r.classId }, ["class", r.classId]);
+      const roster = await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, r.classId)));
+      const inClass = new Set(roster.map((x) => x.id));
+      const ex = new Map((r.exceptions ?? []).map((e) => [e.studentId, e]));
+      for (const id of ex.keys()) if (!inClass.has(id)) throw new ValidationError("student is not in this class", { studentId: id });
+      const res = await writeMarks("student", r.date, source, roster.map((x) => ({ subjectId: x.id, classId: r.classId, status: ex.get(x.id)?.status ?? r.status ?? "present", note: ex.get(x.id)?.note ?? null })),
+        { action: "attendance.student.mark", kind: "class", id: r.classId });
+      return { ...res, coverOpened: 0, correlationId: ctx.correlationId };
+    },
+    async markTeachers(r: T.MarkTeachersReq, source: "web" | "chat" | "import" = "web"): Promise<T.MarkRes> {
+      checkDate(r.date);
+      for (const e of r.entries) {
+        await getTeacher(e.teacherId, "attendance.teacher.mark");
+        await guard("attendance.teacher.mark", { teacherId: e.teacherId }, ["teacher", e.teacherId]);
+      }
+      const before = await currentFor("teacher", r.date, r.entries.map((e) => e.teacherId));
+      const res = await writeMarks("teacher", r.date, source, r.entries.map((e) => ({ subjectId: e.teacherId, classId: null, status: e.status, note: e.note ?? null })),
+        { action: "attendance.teacher.mark", kind: "school", id: S });
+      let coverOpened = 0;
+      for (const e of r.entries) {
+        const away = e.status === "absent" || e.status === "leave";
+        const wasAway = ["absent", "leave"].includes(before.get(e.teacherId)?.status ?? "");
+        if (away) coverOpened += await openCover(e.teacherId, r.date);
+        else if (wasAway) await cancelCover(e.teacherId, r.date); // a corrected absence takes its open cover back
+      }
+      return { ...res, coverOpened, correlationId: ctx.correlationId };
+    },
+    async listAttendance(q: AttendanceQuery): Promise<T.AttendanceRecord[]> {
+      const where = await attendanceScope(q);
+      if (!where) return [];
+      const name = q.kind === "student" ? t.students.name : t.users.name;
+      const rows = await db.select({ a: t.attendance, name }).from(t.attendance)
+        .leftJoin(q.kind === "student" ? t.students : t.users, eq(q.kind === "student" ? t.students.id : t.users.id, t.attendance.subjectId))
+        .where(and(where, q.status ? eq(t.attendance.status, q.status) : undefined)).orderBy(desc(t.attendance.date), asc(name)).limit(2000);
+      return rows.map(({ a, name }) => ({ id: a.id, subjectKind: a.subjectKind, subjectId: a.subjectId, subjectName: name ?? "", classId: a.classId, date: a.date, status: a.status,
+        note: a.note, markedBy: a.markedBy, source: a.source, at: a.createdAt.toISOString(), supersedesId: a.supersedesId }));
+    },
+    async attendanceSummary(q: AttendanceQuery): Promise<T.AttendanceSummary[]> {
+      const where = await attendanceScope(q);
+      if (!where) return [];
+      const n = (s: string) => sql<number>`sum(case when ${t.attendance.status} = ${s} then 1 else 0 end)`;
+      const rows = await db.select({ subjectId: t.attendance.subjectId, classId: sql<string | null>`max(${t.attendance.classId})`, days: sql<number>`count(*)`,
+        present: n("present"), late: n("late"), absent: n("absent"), leave: n("leave") }).from(t.attendance).where(where).groupBy(t.attendance.subjectId);
+      const names = await subjectNames(q.kind, rows.map((x) => x.subjectId));
+      return rows.map((x) => {
+        const [days, present, late, absent, leave] = [x.days, x.present, x.late, x.absent, x.leave].map(Number) as [number, number, number, number, number];
+        return { subjectKind: q.kind, subjectId: x.subjectId, subjectName: names.get(x.subjectId) ?? "", classId: x.classId, days, present, late, absent, leave,
+          percent: days ? Math.round(((present + late) / days) * 1000) / 10 : null };
+      }).sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+    },
+    async attendanceConcerns(q: { kind: "student" | "teacher"; classId?: string; date?: string }): Promise<T.AttendanceConcern[]> {
+      const s = await school();
+      const p = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
+      const [minPct, windowDays, streakAt] = [p?.attendanceMinPercent ?? 75, p?.attendanceWindowDays ?? 30, p?.attendanceAbsentStreak ?? 3];
+      const to = q.date ? checkDate(q.date) : localParts(now(), s.timezone).date;
+      const from = new Date(Date.parse(`${to}T00:00:00Z`) - (windowDays - 1) * 86_400_000).toISOString().slice(0, 10);
+      const sums = await self.attendanceSummary({ kind: q.kind, classId: q.classId, from, to });
+      const rows = await self.listAttendance({ kind: q.kind, classId: q.classId, from, to });
+      return sums.flatMap((x) => {
+        let streak = 0;
+        for (const r of rows.filter((r) => r.subjectId === x.subjectId)) { if (r.status !== "absent") break; streak++; } // rows are newest day first
+        const reasons = [...(x.percent !== null && x.percent < minPct ? ["low_percent" as const] : []), ...(streak >= streakAt ? ["absent_streak" as const] : [])];
+        return reasons.length ? [{ subjectKind: x.subjectKind, subjectId: x.subjectId, subjectName: x.subjectName, classId: x.classId, reasons, percent: x.percent, streak }] : [];
+      });
+    },
+
     // ===== cover desk =====
     async requestLeave(r: T.LeaveReq): Promise<T.CoverRequest[]> {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date)) throw new ValidationError("date must be YYYY-MM-DD");
+      checkDate(r.date);
       if (!r.teacherId && actor.role !== "teacher") throw new ValidationError("teacherId required");
       const teacherId = r.teacherId ?? actor.userId;
       if (teacherId === actor.userId && actor.role === "teacher") await guard("cover.request", {});
       else { await guard("cover.assign", {}); await getTeacher(teacherId, "cover.assign"); }
-      const slots = (await slotsFor([teacherId])).filter((s) => s.weekday === weekdayOf(r.date));
-      if (slots.length) {
-        await batch(db, [
-          ...slots.map((s) => db.insert(t.coverRequests).values({ id: uid(), schoolId: S, absentTeacherId: teacherId, slotId: s.id, date: r.date, state: "open" }).onConflictDoNothing()),
-          audit("cover.request", "teacher", teacherId, "ok", { date: r.date, slots: slots.length }),
-        ]);
-      } else await audit("cover.request", "teacher", teacherId, "skipped", { date: r.date, reason: "no_slots" });
-      const mine = (await self.listCover(r.date)).filter((c) => c.absentTeacherId === teacherId);
-      for (const c of mine) live({ type: "cover.changed", coverRequestId: c.id, state: c.state });
-      return mine;
+      // Leave is recorded as attendance, the one source the tracker reads; cover follows from it.
+      await writeMarks("teacher", r.date, "web", [{ subjectId: teacherId, classId: null, status: "leave", note: null }], { action: "attendance.teacher.leave", kind: "teacher", id: teacherId });
+      await openCover(teacherId, r.date);
+      return (await self.listCover(r.date)).filter((c) => c.absentTeacherId === teacherId);
     },
     async listCover(date: string): Promise<T.CoverRequest[]> {
       await guard("tracker.view", {});

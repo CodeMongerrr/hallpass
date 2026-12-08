@@ -38,7 +38,7 @@ const subjectOf = (s: string | null) => s ?? "Other";
 
 /** Everything the signed-in person may see, in store shape. */
 export async function loadSchool(me: Me) {
-  const staff = me.role === "admin" || me.role === "teacher";
+  const staff = me.role === "admin" || me.role === "coordinator" || me.role === "teacher";
   const assignments: Assignment[] = [], workItems: WorkItem[] = [], submissions: Submission[] = [], feedback: Feedback[] = [];
   let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [], audit: AuditEvent[] = [];
   let rooms: Room[] = [], buildings: T.Building[] = [], timetable: TimetableSlot[] = [], coverRequests: T.CoverRequest[] = [];

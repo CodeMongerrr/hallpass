@@ -268,10 +268,27 @@ api.get("/checkins", async (c) => {
   return c.json(await c.var.repo.checkinHistory(id.parse(c.req.query("teacherId") ?? c.get("actor").userId), from, to));
 });
 api.patch("/me/location", async (c) => { await c.var.repo.setLocationOptIn((await body(c, z.object({ optIn: z.boolean() }))).optIn); return c.body(null, 204); });
-api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c, z.object({ roomId: id.optional(), status: z.enum(["in_room", "free", "on_duty", "off_campus", "on_leave"]) }))), 201));
+api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c, z.object({ roomId: id.optional(), status: z.enum(["in_room", "free", "on_duty", "off_campus"]) }))), 201));
 api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
 api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));
 api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(param(c, "teacherId"), at(c))));
+
+// ---------- attendance ----------
+const attStatus = z.enum(["present", "absent", "late", "leave"]);
+const note = z.string().trim().max(300).optional();
+api.post("/attendance/students", async (c) => c.json(await c.var.repo.markStudents(await body(c, z.object({
+  classId: id, date, status: attStatus.optional(), exceptions: z.array(z.object({ studentId: id, status: attStatus, note })).max(200).optional(),
+}))), 201));
+api.post("/attendance/teachers", async (c) => c.json(await c.var.repo.markTeachers(await body(c, z.object({
+  date, entries: z.array(z.object({ teacherId: id, status: attStatus, note })).min(1).max(200),
+}))), 201));
+const attQuery = (c: C) => z.object({
+  kind: z.enum(["student", "teacher"]), from: date.optional(), to: date.optional(), gradeId: id.optional(), classId: id.optional(),
+  teacherId: id.optional(), studentId: id.optional(), status: attStatus.optional(),
+}).parse(c.req.query());
+api.get("/attendance", async (c) => c.json(await c.var.repo.listAttendance(attQuery(c))));
+api.get("/attendance/summary", async (c) => c.json(await c.var.repo.attendanceSummary(attQuery(c))));
+api.get("/attendance/concerns", async (c) => c.json(await c.var.repo.attendanceConcerns(z.object({ kind: z.enum(["student", "teacher"]), classId: id.optional(), date: date.optional() }).parse(c.req.query()))));
 
 api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
 api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
