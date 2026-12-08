@@ -4,7 +4,7 @@
 // from Backend's repo, read as the assignment's own teacher, so the same access rules apply as on the web.
 import { ModelNotConfigured } from "@hallpass/core";
 import { db as makeDb, type DB } from "@hallpass/db";
-import { createHarness, d1InsightCache, d1RunSink, evidenceHash, insightFacts, type Harness, type InsightEvidence, type InsightInput } from "@hallpass/ai";
+import { createHarness, d1InsightCache, d1RunSink, evidenceHash, insightFacts, insightInputFromEvidence, type Harness } from "@hallpass/ai";
 import { loadActor } from "../api/repo";
 import { chatRepo } from "../api/intents";
 import type { EvidenceItem } from "../api/types";
@@ -49,7 +49,8 @@ async function school(env: Env, db: DB, harness: Harness, s: { id: string; timez
     let items: EvidenceItem[];
     try { items = (await r.assignmentEvidence(a.id)).items; } catch { out.skipped++; continue; } // teacher moved off the class
     const roster = (await env.DB.prepare(`SELECT id, name FROM students WHERE school_id = ? AND class_id = ?`).bind(s.id, a.classId).all<{ id: string; name: string }>()).results;
-    const input: InsightInput = { assignmentId: a.id, schoolId: s.id, assignmentTitle: a.title, students: roster, evidence: items.map(toEvidence) };
+    // the same input (and so the same hash) Backend uses for "stale": one function, packages/ai
+    const input = insightInputFromEvidence({ assignmentId: a.id, schoolId: s.id, assignmentTitle: a.title, students: roster, items });
     if (!due(await evidenceHash(input), insightFacts(input).facts.items.length, a, now)) { out.skipped++; continue; }
     const spent = await env.DB.prepare(`SELECT coalesce(sum(cost_usd), 0) AS usd FROM ai_runs WHERE school_id = ? AND task = 'assignment_insight' AND at >= ?`)
       .bind(s.id, midnight).first<{ usd: number }>();
@@ -65,11 +66,4 @@ function due(hash: string, count: number, a: { hash: string | null; count: numbe
   if (a.hash === hash) return false;
   if (a.generatedAt === null) return count >= MIN_NEW_EVIDENCE;
   return count - (a.count ?? 0) >= MIN_NEW_EVIDENCE || now - a.generatedAt >= REFRESH_MS;
-}
-
-function toEvidence(i: EvidenceItem): InsightEvidence {
-  const base = { id: i.id, studentId: i.studentId, kind: i.kind, by: i.by };
-  if (i.kind === "doubt") return { ...base, questionRef: i.questionRef, text: i.text };
-  if (i.kind === "revision") return { ...base, text: i.text };
-  return base;
 }
