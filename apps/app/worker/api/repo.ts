@@ -1375,7 +1375,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     // Reads the brief: text from the cached extract (or the pasted text), then the model's fields. An unreadable file
     // and a passing model or network failure end in different states, so the teacher gets the right way out.
-    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (text: string) => Promise<{ fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string }>): Promise<T.Brief> {
+    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<{ fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string }>): Promise<T.Brief> {
       const b = await getBrief(id);
       if (!["reading", "needs_input", "ready", "failed"].includes(b.state)) throw new ConflictError(`brief is ${b.state}`);
       const claim = await db.update(t.briefs).set({ state: "reading", failure: null, readStartedAt: now(), updatedAt: now() })
@@ -1387,6 +1387,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
       };
       let text: string;
+      let original: { name: string; mime: string; bytes: ArrayBuffer } | undefined;
       try {
         if (b.pastedText) text = b.pastedText;
         else {
@@ -1394,10 +1395,17 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           const x = (await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, b.documentId!)) }))!;
           text = (await (await ctx.files!.get(x.markdownKey))?.text()) ?? "";
           if (!text.trim()) throw new ValidationError("unreadable_file");
+          // Photos and PDFs go to the reader as they are, so it sees the layout and not only the converted text.
+          const d = await getReadableDocument(b.documentId!);
+          if (d.mime.startsWith("image/") || d.mime === "application/pdf") {
+            const obj = await ctx.files!.get(d.fileKey);
+            if (obj) original = { name: d.id, mime: d.mime, bytes: await obj.arrayBuffer() };
+          }
         }
       } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
       let x: Awaited<ReturnType<typeof extract>>;
-      try { x = await extract(text); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      try { x = await extract(text, original); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      if ((x.ambiguities as { reason?: string }[]).some((a) => a.reason === "poor_scan")) return fail("unreadable", new ValidationError("poor_scan"));
       const parsed = { fields: x.fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
       const state = nextState(merged);
@@ -1419,7 +1427,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const rows = await db.select().from(t.briefs).where(and(eq(t.briefs.schoolId, S), cond, q.state ? eq(t.briefs.state, q.state) : undefined)).orderBy(desc(t.briefs.updatedAt)).limit(200);
       return Promise.all(rows.map(briefView));
     },
-    async getBrief(id: string): Promise<T.Brief> { return briefView(await getBrief(id)); },
+    async getBrief(id: string): Promise<T.Brief & { source: string | null }> {
+      const b = await getBrief(id);
+      let source = b.pastedText;
+      if (!source && b.documentId) {
+        const x = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, b.documentId)) });
+        source = x ? ((await (await ctx.files?.get(x.markdownKey))?.text()) ?? null) : null;
+      }
+      return { ...(await briefView(b)), source: source?.slice(0, 20_000) ?? null };
+    },
     async updateBrief(id: string, r: T.UpdateBriefReq): Promise<T.Brief> {
       const b = await getBrief(id);
       if (b.state !== "needs_input" && b.state !== "ready") throw new ConflictError(`brief is ${b.state}`);
