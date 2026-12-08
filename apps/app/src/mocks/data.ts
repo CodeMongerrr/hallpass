@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AssignmentInsight, AttendanceRow, ClassNote, Lesson, InsightGroup, InsightPayload, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -261,4 +261,96 @@ export const deadItems: DeadItem[] = [
   { kind: "outbox", id: "ob_91a", status: "dead", attempts: 8, error: "403 Forbidden: bot was blocked by the user", correlationId: "cor_d1a930", at: new Date(NOW - 3 * HOUR).toISOString() },
   { kind: "outbox", id: "ob_77c", status: "dead", attempts: 8, error: "400 Bad Request: chat not found", correlationId: "cor_c90d12", at: new Date(NOW - 50 * MIN).toISOString() },
   { kind: "inbound", id: "in_3f2", status: "failed", attempts: 5, error: "fetch file: 502 Bad Gateway", correlationId: "cor_77e01b", at: new Date(NOW - 18 * MIN).toISOString() },
+];
+
+// Twenty school days of attendance for 7-B and the staff. Kabir has missed the last three days and Reyansh is
+// under 75%, so both show as flagged; Vikram Iyer is on leave today, which drives the cover desk.
+import { schoolDays } from "../lib/attendance";
+const todayStr = new Date(NOW - new Date(NOW).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+const days = schoolDays(todayStr, 20);
+let aid = 0;
+const att = (subjectKind: "student" | "teacher", subjectId: string, date: string, status: AttendanceRow["status"], classId?: string): AttendanceRow =>
+  ({ id: `att_${aid++}`, subjectKind, subjectId, subjectName: (subjectKind === "student" ? students : teachers).find((x) => x.id === subjectId)?.name ?? "", classId: classId ?? null, date, status, note: null,
+    markedBy: subjectKind === "student" ? "t_rao" : "u_meena", source: "web", at: `${date}T03:30:00.000Z`, supersedesId: null });
+export const attendance: AttendanceRow[] = [
+  ...students.flatMap((st) => days.slice(0, -1).map((d, i) => {
+    const r = rand();
+    const status: AttendanceRow["status"] =
+      st.name.startsWith("Kabir") && i >= days.length - 4 ? "absent" :
+      st.name.startsWith("Reyansh") && i % 3 !== 0 ? "absent" :
+      r < 0.06 ? "absent" : r < 0.1 ? "late" : r < 0.12 ? "leave" : "present";
+    return att("student", st.id, d, status, st.classId);
+  })),
+  ...teachers.flatMap((t) => days.map((d, i) => att("teacher", t.id, d, t.id === "t_iyer" && i === days.length - 1 ? "leave" : rand() < 0.04 ? "absent" : "present"))),
+];
+
+// Doubts in 7-B, one in each state, so the inbox, the student page and the assignment tab open mid-use.
+const MINUTE = 60_000;
+const iso = (t: number) => new Date(t).toISOString();
+const dm = (id: string, doubtId: string, authorId: string, body: string, minsAgo: number, internal = false): StoredDoubtMessage =>
+  ({ id, doubtId, authorId, authorRole: authorId.startsWith("t_") ? "teacher" : "student", body, fileKey: null, internal, at: iso(NOW - minsAgo * MINUTE) });
+export const doubtMessages: StoredDoubtMessage[] = [
+  dm("m_1", "d_1", "s_1", "How do I add 2/3 and 3/4? I don't get the common denominator part.", 35),
+  dm("m_2", "d_2", "s_3", "Same as Q9, what do I multiply by?", 180),
+  dm("m_3", "d_2", "t_reddy", "Three students are stuck here. Take it in class tomorrow.", 120, true),
+  dm("m_4", "d_3", "s_0", "What should the conclusion say exactly?", 26 * 60),
+  dm("m_5", "d_3", "t_rao", "Good question. I'll go over conclusions at the start of the next lesson.", 20 * 60),
+  dm("m_6", "d_4", "s_9", "We don't have iodine at home. Can I use the class photo?", 30 * 60),
+  dm("m_7", "d_4", "t_rao", "Yes, use the photo from class and say so in your method.", 28 * 60),
+  dm("m_8", "d_5", "s_5", "Is chapter 4 in the test?", 3 * 24 * 60),
+  dm("m_9", "d_5", "t_sheikh", "Yes, sections 4.1 to 4.3.", 2 * 24 * 60),
+];
+const doubt = (id: string, studentId: string, assignmentId: string | null, questionRef: string, state: Doubt["state"], createdMins: number, updatedMins: number, scheduledFor: string | null = null): Doubt => {
+  const msgs = doubtMessages.filter((m) => m.doubtId === id && !m.internal);
+  return { id, classId: "c_7b", studentId, studentName: students.find((x) => x.id === studentId)?.name ?? "", assignmentId, assignmentTitle: assignments.find((a) => a.id === assignmentId)?.title ?? null,
+    questionRef, chapterRef: null, documentId: null, state, scheduledFor, scheduledLessonId: null, groupId: null,
+    createdAt: iso(NOW - createdMins * MINUTE), updatedAt: iso(NOW - updatedMins * MINUTE), lastMessage: msgs.at(-1)?.body ?? null, messageCount: msgs.length };
+};
+export const doubts: Doubt[] = [
+  doubt("d_1", "s_1", "a_frac", "Q9", "open", 35, 35),
+  doubt("d_2", "s_3", "a_frac", "Q9", "acknowledged", 180, 120),
+  doubt("d_3", "s_0", "a_photo", "Conclusion", "scheduled", 26 * 60, 20 * 60, new Date(NOW + 24 * 60 * MINUTE).toLocaleDateString("en-CA")),
+  doubt("d_4", "s_9", "a_photo", "Iodine test", "answered", 30 * 60, 28 * 60),
+  doubt("d_5", "s_5", null, "Chapter 4", "resolved", 3 * 24 * 60, 2 * 24 * 60),
+];
+
+// Insights for the two busiest 7-B assignments, built from the seeded doubts and work so every link resolves.
+const wi = (assignmentId: string, state: WorkState) => workItems.filter((w) => w.assignmentId === assignmentId && w.state === state);
+const fracBlocked = wi("a_frac", "blocked"), fracIdle = wi("a_frac", "assigned"), photoRedo = wi("a_photo", "revision_requested");
+const studentNames = Object.fromEntries(students.map((x) => [x.id, x.name]));
+const grp = (issue: string, basis: InsightGroup["basis"], ids: string[], evidenceIds: string[], questionRef?: string): InsightGroup =>
+  ({ issue, basis, questionRef, students: [...new Set(ids)].map((id) => ({ id, name: studentNames[id] ?? id })), evidenceIds });
+const insight = (assignmentId: string, minsAgo: number, payload: InsightPayload): AssignmentInsight =>
+  ({ assignmentId, evidenceHash: `demo-${assignmentId}`, evidenceCount: new Set(payload.groups.flatMap((g) => g.evidenceIds)).size, payload,
+    model: "demo", promptVersion: "demo", generatedAt: new Date(NOW - minsAgo * MINUTE).toISOString(), stale: false, students: studentNames });
+export const insights: AssignmentInsight[] = [
+  insight("a_frac", 40, {
+    summary: "Most of the class is moving. The sticking point is Q9: finding a common denominator before adding. A short worked example in class would unblock this group.",
+    groups: [
+      grp("Common denominators", "confirmed", ["s_1", "s_3", ...fracBlocked.map((w) => w.studentId)], ["d_1", "d_2", ...fracBlocked.map((w) => w.id)], "Q9"),
+      grp("Haven't started yet", "inferred", fracIdle.map((w) => w.studentId), fracIdle.map((w) => w.id)),
+    ],
+  }),
+  insight("a_photo", 180, {
+    summary: "Method sections are solid. Conclusions are the weak spot: several reports stop at the observation without saying what it shows. One student had no iodine at home.",
+    groups: [
+      grp("Conclusion doesn't explain the result", "confirmed", ["s_0", ...photoRedo.map((w) => w.studentId)], ["d_3", ...photoRedo.map((w) => w.id)], "Conclusion"),
+      grp("No iodine at home", "confirmed", ["s_9"], ["d_4"], "Iodine test"),
+    ],
+  }),
+];
+
+// Today's lessons for each slot, plus last week's notes so My learning has something to show.
+const lesson = (l: Partial<Lesson> & Pick<Lesson, "id" | "classId" | "slotId" | "date" | "teacherId" | "start" | "end">): Lesson =>
+  ({ subject: null, status: "planned", topic: null, notesDocumentId: null, answeredAt: null, scheduledDoubtIds: [], ...l });
+export const lessons: Lesson[] = [
+  ...timetable.map((t) => lesson({ id: `ls_${t.id}`, classId: t.classId ?? "", slotId: t.id, teacherId: t.teacherId, date: todayStr, start: t.start, end: t.end, subject: t.subject ?? null,
+    // The conclusions doubt was scheduled for Anjali Rao's next 7-B Science lesson.
+    scheduledDoubtIds: t.teacherId === "t_rao" && t.classId === "c_7b" && t.start === "08:00" ? ["d_3"] : [] })),
+  lesson({ id: "ls_past1", classId: "c_7b", slotId: "tt_t_rao_1", teacherId: "t_rao", date: days.at(-2)!, start: "08:00", end: "08:45", subject: "Science", status: "completed", topic: "Photosynthesis: the starch test", notesDocumentId: "doc_n1", answeredAt: new Date(NOW - 24 * 60 * MINUTE).toISOString() }),
+  lesson({ id: "ls_past2", classId: "c_7b", slotId: "tt_t_reddy_3", teacherId: "t_reddy", date: days.at(-3)!, start: "09:40", end: "10:25", subject: "Maths", status: "partial", topic: "Adding unlike fractions (continues next lesson)", notesDocumentId: "doc_n2", answeredAt: new Date(NOW - 2 * 24 * 60 * MINUTE).toISOString() }),
+];
+export const classNotes: ClassNote[] = [
+  { lessonId: "ls_past1", date: days.at(-2)!, subject: "Science", topic: "Photosynthesis: the starch test", documentId: "doc_n1", fileKey: "demo/starch-test-notes.pdf", mime: "application/pdf" },
+  { lessonId: "ls_past2", date: days.at(-3)!, subject: "Maths", topic: "Adding unlike fractions (continues next lesson)", documentId: "doc_n2", fileKey: "demo/fractions-board.jpg", mime: "image/jpeg" },
 ];
