@@ -16,6 +16,7 @@ export const MISSING = {
   attendance: "the attendance API (GET/POST /api/attendance)",
   doubts: "the doubts API (GET/POST /api/doubts)",
   insights: "the insight read API (GET /api/assignments/:id/insight)",
+  lessons: "the lessons and notes API (GET/POST /api/lessons)",
 } as const;
 export type Missing = keyof typeof MISSING;
 

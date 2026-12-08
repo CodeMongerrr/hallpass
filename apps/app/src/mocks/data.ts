@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AssignmentInsight, AttendanceRow, DeadItem, Doubt, DoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AssignmentInsight, AttendanceRow, Lesson, DeadItem, Doubt, DoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -324,4 +324,11 @@ export const insights: AssignmentInsight[] = [
       { id: "g4", title: "No iodine at home", basis: "confirmed", summary: "Couldn't run the test at home and used the class photo instead.", studentIds: ["s_9"], evidenceIds: ["d_4"] },
     ],
   },
+];
+
+// Today's lessons for each slot, plus last week's notes so My learning has something to show.
+export const lessons: Lesson[] = [
+  ...timetable.map((t) => ({ id: `ls_${t.id}`, classId: t.classId ?? "", teacherId: t.teacherId, date: todayStr, start: t.start, end: t.end, subject: t.subject, status: "planned" as const })),
+  { id: "ls_past1", classId: "c_7b", teacherId: "t_rao", date: days.at(-2)!, start: "08:00", end: "08:45", subject: "Science", status: "completed", topic: "Photosynthesis: the starch test", notesName: "starch-test-notes.pdf", sharedAt: NOW - 24 * 60 * MINUTE },
+  { id: "ls_past2", classId: "c_7b", teacherId: "t_reddy", date: days.at(-3)!, start: "09:40", end: "10:25", subject: "Maths", status: "partial", topic: "Adding unlike fractions (continues next lesson)", notesName: "fractions-board.jpg", sharedAt: NOW - 2 * 24 * 60 * MINUTE },
 ];

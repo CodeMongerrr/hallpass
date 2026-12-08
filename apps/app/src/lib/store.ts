@@ -6,7 +6,7 @@ import * as seed from "../mocks/data";
 import { ApiProblem, DEMO, mockRequest, mockWrite } from "./api";
 import { loadSchool, signOut as remoteSignOut, whoAmI } from "./remote";
 import type { CoverRequest } from "../../worker/api/types";
-import type { Assignment, AttendanceRow, AuditEvent, Doubt, DoubtState, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
+import type { Assignment, AttendanceRow, AuditEvent, Doubt, DoubtState, LessonStatus, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 import { currentOn } from "./attendance";
 
 const seeded = {
@@ -14,12 +14,12 @@ const seeded = {
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, doubts: seed.doubts, doubtMessages: seed.doubtMessages, insights: seed.insights,
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, doubts: seed.doubts, doubtMessages: seed.doubtMessages, insights: seed.insights, lessons: seed.lessons,
 };
 const empty: typeof seeded = {
   school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
   assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
-  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], doubts: [], doubtMessages: [], insights: [],
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], doubts: [], doubtMessages: [], insights: [], lessons: [],
 };
 const initial = {
   ...(DEMO ? seeded : empty),
@@ -116,6 +116,16 @@ export const actions = {
   },
   setDoubtState(doubtId: string, state: DoubtState, scheduledFor?: string) {
     set((s) => ({ doubts: s.doubts.map((d) => (d.id === doubtId ? { ...d, state, scheduledFor: state === "scheduled" ? scheduledFor : d.scheduledFor, updatedAt: Date.now() } : d)) }));
+  },
+  /** One tap closes a lesson; notes are shared with the class, and doubts the teacher ticked are resolved. */
+  completeLesson(id: string, status: LessonStatus, extra: { topic?: string; notesName?: string; resolveDoubtIds?: string[] }) {
+    set((s) => {
+      const now = Date.now(), resolve = new Set(extra.resolveDoubtIds ?? []);
+      return {
+        lessons: s.lessons.map((l) => (l.id === id ? { ...l, status, topic: extra.topic || l.topic, notesName: extra.notesName ?? l.notesName, sharedAt: extra.notesName ? now : l.sharedAt } : l)),
+        doubts: s.doubts.map((d) => (resolve.has(d.id) ? { ...d, state: "resolved" as const, updatedAt: now } : d)),
+      };
+    });
   },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 

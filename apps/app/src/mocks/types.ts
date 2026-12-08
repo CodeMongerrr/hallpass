@@ -101,3 +101,11 @@ export type DoubtMessage = { id: string; doubtId: string; authorId: string; body
 // shortcut: mirrors assignment_insights.payload until Backend publishes the insight read type.
 export type InsightGroup = { id: string; title: string; summary: string; studentIds: string[]; evidenceIds: string[]; basis: "confirmed" | "inferred" };
 export type AssignmentInsight = { assignmentId: string; summary: string; groups: InsightGroup[]; evidenceCount: number; generatedAt: number };
+
+// Lessons (plan decision 9): one per timetable slot per day. Notes are shared to the class once saved.
+// shortcut: mirrors the planned lessons table until Backend publishes the lesson types.
+export type LessonStatus = "planned" | "completed" | "partial" | "not_held";
+export type Lesson = {
+  id: string; classId: string; teacherId: string; date: string; start: string; end: string; subject?: string;
+  status: LessonStatus; topic?: string; notesName?: string; sharedAt?: number;
+};
