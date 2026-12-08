@@ -118,6 +118,30 @@ describe("Published reminder policy", () => {
     expect((await call("/policies", { headers: { cookie: student } })).status).toBe(403);
     expect((await call("/policies/preview", post(student, { document: JSON.stringify(settings) }))).status).toBe(403);
   });
+
+  it("previews delivery without sending, and restores an older version as a new one", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    type P = { version: number; quietStart: string; quietEnd: string; telegramReminders: boolean; ladder: object };
+    const [older] = await (await call("/policies", { headers: { cookie } })).json() as P[];
+    const live = await (await call("/policies", post(cookie, { quietStart: "20:00", quietEnd: older!.quietEnd, telegramReminders: older!.telegramReminders, ladder: older!.ladder, baseVersion: older!.version }))).json() as P;
+    const outbox = async () => (await env.d1.prepare("SELECT count(*) AS n FROM outbox").first<{ n: number }>())!.n;
+    const before = await outbox();
+    const sim = await (await call("/policies/simulate", post(cookie, { settings: { quietStart: "22:00", quietEnd: "06:00", telegramReminders: true, ladder: live!.ladder } }))).json() as { preview: boolean; baseVersion: number; cases: { key: string }[]; impact: Record<string, unknown> };
+    expect(sim).toMatchObject({ preview: true, baseVersion: live!.version, impact: { openWork: expect.any(Number), queuedReminders: expect.any(Number) } });
+    expect(sim.cases.map((c) => c.key)).toEqual(["quiet_hours", "blocked", "submitted", "guardian_opted_out"]);
+    expect(await outbox()).toBe(before); // a preview sends nothing
+    const restored = await call(`/policies/${older!.version}/restore`, post(cookie, { baseVersion: live!.version }));
+    expect(restored.status).toBe(201);
+    expect(await restored.json()).toMatchObject({ version: live!.version + 1, restoredFrom: older!.version, quietStart: older!.quietStart });
+    const again = await call(`/policies/${older!.version}/restore`, post(cookie, { baseVersion: live!.version }));
+    expect(again.status).toBe(409); // an outdated screen: one winner
+    expect(((await again.json()) as { title: string }).title).toMatch(/newer version/);
+    const audit = await env.d1.prepare("SELECT detail FROM audit_events WHERE action = 'policy.restored'").first<{ detail: string }>();
+    expect(JSON.parse(audit!.detail)).toEqual({ version: live!.version + 1, fromVersion: older!.version });
+    const student = await signIn("riya@hallpass.test");
+    expect((await call("/policies/simulate", post(student, { settings: { quietStart: "22:00", quietEnd: "06:00", telegramReminders: true, ladder: live!.ladder } }))).status).toBe(403);
+    expect((await call(`/policies/${older!.version}/restore`, post(student, { baseVersion: live!.version + 1 }))).status).toBe(403);
+  });
 });
 
 describe("Idempotency-Key", SLOW, () => {
