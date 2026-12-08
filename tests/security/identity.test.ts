@@ -226,3 +226,14 @@ describe("location privacy", () => {
     expect(JSON.parse(stored).location).toBeUndefined();
   });
 });
+
+describe("forum topic", () => {
+  it("a message in an assignment's topic tells the handler which assignment, from the stored link only", async () => {
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, telegram_topic_id, created_at) VALUES ('asgT', 'schA', 'clsA', 'tchA', 'Essay', 'x', 0, 'published', '77', 0)`);
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, telegram_topic_id, created_at) VALUES ('asgX', 'schB', 'clsB', 'tchB', 'Other', 'x', 0, 'published', '77', 0)`); // same topic id, another school
+    await deliver(msgUpdate({ from: 501, chat: -1001, text: "stuck on Q3 of asgX", extra: { is_topic_message: true, message_thread_id: 77 } }));
+    expect(seen[0]!.topicAssignmentId).toBe("asgT");
+    await deliver(msgUpdate({ from: 501, chat: -1001, text: "general question" }));
+    expect(seen[1]!.topicAssignmentId).toBeUndefined();
+  });
+});
