@@ -4,7 +4,7 @@ import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { personaOn } from "./channels/persona";
-import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
+import { discordWebhook, telegramWebhook, whatsappHandshake, whatsappWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncRoles } from "./channels/discord-guild";
 import { loadActor, processInbound, retryable } from "./channels/inbound";
 import { dropLiveUser, type LiveScope } from "./live/school-live";
@@ -55,6 +55,8 @@ app.route("/api", api);
 
 app.post("/webhooks/telegram", (c) => telegramWebhook(c.req.raw, c.env));
 app.post("/webhooks/discord", (c) => discordWebhook(c.req.raw, c.env));
+app.get("/webhooks/whatsapp", (c) => whatsappHandshake(c.req.raw, c.env));
+app.post("/webhooks/whatsapp", (c) => whatsappWebhook(c.req.raw, c.env));
 
 // Live dashboard socket. The school comes from the session, never from the URL.
 app.get("/live", async (c) => {

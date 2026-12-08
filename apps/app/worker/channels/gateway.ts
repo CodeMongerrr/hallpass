@@ -2,7 +2,7 @@
 // Telegram retries slow webhooks, and the consumer is where retries belong.
 import { Discord, IX, type Inbound } from "@hallpass/channels";
 import { discord } from "./discord-guild";
-import { tg } from "./outbox";
+import { tg, wa } from "./outbox";
 
 export type InboundMsg = { inboundId: string };
 const MAX_BODY = 1_000_000; // real updates are a few KB
@@ -56,4 +56,42 @@ export async function discordWebhook(req: Request, env: Env): Promise<Response> 
   if (!parsed) return Response.json({ type: 4, data: { content: "Not supported yet.", flags: 64 } });
   await ingest(env, parsed);
   return Response.json(Discord.deferred(ix.type!));
+}
+
+
+// GET /webhooks/whatsapp: Meta's one-time handshake when the webhook URL is saved.
+export async function whatsappHandshake(req: Request, env: Env): Promise<Response> {
+  const challenge = await wa(env).handshake(new URL(req.url));
+  return challenge ? new Response(challenge) : new Response("forbidden", { status: 403 });
+}
+
+// POST /webhooks/whatsapp: messages and delivery statuses. Signature checked on the raw body before parsing;
+// messages are stored then queued like every channel; statuses update the outbox row they belong to.
+export async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return new Response("too large", { status: 413 });
+  const body = await req.text();
+  if (body.length > MAX_BODY) return new Response("too large", { status: 413 });
+  const api = wa(env);
+  if (!(await api.verify(req.headers.get("X-Hub-Signature-256"), body))) return new Response("invalid signature", { status: 401 });
+  let payload: unknown;
+  try { payload = JSON.parse(body); } catch { return new Response("bad json", { status: 400 }); }
+  const { inbound, statuses } = api.parseAll(payload, () => ({ id: crypto.randomUUID(), correlationId: crypto.randomUUID() }));
+  for (const m of inbound) await ingest(env, m);
+  for (const s of statuses) await recordStatus(env, s);
+  return new Response("ok"); // Meta retries anything but a 200; everything above is stored first
+}
+
+// A later status never moves an earlier one back (read after delivered stays read; a late "sent" changes nothing).
+const RANK = { sent: 1, delivered: 2, read: 3, failed: 4 } as const;
+async function recordStatus(env: Env, s: import("@hallpass/channels").WaStatus) {
+  const rank = `CASE delivery WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 WHEN 'failed' THEN 4 ELSE 0 END`;
+  const row = await env.DB.prepare(`UPDATE outbox SET delivery = ?, delivery_at = ? WHERE channel = 'whatsapp' AND provider_message_id = ? AND ${rank} < ?
+    RETURNING id, school_id, correlation_id`).bind(s.status, s.at, s.messageId, RANK[s.status]).first<{ id: string; school_id: string | null; correlation_id: string }>();
+  if (s.status !== "failed" || !row) return;
+  // Accepted, then undeliverable (number not on WhatsApp, outside the 24 h window...): visible, never silent.
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE outbox SET status = 'failed', error = ? WHERE id = ?`).bind((s.error ?? "failed").slice(0, 300), row.id),
+    ...(row.school_id ? [env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at)
+      VALUES (?, ?, ?, 'system', 'send_failure', 'outbox', ?, 'failed', ?, ?)`).bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ error: s.error ?? "failed" }), Date.now())] : []),
+  ]);
 }

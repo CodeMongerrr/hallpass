@@ -3,7 +3,7 @@
 import { AppError, can, isRetryable, UpstreamError, ValidationError, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
 import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, ProviderError, type Inbound } from "@hallpass/channels";
 import { deps, type IntentCtx, type Reply } from "./deps";
-import { enqueue, tg } from "./outbox";
+import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs } from "./persona";
 
@@ -127,7 +127,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (e.channel === "discord" && cmd === "/hallpass") { await onHallpass(env, e, who, args[0], meta, reply); return true; }
 
   if (!who) {
-    if (e.chat.type === "private" || ixToken) await reply(`Hi! I'm the Hallpass school assistant. Open the invite link your teacher or school sent you to get started${ixToken ? ", or use /link <code>" : ""}.`);
+    if (e.chat.type === "private" || ixToken) await reply(`Hi! I'm the Hallpass school assistant. Open the invite link your teacher or school sent you to get started${ixToken ? ", or use /link <code>" : e.channel === "whatsapp" ? ", or send JOIN followed by your code" : ""}.`);
     return false;
   }
   if (e.chat.type === "group" && !placeSchool) { // group or server not linked to the school yet
@@ -184,7 +184,9 @@ async function storeMedia(env: Env, e: Envelope, m: NonNullable<Meta["media"]>) 
     await audit(env, e, e.from.userId ?? null, "upload.rejected", "denied", { reason: "host_not_allowed" });
     return { ok: false as const, reason: "type_not_allowed" };
   }
-  const bytes = await (e.channel === "discord" ? downloadDiscord(m.fileId, MAX_UPLOAD_BYTES) : tg(env).download(m.fileId, MAX_UPLOAD_BYTES)).catch((err) => {
+  const bytes = await (e.channel === "discord" ? downloadDiscord(m.fileId, MAX_UPLOAD_BYTES)
+    : e.channel === "whatsapp" ? wa(env).download(m.fileId, MAX_UPLOAD_BYTES)
+    : tg(env).download(m.fileId, MAX_UPLOAD_BYTES)).catch((err) => {
     if (err?.status === 413) return null;
     throw err;
   });
@@ -366,7 +368,9 @@ const discordCdn = (url: string) => {
 async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Array> {
   if (!discordCdn(url)) throw new ValidationError("attachment_host_not_allowed");
   const u = new URL(url);
-  const res = await fetch(u, { signal: AbortSignal.timeout(30_000), redirect: "error" });
+  // "manual", not "error" (that mode needs a newer compatibility flag); a redirect is refused, not followed.
+  const res = await fetch(u, { signal: AbortSignal.timeout(30_000), redirect: "manual" });
+  if (res.status >= 300 && res.status < 400) throw new ValidationError("attachment_redirect_refused");
   if (!res.ok || !res.body) throw new UpstreamError(`discord cdn ${res.status}`);
   if (Number(res.headers.get("content-length") ?? 0) > maxBytes) throw Object.assign(new Error("too large"), { status: 413 });
   const chunks: Uint8Array[] = [];
