@@ -5,7 +5,7 @@ import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
-import { ago } from "../lib/tracker";
+import { ago, schoolDate } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
@@ -421,11 +421,11 @@ export function TeacherOverview() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile to="/teacher/inbox" label="Students stuck" value={stuck} alert={stuck > 0} hint={stuck ? "they told you what" : "nobody right now"} />
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
-        {DEMO ? (() => {
-          const date = s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "");
+        {(() => {
+          const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
           const notTaken = myClasses(s).filter((c) => !s.attendance.some((r) => r.classId === c.id && r.date === date));
           return <Tile to={notTaken[0] ? `/teacher/classes/${notTaken[0].id}` : "/teacher/classes"} label="Attendance not taken" value={notTaken.length} alert={notTaken.length > 0} hint={notTaken.map((c) => c.name).join(", ") || "all classes done today"} />;
-        })() : <Tile to="/teacher/classes" label="Classes" value={myClasses(s).length} hint={`${list.length} live assignments`} />}
+        })()}
         <Tile to="/tracker" label="Where is everyone" value={<span aria-hidden>→</span>} hint="staff map and cover" />
       </div>
       <Card className="mt-6 p-5">
@@ -486,27 +486,9 @@ export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" }
       <p className="mb-2"><Link to="/teacher/classes" className="inline-flex items-center text-sm underline">← Classes</Link></p>
       <PageHeader kicker={c.grade} title={c.name} />
       <Tabs items={[[`/teacher/classes/${classId}`, "Roster and attendance"], [`/teacher/classes/${classId}/history`, "Attendance history"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
-      {tab === "history" ? <ClassAttendanceHistory classId={classId} /> : tab === "roster" && DEMO ? <ClassAttendance classId={classId} /> : tab === "roster" ? (
-        <>
-        <div className="mb-4"><NotYet what="Taking attendance" needs={MISSING.attendance} /></div>
-        students.length === 0 ? <Empty title="No students on the roster yet" /> : (
-          <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
-            {students.map((st) => {
-              const w = s.workItems.filter((x) => x.studentId === st.id && live.some((a) => a.id === x.assignmentId));
-              const stuck = w.filter((x) => x.state === "blocked").length;
-              return (
-                <li key={st.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                  <span className="font-semibold">{st.name}{!st.linked && <span className="ml-2 text-xs font-normal text-pen">not on Telegram</span>}</span>
-                  <span className="text-sm text-ink-2">{w.filter((x) => x.state === "completed").length}/{w.length} done{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
-                </li>
-              );
-            })}
-          </ul>
-        )
-      </>
-      ) : (
-        live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />
-      )}
+      {tab === "history" ? <ClassAttendanceHistory classId={classId} />
+        : tab === "roster" ? <ClassAttendance classId={classId} />
+        : live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />}
     </>
   );
 }
