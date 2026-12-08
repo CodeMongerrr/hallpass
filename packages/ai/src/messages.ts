@@ -309,3 +309,66 @@ export async function explainTrace(client: ModelClient, events: TraceEvent[], me
   const check = (text: string) => (decidedTime && !text.includes(decidedTime) ? [`deciding step ${facts.decidingStep} not named`] : []);
   return generate(client, "why_summary", facts, meta, { verify: true, check, template: () => traceTemplate(facts), deadlineMs: meta.deadlineMs ?? 20_000 });
 }
+
+// ---------- cover plan ----------
+
+// Backend ranks the candidates (CoverRequest.candidates, best first); this explains that ranking. The facts are
+// two teachers and three yes/no reasons, so code writes the sentence: a model would add nothing but risk
+// (re-ranking, swapped reasons, "not" in the wrong place). No model call, nothing to verify.
+export type CoverPlanInput = {
+  absentTeacher: string;
+  slot: { start: string; end: string; subject?: string | null; className?: string | null; roomName?: string | null };
+  candidates: { name: string; sameSubject: boolean; sameBuilding: boolean; coversThisWeek: number }[];
+};
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+// a count we can't trust is left out, never shown as 0
+const coverCount = (n: number) => (Number.isInteger(n) && n >= 0 && n < 100 ? n : undefined);
+const covers = (n: number) => (n === 0 ? "no cover this week" : `${n} cover${n === 1 ? "" : "s"} this week`);
+
+export function coverFacts(p: CoverPlanInput) {
+  // names and labels are staff-entered text: the same filter as assignment titles
+  const ranked = p.candidates.slice(0, 2).map((c, i) => ({
+    name: cleanLabel(c.name, 60) ?? (i === 0 ? "the first choice" : "the second choice"),
+    sameSubject: c.sameSubject === true, sameBuilding: c.sameBuilding === true, covers: coverCount(c.coversThisWeek),
+  }));
+  return {
+    period: HHMM.test(p.slot.start) && HHMM.test(p.slot.end) ? `${p.slot.start}-${p.slot.end}` : "this period",
+    className: cleanLabel(p.slot.className, 20) ?? undefined,
+    ranked,
+  };
+}
+
+const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+type Ranked = ReturnType<typeof coverFacts>["ranked"][number];
+const ownReasons = (c: Ranked) => [
+  ...(c.sameSubject ? ["teaches the same subject"] : []),
+  ...(c.sameBuilding ? ["is in the same building"] : []),
+  ...(c.covers !== undefined ? [`has ${covers(c.covers)}`] : []),
+];
+
+export function coverTemplate(f: ReturnType<typeof coverFacts>): string {
+  const [first, second] = f.ranked;
+  const where = `${f.period}${f.className ? ` (${f.className})` : ""}`;
+  if (!first) return `No teacher is free to cover ${where}.`;
+  if (!second) {
+    const r = ownReasons(first);
+    return `${upper(first.name)} is the only teacher free for ${where}${r.length ? `: ${r.join(", ")}` : ""}.`;
+  }
+  // only what sets the first pick apart from the second
+  const ahead = [
+    ...(first.sameSubject && !second.sameSubject ? ["teaches the same subject"] : []),
+    ...(first.sameBuilding && !second.sameBuilding ? ["is in the same building"] : []),
+    ...(first.covers !== undefined && second.covers !== undefined && first.covers < second.covers
+      ? [`has fewer covers this week (${first.covers} against ${second.covers})`] : []),
+  ];
+  const lead = ahead.length
+    ? `${upper(first.name)} is suggested for ${where} ahead of ${second.name} because ${first.name} ${ahead.join(" and ")}.`
+    : `${upper(first.name)} and ${second.name} are equally suited for ${where}; ${first.name} is listed first.`;
+  const r = ownReasons(second);
+  return ahead.length && r.length ? `${lead} ${upper(second.name)} ${r.join(" and ")}.` : lead;
+}
+
+export async function explainCoverPlan(_client: ModelClient, p: CoverPlanInput, meta: Meta): Promise<Generated> {
+  return { text: coverTemplate(coverFacts(p)), source: "template", grounded: true, unsupported: [], promptVersion: promptsFor(meta.promptVersion).version, model: "none" };
+}
