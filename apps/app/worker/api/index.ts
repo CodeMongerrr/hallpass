@@ -6,7 +6,7 @@ import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, Rate
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
-import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
+import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -148,6 +148,12 @@ api.post("/demo-requests", async (c, next) => { await limit(c, "demo"); await ne
   return c.json(await submitDemoRequest(makeDb(c.env.DB), req, c.get("correlationId")), 201);
 });
 
+// What an invite link is for, before sign-in. Public, so rate limited per IP; no names in the answer.
+api.get("/invites/preview", async (c) => {
+  await limit(c, "invite-preview");
+  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code"))));
+});
+
 // ---------- everything below needs a session ----------
 api.use("*", async (c, next) => {
   const s = await makeAuth(c.env).api.getSession({ headers: c.req.raw.headers });
@@ -158,6 +164,8 @@ api.use("*", async (c, next) => {
   c.set("actor", actor);
   c.set("repo", repo(db, actor, {
     correlationId: c.get("correlationId"), files: c.env.FILES,
+    // The same call as live/school-live's dropLiveUser, inlined: that module imports cloudflare:workers.
+    dropLive: (userId) => c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).closeUser(userId),
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
       // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
@@ -202,6 +210,16 @@ api.post("/invites", async (c) => {
   return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME), 201);
 });
 
+// ---------- setup, invitations and access changes ----------
+api.get("/setup", async (c) => c.json(await c.var.repo.setupStatus()));
+api.get("/invites", async (c) => c.json(await c.var.repo.listInvites(z.object({ state: z.enum(["pending", "accepted", "expired", "revoked"]).optional() }).parse(c.req.query()))));
+api.post("/invites/:id/revoke", async (c) => c.json(await c.var.repo.revokeInvite(param(c, "id"))));
+api.post("/invites/accept", async (c) => { await limit(c, "invite-accept"); return c.json(await c.var.repo.acceptInvite((await body(c, z.object({ code: z.string().trim().min(6).max(16) }))).code)); });
+api.post("/students/:id/move", async (c) => c.json(await c.var.repo.moveStudent(param(c, "id"), await body(c, z.object({ classId: id, preview: z.boolean().optional() })))));
+api.post("/classes/:id/teachers/:teacherId/remove", async (c) => c.json(await c.var.repo.removeTeacher(param(c, "id"), param(c, "teacherId"), await body(c, z.object({ preview: z.boolean().optional() })))));
+api.put("/coordinators/:id/grades", async (c) => { await c.var.repo.setCoordinatorGrades(param(c, "id"), (await body(c, z.object({ gradeIds: z.array(id).max(50) }))).gradeIds); return c.body(null, 204); });
+api.patch("/users/:id/role", async (c) => { await c.var.repo.setRole(param(c, "id"), (await body(c, z.object({ role: z.enum(["admin", "coordinator", "teacher"]) }))).role); return c.body(null, 204); });
+
 api.get("/grades", async (c) => c.json(await c.var.repo.listGrades()));
 api.post("/grades", async (c) => c.json(await c.var.repo.createGrade((await body(c, z.object({ name: z.string().trim().min(1).max(60) }))).name), 201));
 api.get("/classes", async (c) => c.json(await c.var.repo.listClasses()));
@@ -241,6 +259,19 @@ api.post("/classes/:id/roster/review", async (c) => {
     name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(),
   })).min(1).max(500) }));
   return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
+});
+const rosterSource = z.object({ table: z.string().max(120), row: z.number().int().min(1).max(100_000), unclear: z.boolean().optional() });
+api.post("/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(), source: rosterSource.optional(),
+  })).min(1).max(2000) }));
+  return c.json(await c.var.repo.rosterSchoolReview(rows));
+});
+api.post("/roster/commit", async (c) => {
+  const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
+  const r = await body(c, z.object({ classes: z.array(z.object({ classId: id, rows: z.array(rosterRow.extend({ decision })).max(500) })).min(1).max(40) }));
+  return c.json(await c.var.repo.rosterSchoolCommit(r));
 });
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
@@ -357,7 +388,9 @@ api.get("/trace/:correlationId/why", async (c) => {
     .explainTrace(events, { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, timezone });
   return c.json({ text: why.text, source: why.source, decidingEventId: decidingEvent(events)?.id ?? null } satisfies T.TraceWhy);
 });
-api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100 })));
+// before: ISO time; returns events older than it, newest first, for "Load older".
+api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100,
+  before: z.string().datetime().optional().parse(c.req.query("before")) })));
 
 // ---------- tracker ----------
 const building = z.object({ name: z.string().trim().min(1).max(80), lat: z.number().min(-90).max(90).nullable().optional(), lng: z.number().min(-180).max(180).nullable().optional() });
@@ -407,10 +440,14 @@ api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor
 function briefReader(c: C) {
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
-  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
+  const extract = async (r: { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string }) => {
     const timezone = (await c.var.repo.me()).school.timezone;
     const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
-    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+    // Photos and PDFs as the original file (the cached markdown saves a second conversion); pasted text as text.
+    const source = r.original ? { kind: "file" as const, ...r.original } : r.pasted ? { kind: "text" as const, text: r.text }
+      : { kind: "file" as const, name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(r.text).buffer as ArrayBuffer };
+    return h.parseBrief({ source, markdown: r.original?.mime === "application/pdf" ? r.text : undefined,
+      school: { now: new Date(), timezone, knownClasses: [], selectedClassLabel: r.classLabel } }, meta);
   };
   return (id: string) => c.var.repo.readBrief(id, convert, extract);
 }

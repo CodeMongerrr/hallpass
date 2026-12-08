@@ -1,7 +1,7 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { previewDelivery, reminderSettings } from "../jobs/reminders";
@@ -14,6 +14,7 @@ import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover,
 
 export type RepoCtx = {
   correlationId: string;
+  dropLive?: (userId: string) => Promise<unknown>; // close a person's live sockets so they reconnect with their new scope
   actorKind?: "user" | "agent"; // "agent" when the queue consumer acts on a message
   live?: (e: T.LiveEvent) => unknown; // SchoolLive.broadcast for this school
   files?: R2Bucket;
@@ -112,11 +113,21 @@ export async function registerSchool(db: DB, r: { schoolName: string; timezone?:
 async function claimInvite(db: DB, code: string, now: Date) {
   const codeHash = await sha256Hex(code.trim().toUpperCase());
   const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, codeHash) });
-  if (!inv || inv.usedAt || inv.expiresAt < now) throw new NotFoundError("invalid_code");
-  // Single use: only one caller can flip used_at from null.
-  const r = await db.update(t.invites).set({ usedAt: now }).where(and(eq(t.invites.id, inv.id), isNull(t.invites.usedAt))).run();
+  if (!inv || inv.usedAt || inv.revokedAt || inv.expiresAt < now) throw new NotFoundError("invalid_code");
+  // Single use: only one caller can flip used_at from null, and never once the invite is revoked or expired.
+  const r = await db.update(t.invites).set({ usedAt: now }).where(and(eq(t.invites.id, inv.id), isNull(t.invites.usedAt), isNull(t.invites.revokedAt), gte(t.invites.expiresAt, now))).run();
   if (!changed(r)) throw new NotFoundError("invalid_code");
   return inv;
+}
+
+// What a link is for, shown before sign-in: the school, the role and the class, never a person's name. Any invalid
+// code gets the same answer, so the preview can't be used to learn which codes exist.
+export async function previewInvite(db: DB, code: string, now = new Date()): Promise<T.InvitePreview> {
+  const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, await sha256Hex(code.trim().toUpperCase())) });
+  if (!inv || inv.usedAt || inv.revokedAt || inv.expiresAt < now) return { valid: false, message: "This link no longer works. Ask your school for a new one." };
+  const sch = await db.query.schools.findFirst({ where: eq(t.schools.id, inv.schoolId) });
+  const cls = inv.classId ? await db.query.classes.findFirst({ where: and(eq(t.classes.schoolId, inv.schoolId), eq(t.classes.id, inv.classId)) }) : undefined;
+  return { valid: true, school: sch?.name ?? "", role: inv.role as T.Role, className: cls?.name ?? null, expiresAt: inv.expiresAt.toISOString() };
 }
 
 // Domain rows an invite creates or links for a user, shared by web redeem and Telegram /start.
@@ -317,6 +328,7 @@ export function splitSections(md: string): { id: number; heading: string; text: 
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);
+export const rosterClassLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
 export const rosterKey = (name: string, classId: string, phone?: string | null) => `${normName(name)}|${classId}|${normPhone(phone)}`;
 export function editDistance(a: string, b: string) {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -598,7 +610,40 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return d;
   }
 
+  // ----- roster across classes -----
+  // Students in this school outside one class, by normalised name and phone: the same child listed under a new class.
+  async function studentsElsewhere(classId: string) {
+    const rows = await db.select({ id: t.students.id, name: t.students.name, classId: t.students.classId, key: t.students.rosterKey, userId: t.students.userId })
+      .from(t.students).where(and(eq(t.students.schoolId, S), ne(t.students.classId, classId)));
+    return rows.map((s) => { const [n, , p] = s.key.split("|"); return { ...s, n: n!, p: p ?? "" }; });
+  }
+  // What a move would touch, so staff decide with it in view. Never applied here.
+  async function describeElsewhere(hits: Awaited<ReturnType<typeof studentsElsewhere>>, phone: string): Promise<T.RosterElsewhere[]> {
+    const ids = hits.map((h) => h.id);
+    const open = await db.select({ id: t.workItems.studentId, n: sql<number>`count(*)` }).from(t.workItems)
+      .where(and(eq(t.workItems.schoolId, S), inArray(t.workItems.studentId, ids), ne(t.workItems.state, "completed"))).groupBy(t.workItems.studentId);
+    const gs = await db.select({ id: t.studentGuardians.studentId, n: sql<number>`count(*)` }).from(t.studentGuardians)
+      .where(and(eq(t.studentGuardians.schoolId, S), inArray(t.studentGuardians.studentId, ids))).groupBy(t.studentGuardians.studentId);
+    const cls = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+    return hits.map((h) => ({ studentId: h.id, name: h.name, classId: h.classId, className: cls.get(h.classId) ?? "", samePhone: !!phone && h.p === phone,
+      openWork: Number(open.find((o) => o.id === h.id)?.n ?? 0), guardians: Number(gs.find((g) => g.id === h.id)?.n ?? 0), linked: !!h.userId }));
+  }
+
+  // ----- invitations and access changes -----
+  const inviteState = (i: typeof t.invites.$inferSelect): T.InviteState => (i.usedAt ? "accepted" : i.revokedAt ? "revoked" : i.expiresAt < now() ? "expired" : "pending");
+  const dropLive = (userIds: (string | null | undefined)[]) => Promise.all(userIds.filter((x): x is string => !!x).map((u) => ctx.dropLive?.(u).catch(() => undefined)));
+  async function namesOf(ids: string[]) {
+    if (!ids.length) return [];
+    return db.select({ userId: t.users.id, name: t.users.name, role: t.users.role }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, ids)));
+  }
+  const classStaff = async (classId: string) => (await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.classId, classId)))).map((x) => x.t);
+  const classCoordinators = async (classId: string) => (await db.select({ u: t.coordinatorScopes.userId }).from(t.coordinatorScopes)
+    .innerJoin(t.classes, eq(t.classes.gradeId, t.coordinatorScopes.gradeId)).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.classes.id, classId)))).map((x) => x.u);
+
   // ----- briefs -----
+  type BriefReadInput = { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string };
+  type BriefRead = { fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string;
+    text?: string; dueAt?: { iso: string } | null; quality?: { poorScan: boolean } };
   const BRIEF_FIELDS = ["title", "subject", "dueAt", "instructions"] as const;
   const REQUIRED: readonly T.BriefField[] = ["title", "dueAt", "instructions"];
   const BRIEF_EXPIRY_MS = 14 * 86_400_000;
@@ -724,9 +769,118 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         studentId = s.id; classId = s.classId;
       }
       const code = randomCode(8);
-      const inv = { id: uid(), schoolId: S, role: r.role, codeHash: await sha256Hex(code), studentId: studentId ?? null, classId: classId ?? null, expiresAt: new Date(now().getTime() + 72 * 3600_000) };
-      await batch(db, [db.insert(t.invites).values(inv), audit("invite.create", "invite", inv.id, "ok", { role: r.role, classId, studentId })]);
+      const inv = { id: uid(), schoolId: S, role: r.role, codeHash: await sha256Hex(code), studentId: studentId ?? null, classId: classId ?? null,
+        expiresAt: new Date(now().getTime() + 72 * 3600_000), createdBy: actor.userId, createdAt: now() };
+      // Sending again replaces the earlier pending link for the same person and class.
+      const sameTarget = and(eq(t.invites.schoolId, S), eq(t.invites.role, r.role), isNull(t.invites.usedAt), isNull(t.invites.revokedAt),
+        studentId ? eq(t.invites.studentId, studentId) : isNull(t.invites.studentId), classId ? eq(t.invites.classId, classId) : isNull(t.invites.classId));
+      await batch(db, [
+        db.update(t.invites).set({ revokedAt: now(), expiresAt: now() }).where(sameTarget),
+        db.insert(t.invites).values(inv), audit("invite.create", "invite", inv.id, "ok", { role: r.role, classId, studentId }),
+      ]);
       return { code, expiresAt: inv.expiresAt.toISOString(), telegramLink: botUsername ? `https://t.me/${botUsername}?start=${code}` : null };
+    },
+
+    // ===== setup, invitations and access changes =====
+    async setupStatus(): Promise<T.SetupStatus> {
+      await guard("school.configure", {});
+      const cls = await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S));
+      const staffed = new Set((await db.select({ c: t.teacherClasses.classId }).from(t.teacherClasses).where(eq(t.teacherClasses.schoolId, S))).map((x) => x.c));
+      const students = await db.select({ c: t.students.classId, linked: t.students.userId }).from(t.students).where(eq(t.students.schoolId, S));
+      const accepted = (await db.select({ role: t.invites.role }).from(t.invites).where(and(eq(t.invites.schoolId, S), sql`${t.invites.usedAt} is not null`))).map((x) => x.role);
+      const steps: T.SetupStep[] = [
+        { key: "classes", done: cls.length > 0, count: cls.length, missing: cls.length ? [] : ["Create your first class"] },
+        { key: "staff", done: cls.length > 0 && cls.every((c) => staffed.has(c.id)), count: staffed.size, missing: cls.filter((c) => !staffed.has(c.id)).map((c) => `${c.name} has no teacher`) },
+        { key: "students", done: cls.length > 0 && cls.every((c) => students.some((x) => x.c === c.id)), count: students.length, missing: cls.filter((c) => !students.some((x) => x.c === c.id)).map((c) => `${c.name} has no students`) },
+        { key: "invites", done: accepted.includes("teacher") && students.some((x) => x.linked), count: accepted.length,
+          missing: [...(accepted.includes("teacher") ? [] : ["No teacher has joined yet"]), ...(students.some((x) => x.linked) ? [] : ["No student has joined yet"])] },
+      ];
+      return { steps, complete: steps.every((x) => x.done) };
+    },
+    async listInvites(q: { state?: T.InviteState }): Promise<T.InviteRow[]> {
+      let cond: SQL | undefined;
+      if (actor.role === "admin") await guard("teacher.invite", {});
+      else if (actor.role === "teacher") { if (!actor.classIds?.length) return []; cond = and(inArray(t.invites.classId, actor.classIds), inArray(t.invites.role, ["student", "guardian"])); }
+      else await guard("teacher.invite", {});
+      const rows = await db.select({ i: t.invites, className: t.classes.name, studentName: t.students.name }).from(t.invites)
+        .leftJoin(t.classes, eq(t.classes.id, t.invites.classId)).leftJoin(t.students, eq(t.students.id, t.invites.studentId))
+        .where(and(eq(t.invites.schoolId, S), cond)).orderBy(desc(t.invites.expiresAt)).limit(500);
+      return rows.map(({ i, className, studentName }) => ({ id: i.id, role: i.role as T.Role, state: inviteState(i), classId: i.classId, className, studentId: i.studentId, studentName,
+        createdAt: iso(i.createdAt), expiresAt: i.expiresAt.toISOString(), usedAt: iso(i.usedAt) })).filter((r) => !q.state || r.state === q.state);
+    },
+    async revokeInvite(id: string): Promise<T.InviteRow> {
+      const i = await found(await db.query.invites.findFirst({ where: and(eq(t.invites.schoolId, S), eq(t.invites.id, id)) }), "invite", id, "teacher.invite");
+      if (i.role === "teacher") await guard("teacher.invite", {}, ["invite", id]);
+      else await guard("student.invite", { classId: i.classId ?? undefined }, ["invite", id]);
+      if (inviteState(i) !== "pending") throw new ConflictError(`invite is ${inviteState(i)}`);
+      await batch(db, [db.update(t.invites).set({ revokedAt: now(), expiresAt: now() }).where(and(eq(t.invites.schoolId, S), eq(t.invites.id, id), isNull(t.invites.usedAt))),
+        audit("invite.revoke", "invite", id, "ok", { role: i.role })]);
+      return (await self.listInvites({})).find((r) => r.id === id)!;
+    },
+    // A signed-in person takes up a link: same school and same role as their account, never someone else's record.
+    async acceptInvite(code: string): Promise<T.AcceptInviteRes> {
+      const codeHash = await sha256Hex(code.trim().toUpperCase());
+      const peek = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, codeHash) });
+      if (!peek || peek.schoolId !== S || peek.role !== actor.role) {
+        await audit("invite.accept", "invite", null, "denied", { reason: !peek ? "invalid_code" : peek.schoolId !== S ? "other_school" : "role_mismatch" });
+        throw new ValidationError("This link is for a different account. Ask your school for a new one.");
+      }
+      const inv = await claimInvite(db, code, now());
+      await batch(db, [...inviteLinks(db, inv, actor.userId, now()), audit("invite.accept", "invite", inv.id, "ok", { role: inv.role })] as unknown as Parameters<typeof batch>[1]);
+      await dropLive([actor.userId]);
+      return { role: inv.role as T.Role, classId: inv.classId, studentId: inv.studentId };
+    },
+    async moveStudent(studentId: string, r: T.MoveStudentReq): Promise<T.AccessPreview> {
+      await guard("school.configure", {});
+      const st = await getStudent(studentId, "school.configure");
+      const to = await getClass(r.classId, "school.configure");
+      if (to.id === st.classId) throw new ValidationError("student is already in that class");
+      const [oldStaff, newStaff] = [[...await classStaff(st.classId), ...await classCoordinators(st.classId)], [...await classStaff(to.id), ...await classCoordinators(to.id)]];
+      const preview: T.AccessPreview = { loses: await namesOf(oldStaff.filter((x) => !newStaff.includes(x))), gains: await namesOf(newStaff.filter((x) => !oldStaff.includes(x))), pending: [] };
+      if (r.preview) return preview;
+      await batch(db, [db.update(t.students).set({ classId: to.id }).where(and(eq(t.students.schoolId, S), eq(t.students.id, studentId))),
+        audit("student.move", "student", studentId, "ok", { from: st.classId, to: to.id })]);
+      const guardians = (await db.select({ g: t.studentGuardians.guardianId }).from(t.studentGuardians).where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.studentId, studentId)))).map((x) => x.g);
+      await dropLive([st.userId, ...guardians]);
+      live({ type: "roster.changed", classId: st.classId }); live({ type: "roster.changed", classId: to.id });
+      return preview;
+    },
+    // Drafts and approvals waiting in the class stay with the class: its other teachers, else the admins (class scope).
+    async removeTeacher(classId: string, teacherId: string, r: { preview?: boolean }): Promise<T.AccessPreview> {
+      await guard("school.configure", {});
+      await getClass(classId, "school.configure");
+      await getTeacher(teacherId, "school.configure");
+      const others = (await classStaff(classId)).filter((x) => x !== teacherId);
+      const goesTo = others.length ? `the class's other teachers` : "the school admins";
+      const drafts = await db.select({ id: t.assignments.id, title: t.assignments.title }).from(t.assignments)
+        .where(and(eq(t.assignments.schoolId, S), eq(t.assignments.classId, classId), eq(t.assignments.createdBy, teacherId), inArray(t.assignments.state, ["draft", "pending_approval"])));
+      const preview: T.AccessPreview = { loses: await namesOf([teacherId]), gains: [], pending: drafts.map((d) => ({ kind: "assignment" as const, id: d.id, title: d.title, goesTo })) };
+      if (r.preview) return preview;
+      await batch(db, [db.delete(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.classId, classId), eq(t.teacherClasses.teacherId, teacherId))),
+        audit("class.remove_teacher", "class", classId, "ok", { teacherId, pending: drafts.length })]);
+      await dropLive([teacherId]);
+      return preview;
+    },
+    async setCoordinatorGrades(userId: string, gradeIds: string[]) {
+      await guard("school.configure", {});
+      const u = await found(await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, userId), eq(t.users.role, "coordinator")) }), "coordinator", userId, "school.configure");
+      const grades = gradeIds.length ? await db.select({ id: t.grades.id }).from(t.grades).where(and(eq(t.grades.schoolId, S), inArray(t.grades.id, gradeIds))) : [];
+      if (grades.length !== new Set(gradeIds).size) throw new ValidationError("unknown grade");
+      await batch(db, [db.delete(t.coordinatorScopes).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.coordinatorScopes.userId, u.id))),
+        ...grades.map((g) => db.insert(t.coordinatorScopes).values({ schoolId: S, userId: u.id, gradeId: g.id })),
+        audit("coordinator.grades", "user", u.id, "ok", { grades: grades.length })] as unknown as Parameters<typeof batch>[1]);
+      await dropLive([u.id]);
+    },
+    async setRole(userId: string, role: T.SetRoleReq["role"]) {
+      await guard("school.configure", {});
+      const u = await found(await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, userId)) }), "user", userId, "school.configure");
+      if (!["admin", "coordinator", "teacher"].includes(u.role)) throw new ValidationError("only staff roles can change");
+      if (u.role === "admin" && role !== "admin") {
+        const admins = await db.select({ id: t.users.id }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "admin")));
+        if (admins.length <= 1) throw new ConflictError("the school needs another admin first");
+      }
+      await batch(db, [db.update(t.users).set({ role }).where(and(eq(t.users.schoolId, S), eq(t.users.id, userId))), audit("user.role", "user", userId, "ok", { from: u.role, to: role })]);
+      await dropLive([userId]);
     },
 
     // ===== roster =====
@@ -739,7 +893,6 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const cls = await self.rosterClass(classId);
       const issues: T.RosterFilePreview["issues"] = [];
       const seen = new Set<string>();
-      const classLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
       const checked = rows.map((row, i) => {
         const line = i + 1;
         const name = row.name.trim();
@@ -747,7 +900,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         const phone = row.guardianPhone?.trim();
         const guardianPhone = phone ? normalizePhone(phone) ?? undefined : undefined;
         if (!/\p{L}/u.test(name) || name.length > 120) issues.push({ line, question: "Enter a student name of up to 120 characters." });
-        if (row.className?.trim() && classLabel(row.className) !== classLabel(cls.name)) {
+        if (row.className?.trim() && rosterClassLabel(row.className) !== rosterClassLabel(cls.name)) {
           issues.push({ line, question: `This row belongs to a different class. Check the class name before importing to ${cls.name}.` });
         }
         if ((guardianName?.length ?? 0) > 120) issues.push({ line, question: "Keep the guardian name to 120 characters or fewer." });
@@ -802,6 +955,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
       const rosterIds = new Set(roster.map((student) => student.id));
       const rosterKeys = new Set(roster.map((student) => student.key));
+      const elsewhere = await studentsElsewhere(classId);
+      let blocked = 0;
       const createdIds: string[] = [];
       const insertPositions: number[] = [];
       let merged = 0;
@@ -818,6 +973,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         } else {
           const key = rosterKey(row.name, classId, row.guardianPhone);
           if (rosterKeys.has(key)) continue;
+          const phone = normPhone(row.guardianPhone);
+          if (phone && elsewhere.some((e) => e.n === normName(row.name) && e.p === phone)) { blocked++; continue; }
           rosterKeys.add(key);
           studentId = uid();
           const existing = db.select({ id: t.students.id }).from(t.students)
@@ -845,13 +1002,64 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       // Count the new IDs inside the same transaction, so a concurrent import is recorded as skipped.
       const newCount = sql`(SELECT count(*) FROM ${t.students} WHERE ${t.students.id} IN (SELECT value FROM json_each(${JSON.stringify(createdIds)})))`;
       ops.push(db.insert(t.auditEvents).values({ ...auditRow("roster.import", "class", classId, "ok"), detail:
-        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged} - ${newCount}, 'merged', ${merged})` }));
+        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged - blocked} - ${newCount}, 'merged', ${merged}, 'blocked', ${blocked})` }));
 
       const results = await batch(db, ops);
       const created = insertPositions.filter((position) => changed(results[position])).length;
-      const skipped = rows.length - merged - created;
+      const skipped = rows.length - merged - created - blocked;
       live({ type: "roster.changed", classId });
-      return { created, skipped, merged, correlationId: ctx.correlationId };
+      return { created, skipped, merged, blocked, correlationId: ctx.correlationId };
+    },
+    async rosterSchoolReview(rows: T.RosterSchoolRow[]): Promise<T.RosterSchoolReview> {
+      const classes = await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S));
+      const byLabel = new Map(classes.map((c) => [rosterClassLabel(c.name), c]));
+      const groups = new Map<string, { cls?: { id: string; name: string }; label: string; rows: T.RosterSchoolRow[] }>();
+      for (const row of rows) {
+        const label = row.className?.trim() || "No class given";
+        const k = rosterClassLabel(label);
+        const g = groups.get(k) ?? { cls: byLabel.get(k), label, rows: [] };
+        g.rows.push(row);
+        groups.set(k, g);
+      }
+      const out: T.RosterSchoolReview = { classes: [], unmatched: [], summary: { new: 0, existing: 0, possible: 0, decide: 0, unmatchedClasses: 0, unmatchedRows: 0 } };
+      for (const g of groups.values()) {
+        const allowed = g.cls && can(actor, "roster.import", { schoolId: S, classId: g.cls.id }).allow;
+        if (!g.cls || !allowed) { // a class this person can't import to looks the same as one that doesn't exist
+          out.unmatched.push({ className: g.label, rows: g.rows.flatMap((r) => (r.source ? [r.source] : [])), count: g.rows.length });
+          continue;
+        }
+        const cls = g.cls;
+        const review = await self.rosterReview(cls.id, g.rows.map(({ source: _s, ...r }) => ({ ...r, className: cls.name })));
+        const issues = review.issues.map((x) => ({ ...x, source: g.rows[x.line - 1]?.source }));
+        const others = await studentsElsewhere(cls.id);
+        const rowsOut = await Promise.all(review.rows.map(async (r, i) => {
+          const source = g.rows[i]!.source;
+          const n = normName(r.name), p = normPhone(r.guardianPhone);
+          const hits = r.match === "exact" ? [] : others.filter((e) => e.n === n);
+          const elsewhere = hits.length ? await describeElsewhere(hits, p) : undefined;
+          const group: T.RosterGroup = r.match === "exact" ? "existing" : source?.unclear || hits.length ? "decide" : r.match === "near" ? "possible" : "new";
+          out.summary[group]++;
+          return { ...r, source, group, ...(elsewhere ? { elsewhere } : {}) };
+        }));
+        out.classes.push({ classId: cls.id, className: cls.name, rows: rowsOut, issues });
+      }
+      out.summary.unmatchedClasses = out.unmatched.length;
+      out.summary.unmatchedRows = out.unmatched.reduce((a, u) => a + u.count, 0);
+      return out;
+    },
+    async rosterSchoolCommit(r: T.RosterSchoolCommitReq): Promise<T.RosterSchoolCommitRes> {
+      const names = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+      const classes: T.RosterSchoolCommitRes["classes"] = [];
+      for (const c of r.classes) {
+        try {
+          const { correlationId: _c, ...res } = await self.rosterCommit(c.classId, c.rows);
+          classes.push({ classId: c.classId, className: names.get(c.classId) ?? null, ok: true, ...res });
+        } catch (err) {
+          const error = err instanceof ForbiddenError || err instanceof NotFoundError ? "You can't import to this class." : err instanceof AppError ? err.message : "Something went wrong. Try this class again.";
+          classes.push({ classId: c.classId, className: err instanceof ForbiddenError || err instanceof NotFoundError ? null : names.get(c.classId) ?? null, ok: false, error });
+        }
+      }
+      return { classes, correlationId: ctx.correlationId };
     },
 
     async authorizePolicyEdit() {
@@ -1207,21 +1415,24 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       };
     },
 
-    async auditTimeline(q: { correlationId?: string; limit?: number }): Promise<T.AuditEvent[]> {
+    async auditTimeline(q: { correlationId?: string; limit?: number; before?: string }): Promise<T.AuditEvent[]> {
       if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") await guard("audit.read", {});
       const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
       // Teachers see chains they took part in; admins see the whole school.
       // Audit rows carry no class, so teachers and coordinators see the chains they took part in.
       const mine = actor.role === "teacher" || actor.role === "coordinator" ? eq(t.auditEvents.actorId, actor.userId) : undefined;
-      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined);
+      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined,
+        q.before ? lt(t.auditEvents.at, new Date(q.before)) : undefined);
       if (mine) {
         if (q.correlationId) {
           const part = await db.query.auditEvents.findFirst({ where: and(where, mine) });
           if (!part) { await guard("audit.read", {}, ["correlation", q.correlationId]); }
         } else where = and(where, mine);
       }
-      const rows = await db.select().from(t.auditEvents).where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
-      return rows.map((r) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
+      const rows = await db.select({ event: t.auditEvents, actorName: t.users.name }).from(t.auditEvents)
+        .leftJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.id, t.auditEvents.actorId)))
+        .where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
+      return rows.map(({ event: r, actorName }) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorName: actor.role === "admin" || actor.userId === r.actorId ? actorName : undefined, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
     },
     // Lets the channel layer record a denial it decided on (wrong context, unlinked chat) under the same rules.
     async recordDenied(action: string, kind: string | null, id: string | null, reason: string) { await audit(action, kind, id, "denied", { reason }); },
@@ -1455,7 +1666,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     // Reads the brief: text from the cached extract (or the pasted text), then the model's fields. An unreadable file
     // and a passing model or network failure end in different states, so the teacher gets the right way out.
-    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<{ fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string }>): Promise<T.Brief> {
+    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (input: BriefReadInput) => Promise<BriefRead>): Promise<T.Brief> {
       const b = await getBrief(id);
       if (!["reading", "needs_input", "ready", "failed"].includes(b.state)) throw new ConflictError(`brief is ${b.state}`);
       const claim = await db.update(t.briefs).set({ state: "reading", failure: null, readStartedAt: now(), updatedAt: now() })
@@ -1484,9 +1695,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         }
       } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
       let x: Awaited<ReturnType<typeof extract>>;
-      try { x = await extract(text, original); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
-      if ((x.ambiguities as { reason?: string }[]).some((a) => a.reason === "poor_scan")) return fail("unreadable", new ValidationError("poor_scan"));
-      const parsed = { fields: x.fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model };
+      const classLabel = (await getClass(b.classId, "assignment.create")).name;
+      try { x = await extract({ text, pasted: !!b.pastedText, original, classLabel }); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      // A poor scan is unreadable only when the title or deadline can't be pointed to; a smudged corner stays reviewable.
+      const evidence = (f: string) => !!(x.fields as Record<string, { evidence?: unknown } | undefined>)[f]?.evidence;
+      if (x.quality?.poorScan && !(evidence("title") && evidence("dueAt"))) return fail("unreadable", new ValidationError("poor_scan"));
+      // The parser resolves the deadline to an ISO time in the school's zone; a date it couldn't place stays a question.
+      const fields = "dueAt" in x ? { ...(x.fields as object), dueAt: { ...((x.fields as Record<string, object>).dueAt ?? {}), value: x.dueAt?.iso ?? null } } : x.fields;
+      // text: what the parser read (a photo's transcript, not its description); evidence and quotes point into it
+      const parsed = { fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model, ...(x.text ? { text: x.text.slice(0, 20_000) } : {}) };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
       const state = nextState(merged);
       const res = await batch(db, [
@@ -1509,7 +1726,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async getBrief(id: string): Promise<T.Brief & { source: string | null }> {
       const b = await getBrief(id);
-      let source = b.pastedText;
+      let source = b.pastedText ?? (b.parsed as { text?: string } | null)?.text ?? null;
       if (!source && b.documentId) {
         const x = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, b.documentId)) });
         source = x ? ((await (await ctx.files?.get(x.markdownKey))?.text()) ?? null) : null;

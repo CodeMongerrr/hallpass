@@ -35,7 +35,8 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await env?.mf.dispose(); }, 30_000);
 
-const PUBLIC = new Set(["GET /auth/*", "POST /auth/*", "POST /auth/sign-in/email", "POST /register", "POST /redeem", "POST /demo-requests"]);
+const PUBLIC = new Set(["GET /auth/*", "POST /auth/*", "POST /auth/sign-in/email", "POST /register", "POST /redeem", "POST /demo-requests",
+  "GET /invites/preview"]); // an invite link's landing page: rate limited, shows the school and role, never names
 const routes = api.routes.filter((r) => r.method !== "ALL").map((r) => ({ method: r.method, path: r.path.replace(/^\/api/, "") }));
 const concrete = (p: string) => p.replace(/:[A-Za-z]+/g, "x").replace(/\*$/, "x");
 

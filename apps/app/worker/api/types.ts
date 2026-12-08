@@ -103,7 +103,9 @@ export type RosterPreviewReq = { rows: RosterRow[] };
 export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
-export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+// blocked: "new" rows whose name and guardian phone match a student in another class. Moving a student is only ever
+//   explicit (POST /api/students/:id/move); an import never creates a second record for them.
+export type RosterCommitRes = { created: number; skipped: number; merged: number; blocked: number; correlationId: string };
 export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
 export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
 export type RosterTable = {
@@ -112,6 +114,27 @@ export type RosterTable = {
   fromImage?: boolean;
 };
 export type RosterReviewRow = RosterRow & { className?: string };
+
+// ---------- roster across classes (a term change, a workbook with one sheet per class) ----------
+// POST /api/roster/review { rows } -> RosterSchoolReview   changes nothing. Each row names its class; rows for a class
+//   the caller can't import to, or that doesn't exist, come back unmatched. A missing row never means "remove".
+export type RosterSource = { table: string; row: number; unclear?: boolean }; // sheet/page label and row, as RosterTable gives them
+export type RosterSchoolRow = RosterReviewRow & { source?: RosterSource };
+// group: new | existing (same record) | possible (a near match in this class) | decide (an unclear cell to confirm, or the
+//   same name in another class: shown with what a move would touch, never moved here)
+export type RosterGroup = "new" | "existing" | "possible" | "decide";
+export type RosterElsewhere = { studentId: string; name: string; classId: string; className: string; samePhone: boolean; openWork: number; guardians: number; linked: boolean };
+export type RosterSchoolReviewRow = RosterPreviewRow & { source?: RosterSource; group: RosterGroup; elsewhere?: RosterElsewhere[] };
+export type RosterSchoolReview = {
+  classes: { classId: string; className: string; rows: RosterSchoolReviewRow[]; issues: { line: number; question: string; source?: RosterSource }[] }[];
+  unmatched: { className: string; rows: RosterSource[]; count: number }[];
+  summary: { new: number; existing: number; possible: number; decide: number; unmatchedClasses: number; unmatchedRows: number };
+};
+// POST /api/roster/commit { classes: [{ classId, rows }] } -> RosterSchoolCommitRes   one receipt per class; a class that
+//   fails is named with its reason and the others still apply. Retrying is safe: rows already imported are skipped.
+export type RosterSchoolCommitReq = { classes: { classId: string; rows: RosterCommitReq["rows"] }[] };
+export type RosterSchoolCommitRes = { classes: ({ classId: string; className: string | null; ok: true } & Omit<RosterCommitRes, "correlationId">
+  | { classId: string; className: string | null; ok: false; error: string })[]; correlationId: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };
@@ -180,6 +203,7 @@ export type StudentWork = {
 // ---------- audit ----------
 export type AuditEvent = {
   id: string; correlationId: string; actorId: string | null; actorKind: "user" | "agent" | "system";
+  actorName?: string | null;
   action: string; resourceKind: string | null; resourceId: string | null;
   outcome: "ok" | "denied" | "failed" | "skipped"; detail: unknown; at: string;
 };
@@ -362,6 +386,33 @@ export type ExtractSection = { id: number; heading: string; chars: number };
 export type DocumentExtract = { documentId: string; sha256: string; extractorVersion: string; cached: boolean; sections: ExtractSection[] };
 // GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
 export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
+
+// ---------- setup, invitations and access changes ----------
+// GET /api/setup -> SetupStatus   admin. The first-run checklist; every step can be left and come back to.
+export type SetupStep = { key: "classes" | "staff" | "students" | "invites"; done: boolean; count: number; missing: string[] };
+export type SetupStatus = { steps: SetupStep[]; complete: boolean };
+
+// GET /api/invites?state= -> InviteRow[]   admin: all; teacher: student and guardian invites for their classes.
+//   Never the code. Creating an invite for the same person and class again revokes the earlier pending one.
+export type InviteState = "pending" | "accepted" | "expired" | "revoked";
+export type InviteRow = { id: string; role: Role; state: InviteState; classId: string | null; className: string | null; studentId: string | null; studentName: string | null; createdAt: string | null; expiresAt: string; usedAt: string | null };
+// POST /api/invites/:id/revoke -> InviteRow
+// GET  /api/invites/preview?code=  public, rate limited -> InvitePreview: the school and what the link is for, no names
+export type InvitePreview = { valid: true; school: string; role: Role; className: string | null; expiresAt: string } | { valid: false; message: string };
+// POST /api/invites/accept { code }  signed in: links this account (same school, same role), e.g. a parent's second child
+export type AcceptInviteReq = { code: string };
+export type AcceptInviteRes = { role: Role; classId: string | null; studentId: string | null };
+
+// Access changes, admin only. Each has a preview that changes nothing (preview: true) and an apply.
+// Work and history stay where they were made: a moved student's old work items keep their class and teacher.
+export type AccessPreview = { gains: { userId: string; name: string; role: Role }[]; loses: { userId: string; name: string; role: Role }[]; pending: { kind: "assignment" | "brief"; id: string; title: string; goesTo: string }[] };
+// POST /api/students/:id/move { classId, preview? } -> AccessPreview
+export type MoveStudentReq = { classId: string; preview?: boolean };
+// POST /api/classes/:id/teachers/:teacherId/remove { preview? } -> AccessPreview   pending drafts stay with the class
+//   (its other teachers, else the admins)
+// PUT  /api/coordinators/:id/grades { gradeIds } -> 204
+// PATCH /api/users/:id/role { role } -> 204   staff roles only; the last admin cannot step down without a successor
+export type SetRoleReq = { role: "admin" | "coordinator" | "teacher" };
 
 // ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
 // States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use
