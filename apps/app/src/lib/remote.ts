@@ -158,7 +158,7 @@ export const remote = {
   /** Create, then submit and approve: a teacher publishing for their own class. Work items appear on approve. */
   // The server doesn't honour Idempotency-Key yet, so a retry of the same submit resumes where it stopped
   // instead of creating a second draft. Progress is kept per key.
-  async createAssignment(idemKey: string, a: { classId: string; subject: string; title: string; instructions: string; dueAt: number }) {
+  async createAssignment(idemKey: string, { studentIds: _, ...a }: { classId: string; subject: string; title: string; instructions: string; dueAt: number; targets?: T.Target[]; studentIds?: string[] }) {
     const p = progress.get(idemKey) ?? {};
     progress.set(idemKey, p);
     p.id ??= (await api<T.AssignmentSummary>("/api/assignments", { method: "POST", idemKey, body: { ...a, dueAt: new Date(a.dueAt).toISOString() } })).id;
