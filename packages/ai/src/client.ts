@@ -2,12 +2,15 @@
 // Every attempt (first try, retry, fallback) writes one ai_runs row through the RunSink.
 import { z } from "zod";
 import { AppError, ModelNotConfigured, UpstreamError, ValidationError } from "@hallpass/core";
-import { aiRuns } from "@hallpass/db/schema";
+import { aiRuns, policies } from "@hallpass/db/schema";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { DB } from "@hallpass/db";
 
 export type Tier = "fast" | "smart";
 export type RunRow = typeof aiRuns.$inferInsert;
-export type RunSink = (row: RunRow) => Promise<void> | void;
+export type RunSink = ((row: RunRow) => Promise<void> | void) & { spentToday?: SpendReader; capFor?: (schoolId: string) => Promise<number | undefined> };
+// What a school spent on model calls in the last 24 hours, from ai_runs.
+export type SpendReader = (schoolId: string, now: Date) => Promise<number>;
 
 export type ModelRequest = {
   task: string; // classify_intent, extract_brief, answer_policy, ...
@@ -34,7 +37,12 @@ export type ClientEnv = {
   MODEL_SMART?: string;
   MODEL_FALLBACK?: string;
   AI_GATEWAY_URL?: string; // e.g. https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter
+  // per school, rolling 24 hours, when the school's policy sets none; OpenRouter calls only (Workers AI runs carry no
+  // cost in ai_runs and are not capped). Default DEFAULT_DAILY_CAP_USD.
+  AI_DAILY_CAP_USD?: string;
 };
+
+export const DEFAULT_DAILY_CAP_USD = 5;
 
 // Checked against openrouter.ai/api/v1/models on 2026-12-08.
 export const DEFAULT_MODELS = { fast: "anthropic/claude-haiku-5.5", smart: "anthropic/claude-sonnet-5.5", fallback: "google/gemini-3.5-flash-lite" };
@@ -61,7 +69,7 @@ const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function openRouterClient(
   env: ClientEnv & { AI_GATEWAY_TOKEN?: string },
   sink: RunSink,
-  opts: { timeoutMs?: number; fetch?: typeof fetch; sleep?: (ms: number) => Promise<unknown> } = {},
+  opts: { timeoutMs?: number; fetch?: typeof fetch; sleep?: (ms: number) => Promise<unknown>; capUsd?: number; now?: () => Date } = {},
 ): ModelClient {
   const gateway = env.AI_GATEWAY_URL?.replace(/\/$/, "");
   const doFetch = opts.fetch ?? fetch;
@@ -110,8 +118,31 @@ export function openRouterClient(
     return { text, usage: json.usage ?? {} };
   }
 
+  // A school over its daily cap gets no more model calls; callers fall back to rules, templates or English.
+  // Fails open when the spend can't be read: a logging hiccup must not stop every chat reply.
+  // Chat routing is exempt: it decides whether a message is unsafe, its volume is bounded per person by the inbound
+  // rate limit, and one noisy sender must not push the whole school onto keyword rules for a day.
+  const envCap = Number(env.AI_DAILY_CAP_USD) || DEFAULT_DAILY_CAP_USD;
+  async function checkBudget(req: ModelRequest) {
+    if (!req.schoolId || !sink.spentToday || req.task === "classify_intent") return;
+    let spent: number;
+    let cap: number;
+    try {
+      cap = opts.capUsd ?? (await sink.capFor?.(req.schoolId)) ?? envCap;
+      spent = await sink.spentToday(req.schoolId, opts.now?.() ?? new Date());
+    } catch (e) {
+      console.error(JSON.stringify({ action: "ai_spend_read", outcome: "failed", correlationId: req.correlationId, schoolId: req.schoolId, error: String((e as Error).name) }));
+      return;
+    }
+    if (spent >= cap) {
+      console.warn(JSON.stringify({ action: "ai_spend_cap", outcome: "refused", correlationId: req.correlationId, schoolId: req.schoolId, task: req.task, spentUsd: spent, capUsd: cap }));
+      throw new ModelNotConfigured(`school daily model budget reached: ${req.task}`, { task: req.task, correlationId: req.correlationId, reason: "daily_cap" });
+    }
+  }
+
   return {
     async complete(req: ModelRequest) {
+      await checkBudget(req);
       const primary = req.tier === "smart" ? env.MODEL_SMART || DEFAULT_MODELS.smart : env.MODEL_FAST || DEFAULT_MODELS.fast;
       const fallback = env.MODEL_FALLBACK || DEFAULT_MODELS.fallback;
       const base = gateway || DIRECT;
@@ -215,11 +246,24 @@ export function fakeClient(handler: (req: ModelRequest) => unknown, sink: RunSin
 
 // Writes ai_runs rows to D1. A logging failure must never fail the model call.
 export function d1RunSink(db: DB): RunSink {
-  return async (row) => {
+  const sink: RunSink = async (row) => {
     try {
       await db.insert(aiRuns).values(row);
     } catch (e) {
       console.error(JSON.stringify({ action: "ai_runs_insert", outcome: "failed", correlationId: row.correlationId, schoolId: row.schoolId, error: String((e as Error).name) }));
     }
   };
+  // every billed attempt has a row, failed ones included, so this is what the school was charged
+  sink.spentToday = async (schoolId, now) => {
+    const [r] = await db.select({ usd: sql<number>`coalesce(sum(${aiRuns.costUsd}), 0)` }).from(aiRuns)
+      .where(and(eq(aiRuns.schoolId, schoolId), gte(aiRuns.at, new Date(now.getTime() - DAY_MS))));
+    return Number(r?.usd ?? 0);
+  };
+  // the school's own ceiling, from its latest policy
+  sink.capFor = async (schoolId) => {
+    const [p] = await db.select({ cap: policies.aiDailyCapUsd }).from(policies).where(eq(policies.schoolId, schoolId)).orderBy(desc(policies.version)).limit(1);
+    return p?.cap;
+  };
+  return sink;
 }
+const DAY_MS = 24 * 60 * 60 * 1000;
