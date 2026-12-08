@@ -1,0 +1,33 @@
+// Owner: Distributed Systems. Exactly-once-ish plumbing around Queues.
+import { sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+
+// Insert-or-ignore on (channel, provider_message_id) is the webhook dedupe.
+export const inboundMessages = sqliteTable("inbound_messages", {
+  id: text("id").primaryKey(), channel: text("channel").notNull(), providerMessageId: text("provider_message_id").notNull(),
+  schoolId: text("school_id"), correlationId: text("correlation_id").notNull(),
+  envelope: text("envelope", { mode: "json" }).notNull(),
+  status: text("status", { enum: ["received", "processing", "done", "failed", "dead"] }).notNull().default("received"),
+  attempts: integer("attempts").notNull().default(0), error: text("error"),
+  receivedAt: integer("received_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [uniqueIndex("inbound_dedupe").on(t.channel, t.providerMessageId), index("inbound_status").on(t.status)]);
+
+// Every outbound message is a row first, then a queue message. idem_key makes resends no-ops.
+export const outbox = sqliteTable("outbox", {
+  id: text("id").primaryKey(), idemKey: text("idem_key").notNull(), schoolId: text("school_id").notNull(),
+  correlationId: text("correlation_id").notNull(),
+  channel: text("channel").notNull(), chatId: text("chat_id").notNull(), topicId: text("topic_id"),
+  payload: text("payload", { mode: "json" }).notNull(),
+  status: text("status", { enum: ["pending", "sent", "failed", "dead"] }).notNull().default("pending"),
+  providerMessageId: text("provider_message_id"), attempts: integer("attempts").notNull().default(0), error: text("error"),
+  notBefore: integer("not_before", { mode: "timestamp_ms" }), // quiet hours push this forward
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [uniqueIndex("outbox_idem").on(t.idemKey), index("outbox_status").on(t.status, t.notBefore)]);
+
+// One row per reminder decision, including "skipped", so "why didn't she get a reminder" has an answer.
+export const reminderDecisions = sqliteTable("reminder_decisions", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(), workItemId: text("work_item_id").notNull(),
+  rule: text("rule").notNull(), slot: text("slot").notNull(), // e.g. "T-24h", "2026-12-08T09"
+  decision: text("decision", { enum: ["send", "skip_quiet", "skip_state", "skip_optout", "escalate"] }).notNull(),
+  policyVersion: integer("policy_version").notNull(), outboxId: text("outbox_id"),
+  at: integer("at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [uniqueIndex("reminder_once").on(t.workItemId, t.rule, t.slot)]);

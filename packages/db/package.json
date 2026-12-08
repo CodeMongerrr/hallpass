@@ -1,0 +1,20 @@
+{
+  "name": "@hallpass/db",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.44"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31",
+    "@cloudflare/workers-types": "^4"
+  }
+}

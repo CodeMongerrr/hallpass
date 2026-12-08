@@ -1,0 +1,142 @@
+// Owner: Backend. Domain tables. Every table carries school_id; D1 has no row-level
+// security, so tenancy is enforced by the scoped repo in apps/app/worker/api/repo.ts.
+import { sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+
+const id = () => text("id").primaryKey();
+const schoolId = () => text("school_id").notNull();
+const createdAt = () => integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date());
+
+export const schools = sqliteTable("schools", {
+  id: id(),
+  name: text("name").notNull(),
+  timezone: text("timezone").notNull().default("Asia/Kolkata"),
+  createdAt: createdAt(),
+});
+
+export const grades = sqliteTable("grades", {
+  id: id(), schoolId: schoolId(), name: text("name").notNull(), // "Grade 7"
+}, (t) => [uniqueIndex("grades_school_name").on(t.schoolId, t.name)]);
+
+export const classes = sqliteTable("classes", {
+  id: id(), schoolId: schoolId(), gradeId: text("grade_id").notNull(),
+  name: text("name").notNull(), // "7-B"
+  joinCode: text("join_code").notNull(), // used by /link in a Telegram group
+}, (t) => [uniqueIndex("classes_school_name").on(t.schoolId, t.name), uniqueIndex("classes_join").on(t.joinCode)]);
+
+export const users = sqliteTable("users", {
+  id: id(), schoolId: schoolId(),
+  role: text("role", { enum: ["admin", "teacher", "student", "guardian"] }).notNull(),
+  name: text("name").notNull(),
+  email: text("email"),
+  phone: text("phone"),
+  locale: text("locale").notNull().default("en"), // parent digests in their language
+  createdAt: createdAt(),
+}, (t) => [index("users_school_role").on(t.schoolId, t.role)]);
+
+export const teacherClasses = sqliteTable("teacher_classes", {
+  schoolId: schoolId(), teacherId: text("teacher_id").notNull(), classId: text("class_id").notNull(),
+  subject: text("subject"),
+}, (t) => [uniqueIndex("tc_pk").on(t.teacherId, t.classId, t.subject)]);
+
+export const students = sqliteTable("students", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(),
+  userId: text("user_id"), // null until the student links
+  name: text("name").notNull(),
+  rosterKey: text("roster_key").notNull(), // normalized name + class + guardian phone, for duplicate detection
+}, (t) => [index("students_class").on(t.classId)]);
+
+export const studentGuardians = sqliteTable("student_guardians", {
+  schoolId: schoolId(), studentId: text("student_id").notNull(), guardianId: text("guardian_id").notNull(),
+  relation: text("relation"),
+  optedInAt: integer("opted_in_at", { mode: "timestamp_ms" }),
+}, (t) => [uniqueIndex("sg_pk").on(t.studentId, t.guardianId)]);
+
+export const studentGroups = sqliteTable("student_groups", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), name: text("name").notNull(),
+});
+export const studentGroupMembers = sqliteTable("student_group_members", {
+  groupId: text("group_id").notNull(), studentId: text("student_id").notNull(),
+}, (t) => [uniqueIndex("sgm_pk").on(t.groupId, t.studentId)]);
+
+export const assignments = sqliteTable("assignments", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(),
+  createdBy: text("created_by").notNull(),
+  title: text("title").notNull(), subject: text("subject"), instructions: text("instructions").notNull(),
+  dueAt: integer("due_at", { mode: "timestamp_ms" }).notNull(),
+  state: text("state", { enum: ["draft", "pending_approval", "published", "closed", "cancelled"] }).notNull().default("draft"),
+  sourceDocumentId: text("source_document_id"),
+  telegramTopicId: text("telegram_topic_id"), // forum topic in the class group
+  createdAt: createdAt(),
+});
+
+export const assignmentTargets = sqliteTable("assignment_targets", {
+  assignmentId: text("assignment_id").notNull(),
+  kind: text("kind", { enum: ["class", "group", "student"] }).notNull(),
+  targetId: text("target_id").notNull(),
+}, (t) => [uniqueIndex("at_pk").on(t.assignmentId, t.kind, t.targetId)]);
+
+export const workItems = sqliteTable("work_items", {
+  id: id(), schoolId: schoolId(), assignmentId: text("assignment_id").notNull(), studentId: text("student_id").notNull(),
+  state: text("state", { enum: ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"] }).notNull().default("assigned"),
+  blockedReason: text("blocked_reason"),
+  lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }),
+}, (t) => [uniqueIndex("wi_pk").on(t.assignmentId, t.studentId)]);
+
+export const submissions = sqliteTable("submissions", {
+  id: id(), schoolId: schoolId(), workItemId: text("work_item_id").notNull(), attempt: integer("attempt").notNull(),
+  text: text("text"), fileKey: text("file_key"), transcript: text("transcript"),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("sub_attempt").on(t.workItemId, t.attempt)]);
+
+export const feedback = sqliteTable("feedback", {
+  id: id(), schoolId: schoolId(), submissionId: text("submission_id").notNull(), teacherId: text("teacher_id").notNull(),
+  decision: text("decision", { enum: ["revision", "complete", "comment"] }).notNull(),
+  body: text("body").notNull(), createdAt: createdAt(),
+});
+
+export const documents = sqliteTable("documents", {
+  id: id(), schoolId: schoolId(), sha256: text("sha256").notNull(), fileKey: text("file_key").notNull(),
+  mime: text("mime").notNull(), bytes: integer("bytes").notNull(),
+  type: text("type", { enum: ["assignment_brief", "roster", "policy", "submission", "timetable"] }).notNull(),
+  ownerKind: text("owner_kind", { enum: ["school", "class", "teacher", "assignment", "student"] }).notNull(),
+  ownerId: text("owner_id").notNull(), uploadedBy: text("uploaded_by").notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex("docs_school_sha").on(t.schoolId, t.sha256)]);
+
+export const policies = sqliteTable("policies", {
+  id: id(), schoolId: schoolId(), version: integer("version").notNull(),
+  quietStart: text("quiet_start").notNull().default("21:00"), quietEnd: text("quiet_end").notNull().default("07:00"),
+  ladder: text("ladder", { mode: "json" }).notNull(), // escalation steps, see blueprint
+  channels: text("channels", { mode: "json" }).notNull(),
+  approvals: text("approvals", { mode: "json" }).notNull(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("policy_version").on(t.schoolId, t.version)]);
+
+export const invites = sqliteTable("invites", {
+  id: id(), schoolId: schoolId(), role: text("role").notNull(),
+  codeHash: text("code_hash").notNull(), // never store the raw code
+  studentId: text("student_id"), classId: text("class_id"),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+}, (t) => [uniqueIndex("invite_code").on(t.codeHash)]);
+
+export const channelIdentities = sqliteTable("channel_identities", {
+  channel: text("channel").notNull(), channelUserId: text("channel_user_id").notNull(),
+  userId: text("user_id").notNull(), schoolId: schoolId(), linkedAt: createdAt(),
+}, (t) => [uniqueIndex("ci_pk").on(t.channel, t.channelUserId)]);
+
+// A Telegram group bound to one class via /link <join code>.
+export const classChats = sqliteTable("class_chats", {
+  channel: text("channel").notNull(), chatId: text("chat_id").notNull(),
+  schoolId: schoolId(), classId: text("class_id").notNull(), isForum: integer("is_forum", { mode: "boolean" }).notNull().default(false),
+  linkedBy: text("linked_by").notNull(), linkedAt: createdAt(),
+}, (t) => [uniqueIndex("cc_pk").on(t.channel, t.chatId)]);
+
+// Append-only. Payload is redacted: ids and outcomes, not names or message bodies.
+export const auditEvents = sqliteTable("audit_events", {
+  id: id(), schoolId: schoolId(), correlationId: text("correlation_id").notNull(),
+  actorId: text("actor_id"), actorKind: text("actor_kind", { enum: ["user", "agent", "system"] }).notNull(),
+  action: text("action").notNull(), resourceKind: text("resource_kind"), resourceId: text("resource_id"),
+  outcome: text("outcome", { enum: ["ok", "denied", "failed", "skipped"] }).notNull(),
+  detail: text("detail", { mode: "json" }),
+  at: createdAt(),
+}, (t) => [index("audit_school_at").on(t.schoolId, t.at), index("audit_corr").on(t.correlationId)]);
