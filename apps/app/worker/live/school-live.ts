@@ -5,7 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 // session's school (never from the URL) before forwarding the upgrade here, with the viewer's scope.
 
 // Who is on the socket, as the Worker resolved it from the session (never from the client).
-export type LiveScope = { userId: string; schoolId: string; role: "admin" | "teacher" | "student" | "guardian"; classIds: string[]; studentIds: string[] };
+export type LiveScope = { userId: string; schoolId: string; role: "admin" | "coordinator" | "teacher" | "student" | "guardian"; classIds: string[]; studentIds: string[] };
 type Event = { type: string; classId?: string; studentId?: string; workItemId?: string; [k: string]: unknown };
 // What rides on the socket itself: small, so it always fits the 2 KB attachment limit. The id lists live in
 // storage under scope:<userId>, so a teacher with many classes is fine.
@@ -21,7 +21,8 @@ const CLOSE_SCOPE_CHANGED = 4401; // the client reconnects and gets a fresh scop
 // which must name the student; anything else, including class-wide and staff events, is not sent.
 export function visible(s: Pick<LiveScope, "role"> & Lists, e: Event): boolean {
   if (s.role === "admin") return true;
-  if (s.role === "teacher") return e.type.startsWith("tracker.") || e.type.startsWith("cover.") || (!!e.classId && s.classIds.includes(e.classId));
+  // Coordinators see what the teachers of their grades see (classIds = classes in their grades).
+  if (s.role === "teacher" || s.role === "coordinator") return e.type.startsWith("tracker.") || e.type.startsWith("cover.") || (!!e.classId && s.classIds.includes(e.classId));
   return !!e.studentId && s.studentIds.includes(e.studentId);
 }
 

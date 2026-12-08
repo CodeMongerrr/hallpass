@@ -25,7 +25,7 @@ export const classes = sqliteTable("classes", {
 
 export const users = sqliteTable("users", {
   id: id(), schoolId: schoolId(),
-  role: text("role", { enum: ["admin", "teacher", "student", "guardian"] }).notNull(),
+  role: text("role", { enum: ["admin", "coordinator", "teacher", "student", "guardian"] }).notNull(),
   name: text("name").notNull(),
   email: text("email"),
   phone: text("phone"),

@@ -276,7 +276,7 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
   if (res[0]!.meta.changes !== 1) return reply("That code was just used. Ask for a new one.");
   e.schoolId = inv.schoolId; e.from.userId = userId;
   await audit(env, e, userId, "telegram.linked", "ok", { role: inv.role });
-  const hello = { student: "You're linked. I'll show your work with /mywork; tell me if you're stuck with /stuck.", guardian: `You're linked to ${student?.name}. You'll get a short weekly digest; send /quiet to pause.`, teacher: "You're linked as a teacher. Add me to your class group as admin and send /link <class join code> there.", admin: "" } as const;
+  const hello = { student: "You're linked. I'll show your work with /mywork; tell me if you're stuck with /stuck.", guardian: `You're linked to ${student?.name}. You'll get a short weekly digest; send /quiet to pause.`, teacher: "You're linked as a teacher. Add me to your class group as admin and send /link <class join code> there.", coordinator: "You're linked as a coordinator. Teacher attendance and cover alerts for your grades will come here.", admin: "" } as const;
   return reply(hello[inv.role]);
 }
 

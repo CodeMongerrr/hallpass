@@ -8,10 +8,12 @@ import { demoAccounts } from "../mocks/data";
 import type { Role } from "../mocks/types";
 import { ProblemNotice, Skeleton, Tag, cx } from "./kit";
 
-export const HOME: Record<Role, string> = { admin: "/admin", teacher: "/teacher", student: "/student", guardian: "/guardian" };
+export const HOME: Record<Role, string> = { admin: "/admin", coordinator: "/tracker", teacher: "/teacher", student: "/student", guardian: "/guardian" };
 
 const NAV: Record<Role, [string, string][]> = {
   admin: [["/admin", "Pulse"], ["/tracker", "Tracker"], ["/admin/classes", "Classes"], ["/admin/roster", "Roster"], ["/admin/policy", "Policy"], ["/admin/audit", "Audit"]],
+  // shortcut: coordinators get the tracker until the coordinator portal lands in Phase 1 (UI seat)
+  coordinator: [["/tracker", "Teachers"]],
   teacher: [["/teacher", "Class board"], ["/teacher/review", "Review"], ["/teacher/new", "New work"], ["/teacher/briefing", "Briefing"], ["/tracker", "Tracker"]],
   student: [["/student", "My work"]],
   guardian: [["/guardian", "My children"]],
