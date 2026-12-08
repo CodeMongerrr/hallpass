@@ -22,7 +22,7 @@ async function deliver(update: unknown) {
   await telegramWebhook(post(update), h.env);
   for (const m of h.inbound.slice(before)) await processInbound(h.env, m.body.inboundId);
 }
-const outboxRows = () => h.sql(`SELECT chat_id, topic_id, payload FROM outbox ORDER BY created_at`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+const outboxRows = () => h.sql(`SELECT chat_id, topic_id, payload FROM outbox ORDER BY rowid`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
 const hash = (c: string) => createHash("sha256").update(c.trim().toUpperCase()).digest("hex");
 
 describe("cross-school", () => {
@@ -222,8 +222,9 @@ describe("location privacy", () => {
     await deliver({ update_id: 9901, message: { message_id: 61, date: 1, from: { id: 502, is_bot: false, first_name: "T" }, chat: { id: 502, type: "private" }, location: { latitude: 12.97, longitude: 77.59 } } });
     expect(seen[0]!.envelope.location).toMatchObject({ lat: 12.97 }); // the handler still gets it, to match a room
     const stored = h.sql(`SELECT envelope FROM inbound_messages`)[0].envelope as string;
-    expect(stored).not.toContain("12.97");
+    // Check the fields, not a substring: a timestamp like "...12:47:12.971Z" contains "12.97" too.
     expect(JSON.parse(stored).location).toBeUndefined();
+    expect(stored).not.toMatch(/"(lat|lng|latitude|longitude)"/);
   });
 });
 
@@ -239,7 +240,7 @@ describe("forum topic", () => {
 });
 
 describe("quick actions", () => {
-  const lastOut = () => JSON.parse(h.sql(`SELECT payload FROM outbox ORDER BY created_at DESC LIMIT 1`)[0].payload);
+  const lastOut = () => JSON.parse(h.sql(`SELECT payload FROM outbox ORDER BY rowid DESC LIMIT 1`)[0].payload);
   it("a private reply with no buttons ends with the person's quick actions", async () => {
     deps.handle = async (ctx) => { await ctx.reply("You have 2 things due"); };
     await deliver(msgUpdate({ from: 501, chat: 501, text: "what's due" }));
