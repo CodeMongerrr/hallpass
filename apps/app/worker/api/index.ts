@@ -341,10 +341,10 @@ api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignm
 function briefReader(c: C) {
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
-  const extract = async (text: string) => {
+  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
     const timezone = (await c.var.repo.me()).school.timezone;
     const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
-    return h.extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
   };
   return (id: string) => c.var.repo.readBrief(id, convert, extract);
 }
