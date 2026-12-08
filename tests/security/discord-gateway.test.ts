@@ -290,3 +290,34 @@ describe("CTO review fixes", () => {
     expect(h.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(0);
   });
 });
+
+describe("second review fixes", () => {
+  it("an identify Discord keeps rejecting (op 9, false) backs off instead of looping every few seconds", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true, failures: 5 });
+    const t = Date.now();
+    await gw.onPayload({ op: 9, d: false, s: null, t: null });
+    expect(alarm! - t).toBeGreaterThan(30_000); // 2 s * 2^5 = 64 s with jitter, not 1-5 s
+    expect(store.get("state")).toMatchObject({ sessionId: undefined });
+  });
+
+  it("the first reconnect after a good session is still immediate", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true, failures: 0 });
+    const t = Date.now();
+    await gw.onPayload({ op: 7, d: null, s: null, t: null });
+    expect(alarm! - t).toBeLessThan(1000);
+  });
+
+  it("a skipped DM is kept as a dead row under the sender's school, so it can be retried", async () => {
+    const gw = gateway();
+    await (gw as any).giveUp({ op: 0, t: "MESSAGE_CREATE", s: 3, d: msg("dm1", { guild_id: undefined, content: "help" }) });
+    expect(h.sql(`SELECT school_id, status FROM inbound_messages WHERE provider_message_id = 'msg:dm1'`)).toEqual([{ school_id: "schA", status: "dead" }]);
+  });
+
+  it("other event types are logged, not stored as unretryable stubs", async () => {
+    const gw = gateway();
+    await (gw as any).giveUp({ op: 0, t: "GUILD_MEMBER_UPDATE", s: 4, d: { guild_id: "GA" } });
+    expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBe(0);
+  });
+});

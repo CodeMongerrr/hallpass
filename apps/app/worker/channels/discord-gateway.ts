@@ -88,8 +88,8 @@ export class DiscordGateway extends DurableObject<Env> {
     if (!ws) throw new Error(`gateway upgrade failed: ${res.status}`);
     // The safety alarm goes first: if HELLO never comes, or accept throws, the supervisor still wakes up.
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
-    await this.save({ failures: (s.failures ?? 0) + 1 }); // counts until READY or RESUMED proves the connection works
     ws.accept();
+    await this.save({ failures: (s.failures ?? 0) + 1 }); // counts until READY or RESUMED proves the connection works
     if (!(await this.state()).enabled) { ws.close(1000, "stopped"); return; } // stop() came in while we connected
     this.ws = ws;
     this.acked = true;
@@ -179,9 +179,17 @@ export class DiscordGateway extends DurableObject<Env> {
   private async giveUp(p: Payload) {
     const d = p.d;
     const parsed = p.t === "MESSAGE_CREATE" ? discord(this.env).parseMessage(d, crypto.randomUUID(), crypto.randomUUID(), this.threads.get(d.channel_id) || undefined, this.env.DISCORD_APP_ID) : null;
+    if (!parsed) { // not a message we would act on (other event types, bot posts): nothing to retry, a log line is enough
+      console.error(JSON.stringify({ at: "discord.gateway", outcome: "event_skipped", type: p.t, seq: p.s }));
+      return;
+    }
     try {
-      const school = d?.guild_id ? await this.env.DB.prepare(`SELECT school_id FROM discord_guilds WHERE guild_id = ?`).bind(d.guild_id).first<{ school_id: string }>() : null;
-      const { envelope, ...meta } = parsed ?? { envelope: { id: crypto.randomUUID(), correlationId: crypto.randomUUID(), providerMessageId: `msg:${d?.id ?? p.s}` } };
+      // The school comes from the server, or for a DM from the sender's link, so the row shows on that school's
+      // dead-letter list (GET /ops/dead) and can be retried there.
+      const school = d.guild_id
+        ? await this.env.DB.prepare(`SELECT school_id FROM discord_guilds WHERE guild_id = ?`).bind(d.guild_id).first<{ school_id: string }>()
+        : await this.env.DB.prepare(`SELECT school_id FROM channel_identities WHERE channel = 'discord' AND channel_user_id = ?`).bind(d.author.id).first<{ school_id: string }>();
+      const { envelope, ...meta } = parsed;
       await this.env.DB.prepare(`INSERT INTO inbound_messages (id, channel, provider_message_id, school_id, correlation_id, envelope, meta, status, attempts, error, received_at)
         VALUES (?, 'discord', ?, ?, ?, ?, ?, 'dead', 5, 'gateway_store_failed', ?) ON CONFLICT(channel, provider_message_id) DO NOTHING`)
         .bind(envelope.id, `msg:${d?.id ?? p.s}`, school?.school_id ?? null, envelope.correlationId, JSON.stringify(envelope), JSON.stringify(meta), Date.now()).run();
@@ -191,10 +199,13 @@ export class DiscordGateway extends DurableObject<Env> {
     }
   }
 
+  // Once a connect has failed to reach READY or RESUMED, every path back in waits at least the backoff, so an
+  // identify that Discord keeps rejecting (op 9) can't loop every few seconds and spend the daily budget.
   async reconnect(delayMs = 0) {
     this.ws?.close(4000, "reconnect");
     this.ws = undefined;
-    await this.ctx.storage.setAlarm(Date.now() + delayMs);
+    const failures = (await this.state()).failures ?? 0;
+    await this.ctx.storage.setAlarm(Date.now() + (failures > 1 ? Math.max(delayMs, backoff(failures)) : delayMs));
   }
 
   // Heartbeat and supervisor. A missed ack means a zombie connection: drop it and resume. A failed connect
