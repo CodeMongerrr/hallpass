@@ -5,9 +5,12 @@ import { db as makeDb } from "@hallpass/db";
 import { deps } from "../channels/deps";
 import { makeAuth } from "./auth";
 import { handleIntent, chatRepo } from "./intents";
-import { loadActor, normName, proposalApprover } from "./repo";
+import { loadActor, normName, proposalApprover, switchPersona } from "./repo";
 
 deps.handle = (ctx, r) => handleIntent(ctx, r);
+
+// `/as <persona>`; refuses and audits unless ENVIRONMENT=dev.
+deps.switchPersona = (env, a) => switchPersona(makeDb(env.DB), env as { ENVIRONMENT?: string }, a);
 
 deps.session = async (req, env) => {
   const s = await makeAuth(env).api.getSession({ headers: req.headers });

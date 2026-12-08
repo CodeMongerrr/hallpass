@@ -4,6 +4,8 @@ import { ForbiddenError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { loadSeed, testDb } from "./test-db";
 import { channelUser, loadActor, repo, switchPersona } from "./repo";
+import { deps } from "../channels/deps";
+import "./wire";
 
 let env: Awaited<ReturnType<typeof testDb>>;
 let db: DB;
@@ -16,6 +18,7 @@ beforeAll(async () => {
   await db.insert(t.channelIdentities).values({ channel: "telegram", channelUserId: "tg_tester", userId: "usr_rao", schoolId: "sch_demo" });
 });
 afterAll(async () => { await env.mf.dispose(); });
+const envRef = () => env;
 
 const identity = () => db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.channel, "telegram"), eq(t.channelIdentities.channelUserId, "tg_tester")) });
 const audits = () => db.select().from(t.auditEvents).where(eq(t.auditEvents.action, "persona.switch"));
@@ -72,6 +75,16 @@ describe("persona switch", () => {
     ]);
     expect(await switchPersona(db, DEV, { channel: "discord", channelUserId: "dc_other", persona: "admin", correlationId: "c" })).toEqual({ ok: false, reason: "other_school" });
     expect((await db.query.channelIdentities.findFirst({ where: eq(t.channelIdentities.channelUserId, "dc_other") }))!.userId).toBe("usr_other");
+  });
+
+  it("is wired into the channel seam: /as is refused without ENVIRONMENT=dev, works with it", async () => {
+    await switchPersona(db, DEV, { ...tester, persona: "me" }); // start from the real link
+    const a = { ...tester, persona: "student", correlationId: "corr-wire" };
+    const env = (extra: object) => ({ DB: envRef().d1, ...extra }) as unknown as Env;
+    expect(await deps.switchPersona(env({}), a)).toEqual({ ok: false, reason: "unknown_command" });
+    expect(await deps.switchPersona(env({ ENVIRONMENT: "prod" }), a)).toEqual({ ok: false, reason: "unknown_command" });
+    expect(await deps.switchPersona(env({ ENVIRONMENT: "dev" }), a)).toMatchObject({ ok: true, testingAs: "Student Riya (7-B)" });
+    expect(await deps.switchPersona(env({ ENVIRONMENT: "dev" }), { ...a, persona: "parent" })).toMatchObject({ ok: true, testingAs: "Parent of Riya" });
   });
 
   it("seeds every persona and every work state", async () => {

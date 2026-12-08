@@ -150,7 +150,7 @@ export const PERSONAS: Record<string, { userId: string; label: string }> = {
 };
 const personaKey = (s: string) => {
   const k = s.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^student/, "").replace(/^parentof/, "parent");
-  return k === "teacher" ? "teacher7b" : k;
+  return ({ teacher: "teacher7b", "": "riya", parent: "parentriya" } as Record<string, string>)[k] ?? k; // "", from a bare "student"
 };
 export const personaEnabled = (env: { ENVIRONMENT?: string }) => env.ENVIRONMENT === "dev";
 
