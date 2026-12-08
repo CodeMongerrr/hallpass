@@ -1,6 +1,7 @@
 // Owner: Backend. Chat intents -> repo calls, with the same scoping as the web API.
 // The inbound consumer resolves who and where; this file only decides what to do and what to say.
 import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
+import { HINT } from "../channels/commands";
 import { db as makeDb, type DB } from "@hallpass/db";
 import { localParts } from "./tracker";
 import { normName, repo, type Repo } from "./repo";
@@ -8,7 +9,7 @@ import type { Whereabouts } from "./types";
 
 type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
 // topicAssignmentId: the assignment whose forum topic or thread the message came from, set by the channel layer.
-export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply; topicAssignmentId?: string };
+export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply; topicAssignmentId?: string; addressed?: boolean };
 type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
 
 const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
@@ -112,7 +113,7 @@ export function chatRepo(env: Env, db: DB, actor: Actor, correlationId: string) 
 export async function handleIntent(ctx: ChatCtx, ir: IntentResult) {
   const h = HANDLERS[ir.intent];
   if (!h || ir.confidence < MIN_CONFIDENCE) {
-    if (ctx.envelope.chat.type === "private") await ctx.reply("I didn't catch that. Try /mywork, /stuck or /submit.");
+    if (ctx.addressed ?? ctx.envelope.chat.type === "private") await ctx.reply(`I didn't catch that. ${HINT[ctx.actor.role]}`);
     return;
   }
   const r = chatRepo(ctx.env, makeDb(ctx.env.DB), ctx.actor, ctx.envelope.correlationId);

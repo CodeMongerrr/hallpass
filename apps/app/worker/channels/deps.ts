@@ -17,6 +17,8 @@ export type IntentCtx = {
   // The assignment whose forum topic the message was sent in (a Telegram topic in a linked class group), when there is
   // one. Resolved from stored links, never from text: handlers use it when the classifier names no assignment.
   topicAssignmentId?: string;
+  // The person spoke to the bot (private chat, Discord command or mention): a "didn't catch that" is worth sending.
+  addressed?: boolean;
 };
 
 export type Session = { userId: string; schoolId: string; role: Actor["role"] };

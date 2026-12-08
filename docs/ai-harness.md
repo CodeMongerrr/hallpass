@@ -257,7 +257,8 @@ setting picks one; unknown values fall back to the default. Wording changes go i
 
 - `pnpm eval`: offline (keyword rules and fixtures). It also runs inside `pnpm test`. It checks the pipeline,
   not model quality.
-- `pnpm eval --real [--prompt=v1]`: OpenRouter, about $0.09 a run. Results go to `evals/results/`.
+- `HALLPASS_LIVE_EVAL=1 pnpm eval --real [--prompt=v1]`: OpenRouter, about $0.09 a run, stopped at `HALLPASS_LIVE_BUDGET_USD`
+  (default 0.25). Refused without the flag. Results go to `evals/results/` with `stage` set (see docs/TESTING.md).
 - Golden sets: `evals/messages.json` (parent digests in four languages, each with a good draft and an invented
   one; the run fails if one invented draft would be sent), `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
   context) and `evals/briefs.json` (9 briefs with missing, ambiguous and injected fields).

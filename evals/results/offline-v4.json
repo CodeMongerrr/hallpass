@@ -1,6 +1,9 @@
 {
-  "at": "2026-12-08T12:31:56.051Z",
+  "at": "2026-12-08T17:36:35.972Z",
   "mode": "offline",
+  "stage": "offline-pipeline-only",
+  "budgetUsd": 0,
+  "overBudget": false,
   "promptVersion": "v4",
   "models": [
     "fake"

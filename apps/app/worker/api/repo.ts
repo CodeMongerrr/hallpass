@@ -1135,6 +1135,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async deleteRoom(id: string) {
       await guard("school.configure", {});
+      // Another school's room id is "not found", so no false "room.delete ok" audit row is written.
+      await found(await db.query.rooms.findFirst({ where: and(eq(t.rooms.schoolId, S), eq(t.rooms.id, id)) }), "room", id, "school.configure");
       if (await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.roomId, id)) })) throw new ConflictError("room is on the timetable");
       await batch(db, [db.delete(t.rooms).where(and(eq(t.rooms.schoolId, S), eq(t.rooms.id, id))), audit("room.delete", "room", id, "ok")]);
     },
