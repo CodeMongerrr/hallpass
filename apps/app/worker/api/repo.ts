@@ -1435,7 +1435,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       let x: Awaited<ReturnType<typeof extract>>;
       const classLabel = (await getClass(b.classId, "assignment.create")).name;
       try { x = await extract({ text, pasted: !!b.pastedText, original, classLabel }); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
-      if (x.quality?.poorScan) return fail("unreadable", new ValidationError("poor_scan")); // too blurry to trust any field
+      // A poor scan is unreadable only when the title or deadline can't be pointed to; a smudged corner stays reviewable.
+      const evidence = (f: string) => !!(x.fields as Record<string, { evidence?: unknown } | undefined>)[f]?.evidence;
+      if (x.quality?.poorScan && !(evidence("title") && evidence("dueAt"))) return fail("unreadable", new ValidationError("poor_scan"));
       // The parser resolves the deadline to an ISO time in the school's zone; a date it couldn't place stays a question.
       const fields = "dueAt" in x ? { ...(x.fields as object), dueAt: { ...((x.fields as Record<string, object>).dueAt ?? {}), value: x.dueAt?.iso ?? null } } : x.fields;
       // text: what the parser read (a photo's transcript, not its description); evidence and quotes point into it

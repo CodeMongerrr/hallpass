@@ -93,6 +93,10 @@ describe("briefs", () => {
     expect(busy).toMatchObject({ state: "failed", failure: "transient" });
     const scan = async () => ({ ...(await clear()), quality: { poorScan: true } });
     expect(await T7().readBrief(b.id, convert, scan)).toMatchObject({ state: "failed", failure: "unreadable" });
+    // A smudged corner: the title and deadline are still backed by the text, so the teacher reviews it.
+    const smudged = async () => { const c = await clear(); return { ...c, quality: { poorScan: true },
+      fields: { ...c.fields, title: { ...c.fields.title, evidence: { start: 0, end: 9 } }, dueAt: { ...c.fields.dueAt, evidence: { start: 10, end: 24 } } } }; };
+    expect(await T7().readBrief(b.id, convert, smudged)).toMatchObject({ state: "ready", failure: null });
     let seen: { pasted: boolean; classLabel: string; original?: { mime: string; bytes: ArrayBuffer } } | undefined;
     expect(await T7().readBrief(b.id, convert, async (input) => { seen = input; return clear(); })).toMatchObject({ state: "ready", failure: null });
     expect(seen).toMatchObject({ pasted: false, classLabel: "7-B", original: { mime: "application/pdf" } }); // the PDF itself, and the class the teacher picked
