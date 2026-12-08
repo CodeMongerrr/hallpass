@@ -12,12 +12,14 @@ const STILL: Record<string, WorkState[]> = {
 export async function staleReminder(env: Env, row: { idem_key: string; chat_id: string; school_id: string | null }): Promise<string | null> {
   if (!row.idem_key.startsWith("remind:") || !row.school_id) return null;
   const [, workItemId, rule] = row.idem_key.split(":"); // remind:<workItem>:<rule>:<slot ISO, has colons>:<chat>
+  const slot = row.idem_key.slice(`remind:${workItemId}:${rule}:`.length, row.idem_key.lastIndexOf(":")); // the due date it was about
   const want = STILL[rule!];
   if (!want) return null;
-  const w = await env.DB.prepare(`SELECT w.state, w.student_id AS studentId, a.state AS assignmentState FROM work_items w
+  const w = await env.DB.prepare(`SELECT w.state, w.student_id AS studentId, a.state AS assignmentState, a.due_at AS dueAt FROM work_items w
     JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id WHERE w.id = ? AND w.school_id = ?`)
-    .bind(workItemId, row.school_id).first<{ state: WorkState; studentId: string; assignmentState: string }>();
+    .bind(workItemId, row.school_id).first<{ state: WorkState; studentId: string; assignmentState: string; dueAt: number }>();
   if (!w || w.assignmentState !== "published") return "assignment_closed";
+  if (slot !== new Date(w.dueAt).toISOString()) return "due_changed"; // the new date has its own reminders
   if (!want.includes(w.state)) return `work_${w.state}`;
   if (rule!.endsWith("_guardian")) {
     const ok = await env.DB.prepare(`SELECT 1 AS x FROM student_guardians g JOIN channel_identities ci ON ${actsAs(env)} = g.guardian_id AND ci.channel = 'telegram' AND ci.school_id = g.school_id

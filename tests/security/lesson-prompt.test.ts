@@ -15,9 +15,10 @@ const at = (h: number, m: number) => Date.UTC(2026, 11, 8, h, m);
 const original = { ...deps };
 beforeEach(() => {
   h = makeEnv(); seed(h.sql);
+  let n = 0;
   api = fakeTelegram((m) => {
     if (m === "getFile") return { json: { ok: true, result: { file_path: "documents/x", file_size: PDF.byteLength } } };
-    if (m === "download") return { bytes: PDF };
+    if (m === "download") return { bytes: new TextEncoder().encode(`%PDF-1.4 notes ${n++}`) }; // each file its own bytes
   });
   deps.handle = async () => {};
   h.sql(`INSERT INTO buildings (id, school_id, name) VALUES ('b', 'schA', 'Main')`);

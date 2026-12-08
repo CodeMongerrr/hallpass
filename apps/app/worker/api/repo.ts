@@ -1,7 +1,7 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { reminderSettings } from "../jobs/reminders";
@@ -328,6 +328,7 @@ export function splitSections(md: string): { id: number; heading: string; text: 
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);
+export const rosterClassLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
 export const rosterKey = (name: string, classId: string, phone?: string | null) => `${normName(name)}|${classId}|${normPhone(phone)}`;
 export function editDistance(a: string, b: string) {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -618,6 +619,25 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return d;
   }
 
+  // ----- roster across classes -----
+  // Students in this school outside one class, by normalised name and phone: the same child listed under a new class.
+  async function studentsElsewhere(classId: string) {
+    const rows = await db.select({ id: t.students.id, name: t.students.name, classId: t.students.classId, key: t.students.rosterKey, userId: t.students.userId })
+      .from(t.students).where(and(eq(t.students.schoolId, S), ne(t.students.classId, classId)));
+    return rows.map((s) => { const [n, , p] = s.key.split("|"); return { ...s, n: n!, p: p ?? "" }; });
+  }
+  // What a move would touch, so staff decide with it in view. Never applied here.
+  async function describeElsewhere(hits: Awaited<ReturnType<typeof studentsElsewhere>>, phone: string): Promise<T.RosterElsewhere[]> {
+    const ids = hits.map((h) => h.id);
+    const open = await db.select({ id: t.workItems.studentId, n: sql<number>`count(*)` }).from(t.workItems)
+      .where(and(eq(t.workItems.schoolId, S), inArray(t.workItems.studentId, ids), ne(t.workItems.state, "completed"))).groupBy(t.workItems.studentId);
+    const gs = await db.select({ id: t.studentGuardians.studentId, n: sql<number>`count(*)` }).from(t.studentGuardians)
+      .where(and(eq(t.studentGuardians.schoolId, S), inArray(t.studentGuardians.studentId, ids))).groupBy(t.studentGuardians.studentId);
+    const cls = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+    return hits.map((h) => ({ studentId: h.id, name: h.name, classId: h.classId, className: cls.get(h.classId) ?? "", samePhone: !!phone && h.p === phone,
+      openWork: Number(open.find((o) => o.id === h.id)?.n ?? 0), guardians: Number(gs.find((g) => g.id === h.id)?.n ?? 0), linked: !!h.userId }));
+  }
+
   // ----- invitations and access changes -----
   const inviteState = (i: typeof t.invites.$inferSelect): T.InviteState => (i.usedAt ? "accepted" : i.revokedAt ? "revoked" : i.expiresAt < now() ? "expired" : "pending");
   const dropLive = (userIds: (string | null | undefined)[]) => Promise.all(userIds.filter((x): x is string => !!x).map((u) => ctx.dropLive?.(u).catch(() => undefined)));
@@ -882,7 +902,6 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const cls = await self.rosterClass(classId);
       const issues: T.RosterFilePreview["issues"] = [];
       const seen = new Set<string>();
-      const classLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
       const checked = rows.map((row, i) => {
         const line = i + 1;
         const name = row.name.trim();
@@ -890,7 +909,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         const phone = row.guardianPhone?.trim();
         const guardianPhone = phone ? normalizePhone(phone) ?? undefined : undefined;
         if (!/\p{L}/u.test(name) || name.length > 120) issues.push({ line, question: "Enter a student name of up to 120 characters." });
-        if (row.className?.trim() && classLabel(row.className) !== classLabel(cls.name)) {
+        if (row.className?.trim() && rosterClassLabel(row.className) !== rosterClassLabel(cls.name)) {
           issues.push({ line, question: `This row belongs to a different class. Check the class name before importing to ${cls.name}.` });
         }
         if ((guardianName?.length ?? 0) > 120) issues.push({ line, question: "Keep the guardian name to 120 characters or fewer." });
@@ -945,6 +964,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
       const rosterIds = new Set(roster.map((student) => student.id));
       const rosterKeys = new Set(roster.map((student) => student.key));
+      const elsewhere = await studentsElsewhere(classId);
+      let blocked = 0;
       const createdIds: string[] = [];
       const insertPositions: number[] = [];
       let merged = 0;
@@ -961,6 +982,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         } else {
           const key = rosterKey(row.name, classId, row.guardianPhone);
           if (rosterKeys.has(key)) continue;
+          const phone = normPhone(row.guardianPhone);
+          if (phone && elsewhere.some((e) => e.n === normName(row.name) && e.p === phone)) { blocked++; continue; }
           rosterKeys.add(key);
           studentId = uid();
           const existing = db.select({ id: t.students.id }).from(t.students)
@@ -988,13 +1011,64 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       // Count the new IDs inside the same transaction, so a concurrent import is recorded as skipped.
       const newCount = sql`(SELECT count(*) FROM ${t.students} WHERE ${t.students.id} IN (SELECT value FROM json_each(${JSON.stringify(createdIds)})))`;
       ops.push(db.insert(t.auditEvents).values({ ...auditRow("roster.import", "class", classId, "ok"), detail:
-        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged} - ${newCount}, 'merged', ${merged})` }));
+        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged - blocked} - ${newCount}, 'merged', ${merged}, 'blocked', ${blocked})` }));
 
       const results = await batch(db, ops);
       const created = insertPositions.filter((position) => changed(results[position])).length;
-      const skipped = rows.length - merged - created;
+      const skipped = rows.length - merged - created - blocked;
       live({ type: "roster.changed", classId });
-      return { created, skipped, merged, correlationId: ctx.correlationId };
+      return { created, skipped, merged, blocked, correlationId: ctx.correlationId };
+    },
+    async rosterSchoolReview(rows: T.RosterSchoolRow[]): Promise<T.RosterSchoolReview> {
+      const classes = await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S));
+      const byLabel = new Map(classes.map((c) => [rosterClassLabel(c.name), c]));
+      const groups = new Map<string, { cls?: { id: string; name: string }; label: string; rows: T.RosterSchoolRow[] }>();
+      for (const row of rows) {
+        const label = row.className?.trim() || "No class given";
+        const k = rosterClassLabel(label);
+        const g = groups.get(k) ?? { cls: byLabel.get(k), label, rows: [] };
+        g.rows.push(row);
+        groups.set(k, g);
+      }
+      const out: T.RosterSchoolReview = { classes: [], unmatched: [], summary: { new: 0, existing: 0, possible: 0, decide: 0, unmatchedClasses: 0, unmatchedRows: 0 } };
+      for (const g of groups.values()) {
+        const allowed = g.cls && can(actor, "roster.import", { schoolId: S, classId: g.cls.id }).allow;
+        if (!g.cls || !allowed) { // a class this person can't import to looks the same as one that doesn't exist
+          out.unmatched.push({ className: g.label, rows: g.rows.flatMap((r) => (r.source ? [r.source] : [])), count: g.rows.length });
+          continue;
+        }
+        const cls = g.cls;
+        const review = await self.rosterReview(cls.id, g.rows.map(({ source: _s, ...r }) => ({ ...r, className: cls.name })));
+        const issues = review.issues.map((x) => ({ ...x, source: g.rows[x.line - 1]?.source }));
+        const others = await studentsElsewhere(cls.id);
+        const rowsOut = await Promise.all(review.rows.map(async (r, i) => {
+          const source = g.rows[i]!.source;
+          const n = normName(r.name), p = normPhone(r.guardianPhone);
+          const hits = r.match === "exact" ? [] : others.filter((e) => e.n === n);
+          const elsewhere = hits.length ? await describeElsewhere(hits, p) : undefined;
+          const group: T.RosterGroup = r.match === "exact" ? "existing" : source?.unclear || hits.length ? "decide" : r.match === "near" ? "possible" : "new";
+          out.summary[group]++;
+          return { ...r, source, group, ...(elsewhere ? { elsewhere } : {}) };
+        }));
+        out.classes.push({ classId: cls.id, className: cls.name, rows: rowsOut, issues });
+      }
+      out.summary.unmatchedClasses = out.unmatched.length;
+      out.summary.unmatchedRows = out.unmatched.reduce((a, u) => a + u.count, 0);
+      return out;
+    },
+    async rosterSchoolCommit(r: T.RosterSchoolCommitReq): Promise<T.RosterSchoolCommitRes> {
+      const names = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+      const classes: T.RosterSchoolCommitRes["classes"] = [];
+      for (const c of r.classes) {
+        try {
+          const { correlationId: _c, ...res } = await self.rosterCommit(c.classId, c.rows);
+          classes.push({ classId: c.classId, className: names.get(c.classId) ?? null, ok: true, ...res });
+        } catch (err) {
+          const error = err instanceof ForbiddenError || err instanceof NotFoundError ? "You can't import to this class." : err instanceof AppError ? err.message : "Something went wrong. Try this class again.";
+          classes.push({ classId: c.classId, className: err instanceof ForbiddenError || err instanceof NotFoundError ? null : names.get(c.classId) ?? null, ok: false, error });
+        }
+      }
+      return { classes, correlationId: ctx.correlationId };
     },
 
     async authorizePolicyEdit() {
@@ -1134,6 +1208,25 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (!changed(res[0])) throw new ConflictError("assignment changed, reload");
       live({ type: "assignment.changed", assignmentId: id, classId: a.classId, state: to });
       return (await summaries([{ ...a, state: to }]))[0]!;
+    },
+    // A new due date for a published assignment: guarded on the date it replaces, audited with both. Reminders follow
+    // it on their own: their decisions are keyed by due date, and a queued reminder for the old date is dropped when
+    // it is rechecked before sending (jobs/reminder-check.ts).
+    async rescheduleAssignment(id: string, dueAt: string): Promise<T.AssignmentSummary & { previousDueAt: string }> {
+      const a = await getAssignment(id, "assignment.create");
+      await guard("assignment.create", { classId: a.classId }, ["assignment", id]);
+      if (a.state !== "published") throw new ConflictError(`assignment is ${a.state}`);
+      const d = Date.parse(dueAt);
+      if (Number.isNaN(d) || !/[zZ]|[+-]\d\d:\d\d$/.test(dueAt)) throw new ValidationError("dueAt must be an ISO date with a time zone");
+      if (d <= now().getTime()) throw new ValidationError("dueAt must be in the future");
+      const to = new Date(d);
+      const res = await batch(db, [
+        db.update(t.assignments).set({ dueAt: to }).where(and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id), eq(t.assignments.state, "published"), eq(t.assignments.dueAt, a.dueAt))),
+        insertIfChanged(db, t.auditEvents, auditRow("assignment.reschedule", "assignment", id, "ok", { from: a.dueAt.toISOString(), to: to.toISOString() })),
+      ]);
+      if (!changed(res[0])) throw new ConflictError("assignment changed, reload");
+      live({ type: "assignment.changed", assignmentId: id, classId: a.classId, state: "published" });
+      return { ...(await summaries([{ ...a, dueAt: to }]))[0]!, previousDueAt: a.dueAt.toISOString() };
     },
     async collisions(classId: string, date: string): Promise<T.Collision> {
       await getClass(classId, "progress.view");
