@@ -623,3 +623,14 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
     expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
   });
 });
+
+describe("model fallbacks in Activity", { timeout: 45_000 }, () => {
+  it("a translation the model couldn't make goes out in English and is recorded as recovered, with no text", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const r = await call("/translations", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ locale: "hi", refs: [{ kind: "assignment", id: "asg_fractions" }] }) });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ "assignment:asg_fractions": "Fractions worksheet" }); // no model key in tests: English
+    const rows = (await env.d1.prepare(`SELECT outcome, detail FROM audit_events WHERE action = 'model.fallback'`).all<{ outcome: string; detail: string }>()).results;
+    expect(rows).toEqual([{ outcome: "ok", detail: JSON.stringify({ task: "translate", result: "recovered", count: 1 }) }]);
+  });
+});

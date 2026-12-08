@@ -2,6 +2,7 @@
 // moved enough to matter: 3 or more new items since the last insight, or any change after 24 h. Schools run one at a
 // time, each under a daily spend ceiling for this task, at most a few assignments per school per run. Evidence comes
 // from Backend's repo, read as the assignment's own teacher, so the same access rules apply as on the web.
+import { assignmentChain, modelFallbackStmt } from "../api/chain";
 import { ModelNotConfigured } from "@hallpass/core";
 import { db as makeDb, type DB } from "@hallpass/db";
 import { createHarness, d1InsightCache, d1RunSink, evidenceHash, insightFacts, insightInputFromEvidence, type Harness } from "@hallpass/ai";
@@ -56,7 +57,13 @@ async function school(env: Env, db: DB, harness: Harness, s: { id: string; timez
     const spent = await env.DB.prepare(`SELECT coalesce(sum(cost_usd), 0) AS usd FROM ai_runs WHERE school_id = ? AND task = 'assignment_insight' AND at >= ?`)
       .bind(s.id, midnight).first<{ usd: number }>();
     if (!(Number(spent?.usd) < INSIGHT_DAILY_CEILING_USD)) { out.overBudget.push(s.id); return; } // fails closed
-    await harness.assignmentInsight(input, { correlationId: `insight:${a.id}`, cache: d1InsightCache(db) });
+    try { await harness.assignmentInsight(input, { correlationId: `insight:${a.id}`, cache: d1InsightCache(db) }); }
+    catch (err) {
+      if (err instanceof ModelNotConfigured) throw err; // no key or over the cap: the caller stops this school or the run
+      // The last good summary stays on the page; Activity says this refresh failed. The next tick tries again.
+      await modelFallbackStmt(env, { schoolId: s.id, correlationId: await assignmentChain(env, s.id, a.id), task: "insight", outcome: "failed", resourceKind: "assignment", resourceId: a.id }).run().catch(() => {});
+      out.skipped++; continue;
+    }
     out.refreshed++; done++;
   }
 }

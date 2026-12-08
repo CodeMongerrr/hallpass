@@ -8,6 +8,7 @@ import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
@@ -195,8 +196,19 @@ api.post("/translations", async (c) => {
   // English, a language the school doesn't offer, nothing to translate, or no budget left today: the English text.
   if (r.locale === "en" || !src.allowed.includes(r.locale) || !keys.length || src.budgetLeft <= 0) return c.json(originals);
   const db = makeDb(c.env.DB);
-  const out = await createHarness(c.env as never, { sink: d1RunSink(db) }).translateValues(keys.map((k) => src.texts.get(k)!), r.locale,
-    { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, cache: d1TranslateCache(db), keep: src.keep });
+  const fallback = (outcome: "recovered" | "failed", count: number) =>
+    modelFallbackStmt(c.env, { schoolId: c.get("actor").schoolId, correlationId: c.get("correlationId"), task: "translate", outcome, count }).run().catch(() => {});
+  let out: Awaited<ReturnType<ReturnType<typeof createHarness>["translateValues"]>>;
+  try {
+    out = await createHarness(c.env as never, { sink: d1RunSink(db) }).translateValues(keys.map((k) => src.texts.get(k)!), r.locale,
+      { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, cache: d1TranslateCache(db), keep: src.keep });
+  } catch {
+    // The parent still gets the page, in English; Activity records that translation failed.
+    await fallback("failed", keys.length);
+    return c.json(originals);
+  }
+  const missed = out.filter((x) => x.reason === "model_error").length;
+  if (missed) await fallback("recovered", missed); // those values went out in English
   return c.json(Object.fromEntries(keys.map((k, i) => [k, out[i]?.text ?? originals[k]!])) satisfies T.TranslationsRes);
 });
 

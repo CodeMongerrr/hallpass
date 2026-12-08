@@ -28,6 +28,11 @@ const words = {
   "reminder.sweep": ["checked for reminders", "check for reminders"],
   "reminder.sent": ["sent a reminder", "send a reminder"],
   "reminder.deferred": ["held a reminder until quiet hours ended", "hold a reminder"],
+  "reminder.decided": ["decided on a reminder", "decide on a reminder"],
+  "reminder.suppressed": ["held back a reminder that was no longer needed", "hold back a reminder"],
+  "reminder.approve": ["approved a message to a family", "approve a message to a family"],
+  "reminder.skip": ["chose not to message a family", "skip a message to a family"],
+  "model.fallback": ["used a plain version when the model didn't answer", "use the model"],
   "timetable.import": ["imported a timetable", "import a timetable"],
   "cover.assign": ["assigned cover for a lesson", "assign cover for a lesson"],
   "cover.request": ["requested cover for a lesson", "request cover for a lesson"],
@@ -105,6 +110,18 @@ export function describeActivity(event: ActivityInput, className?: string) {
       count(detail.skipped) && detail.skipped > 0 ? `${detail.skipped} skipped` : null,
     ].filter(Boolean);
     if (changes.length) note = `${changes.join(", ")}.`;
+  } else if (event.action === "reminder.decided") {
+    const d = detail.decision;
+    note = d === "send" ? (typeof detail.heldUntil === "string" ? "Queued, held until quiet hours end." : "Queued to send.")
+      : d === "pending_approval" ? "A message to the family is waiting for a teacher's approval."
+      : d === "skip_optout" ? "There was no one to send it to in chat."
+      : d === "skip_state" ? "The work was already handed in or done." : undefined;
+  } else if (event.action === "reminder.suppressed") {
+    note = detail.reason === "assignment_closed" ? "The assignment closed before it went out." : detail.reason === "no_consent" ? "The family hasn't agreed to messages." : "Its reason had gone by the time it was due.";
+  } else if (event.action === "model.fallback") {
+    const n = count(detail.count) ? detail.count : 0;
+    note = detail.task === "translate" ? (event.outcome === "ok" ? `${n} ${n === 1 ? "value" : "values"} stayed in English.` : "The page stayed in English.")
+      : detail.task === "insight" ? "The class summary wasn't refreshed; the last one stays." : undefined;
   } else if (event.outcome === "ok" && event.action === "policy.published" && count(detail.version)) {
     note = `Version ${detail.version} is now active.`;
   } else if (event.outcome === "denied") {
@@ -123,6 +140,7 @@ export function workflowOf(action: string): Workflow {
   const p = action.split(".")[0]!;
   if (p === "assignment" || p === "document" || p === "group") return "briefs";
   if (p === "reminder") return "reminders";
+  if (p === "model") return "other";
   if (p === "work" || p === "feedback" || p === "progress") return "work";
   if (p === "attendance" || p === "cover") return "attendance";
   if (p === "doubt") return "help";
@@ -132,9 +150,15 @@ export function workflowOf(action: string): Workflow {
 }
 
 /** A status a person understands for the event that sums up a chain. */
-export function statusOf(event: Pick<ActivityInput, "action" | "outcome">): { label: string; tone: "go" | "pen" | "plain" | "bus" } {
+export function statusOf(event: Pick<ActivityInput, "action" | "outcome"> & { detail?: unknown }): { label: string; tone: "go" | "pen" | "plain" | "bus" } {
   if (event.outcome === "denied") return { label: "Blocked", tone: "pen" };
   if (event.outcome === "failed") return { label: "Failed", tone: "pen" };
+  if (event.action === "model.fallback") return { label: "Recovered", tone: "bus" };
+  if (event.action === "reminder.decided") {
+    const d = details(event.detail);
+    if (d.decision === "pending_approval") return { label: "Waiting for review", tone: "bus" };
+    if (d.decision === "send") return typeof d.heldUntil === "string" ? { label: "Delayed", tone: "bus" } : { label: "Queued", tone: "go" };
+  }
   if (event.action === "reminder.deferred") return { label: "Delayed", tone: "bus" };
   if (event.outcome === "skipped") return { label: "No action needed", tone: "plain" };
   if (event.action === "reminder.sent") return { label: "Sent", tone: "go" };
