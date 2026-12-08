@@ -13,7 +13,7 @@ export const HOME: Record<Role, string> = { admin: "/admin", coordinator: "/coor
 // Three to five places per role (docs/plans/school-ops-expansion.md, section 3). New features go inside them as
 // tabs and drawers, never as another item here.
 type Item = [to: string, label: string, icon: keyof typeof ICONS];
-const NAV: Record<Role, Item[]> = {
+export const NAV: Record<Role, Item[]> = {
   admin: [["/admin", "Overview", "home"], ["/admin/people", "People", "people"], ["/admin/academics", "Academics", "book"], ["/admin/operations", "Operations", "pulse"], ["/admin/settings", "Settings", "gear"]],
   coordinator: [["/coordinator", "Overview", "home"], ["/coordinator/teachers", "Teachers", "people"], ["/coordinator/classes", "Classes", "grid"]],
   teacher: [["/teacher", "Overview", "home"], ["/teacher/classes", "Classes", "grid"], ["/teacher/work", "Academic work", "book"], ["/teacher/inbox", "Inbox", "inbox"]],
