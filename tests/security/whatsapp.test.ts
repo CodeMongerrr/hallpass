@@ -111,7 +111,7 @@ describe("Meta's message shapes", () => {
 
 describe("through the pipeline", () => {
   it("a linked person's message reaches the handler; the reply goes out with reply buttons", async () => {
-    await run(msg("919800000001", "wamid.P1", { type: "text", text: { body: "/mywork" } }));
+    await run(msg("919800000001", "wamid.P1", { type: "text", text: { body: "/submit" } }));
     expect(seen[0]!.actor).toMatchObject({ userId: "usrA", role: "student" });
     const id = h.sql(`SELECT id FROM outbox`)[0].id;
     await deliver(h.env, queueMsg({ outboxId: id }) as any);
