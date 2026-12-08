@@ -66,3 +66,16 @@ export const testPapers = sqliteTable("test_papers", {
   assignmentId: text("assignment_id"), createdBy: text("created_by").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(), updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [index("test_papers_school_class").on(t.schoolId, t.classId)]);
+
+// A student's attempt at a published test paper (#83). The server owns the clock: deadline is fixed when the attempt
+// starts (start + duration, never past the assignment's due time), and reloading or a second device never restarts it.
+// answers: { [questionId]: { value, rev, savedAt } }, rev from the client per question so a stale save can't win.
+// events: a short, bounded history (start, resume, late save refused, submit) to settle a connection complaint.
+export const testAttempts = sqliteTable("test_attempts", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(), paperId: text("paper_id").notNull(), studentId: text("student_id").notNull(),
+  workItemId: text("work_item_id").notNull(), paperVersion: integer("paper_version").notNull(),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(), deadlineAt: integer("deadline_at", { mode: "timestamp_ms" }).notNull(),
+  state: text("state", { enum: ["in_progress", "submitted", "expired"] }).notNull(),
+  answers: text("answers", { mode: "json" }).notNull(), events: text("events", { mode: "json" }).notNull(),
+  submittedAt: integer("submitted_at", { mode: "timestamp_ms" }), version: integer("version").notNull(),
+}, (t) => [uniqueIndex("test_attempts_paper_student").on(t.paperId, t.studentId), index("test_attempts_school").on(t.schoolId)]);

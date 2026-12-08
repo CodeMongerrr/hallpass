@@ -505,6 +505,28 @@ export type DraftTestQuestionsRes = { paper: TestPaper; added: number; withheld:
 // POST /api/tests/:id/publish -> TestPaper   400 with problems while the marks don't add up or a key is missing
 export type PublishTestPaperReq = { version: number; dueAt: string; targets?: Target[]; audienceHash?: string };
 
+// ---------- taking a test (#83) ----------
+// Students the paper was set for. The server's deadline is the clock: show deadlineAt against now (the server's time
+// when it answered), never a timer started on the device. Answer keys are never in these shapes.
+// GET  /api/tests/:id/attempt -> TestAttemptRes          POST /api/tests/:id/attempt/start -> TestAttemptRes (resumes if started)
+// PUT  /api/tests/:id/attempt/answers/:qid SaveAnswerReq -> SaveAnswerRes
+// POST /api/tests/:id/attempt/submit SubmitTestReq -> TestAttemptRes   (a second submit returns the same receipt)
+export type StudentTest = { id: string; title: string; durationMin: number; totalMarks: number;
+  questions: { id: string; type: import("./paper-rules").PaperQuestionType; prompt: string; marks: number; options?: string[] }[] };
+export type TestAttempt = {
+  id: string; state: "in_progress" | "submitted" | "expired"; startedAt: string; deadlineAt: string; now: string; submittedAt: string | null;
+  answers: Record<string, { value: string; rev: number; savedAt: string }>;
+  receipt: { questionId: string; number: number; saved: boolean; savedAt: string | null }[]; // what the server holds, per question
+};
+export type TestAttemptRes = { paper: StudentTest; attempt: TestAttempt | null; closesAt: string; now: string };
+export type SaveAnswerReq = { value: string; rev: number };
+// accepted false: "stale" (a newer revision is already saved, e.g. from another device) or "closed" (time is up)
+export type SaveAnswerRes = { questionId: string; accepted: boolean; reason?: "stale" | "closed"; rev: number; savedAt: string | null };
+export type SubmitTestReq = { answers?: Record<string, SaveAnswerReq> }; // anything not yet sent from this device
+// GET /api/tests/:id/attempts -> TeacherAttempt[]   the class's teacher and admin
+export type TeacherAttempt = { id: string; studentId: string; state: TestAttempt["state"]; startedAt: string; deadlineAt: string; submittedAt: string | null;
+  answers: TestAttempt["answers"]; events: { at: string; kind: string }[] };
+
 export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
 export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
 // POST /api/briefs/:id/reject -> Brief

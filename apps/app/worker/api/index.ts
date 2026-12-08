@@ -7,6 +7,7 @@ import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { library } from "./library";
 import { testPapers } from "./test-papers";
+import { attemptsForPaper, testAttempts } from "./test-attempts";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
@@ -581,6 +582,23 @@ api.post("/tests/:id/questions/:qid/redraft", async (c) => {
   const { version } = await body(c, z.object({ version: z.number().int() }));
   return c.json(await papers(c).redraft(param(c, "id"), param(c, "qid"), version, draftWith(c)));
 });
+// Taking a test (#83): a finished attempt (submitted, or out of time) hands the student's work in, once.
+const attempts = (c: C) => testAttempts(makeDb(c.env.DB), c.var.actor, { correlationId: c.get("correlationId") });
+const handIn = async <R extends { finalizedNow: boolean; workItemId: string; attempt?: T.TestAttempt | null }>(c: C, r: R) => {
+  if (r.finalizedNow && r.attempt) {
+    const n = r.attempt.receipt.filter((x) => x.saved).length;
+    await c.var.repo.submit(r.workItemId, { text: `Test ${r.attempt.state === "expired" ? "finished at the time limit" : "submitted"}: ${n} of ${r.attempt.receipt.length} questions answered.` })
+      .catch((e) => console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "test_attempt.hand_in", outcome: "failed", error: String((e as Error)?.message ?? e).slice(0, 120) })));
+  }
+  const { finalizedNow: _f, workItemId: _w, ...rest } = r;
+  return rest;
+};
+const answerReq = z.object({ value: z.string().max(5000), rev: z.number().int().min(1).max(1_000_000) });
+api.get("/tests/:id/attempt", async (c) => c.json(await handIn(c, await attempts(c).get(param(c, "id")))));
+api.post("/tests/:id/attempt/start", async (c) => c.json(await handIn(c, await attempts(c).start(param(c, "id")))));
+api.put("/tests/:id/attempt/answers/:qid", async (c) => c.json(await handIn(c, await attempts(c).save(param(c, "id"), param(c, "qid"), await body(c, answerReq)))));
+api.post("/tests/:id/attempt/submit", async (c) => c.json(await handIn(c, await attempts(c).submit(param(c, "id"), await body(c, z.object({ answers: z.record(z.string().max(64), answerReq).optional() }))))));
+api.get("/tests/:id/attempts", async (c) => c.json(await attemptsForPaper(makeDb(c.env.DB), c.var.actor, param(c, "id"))));
 api.post("/tests/:id/publish", async (c) => {
   const target = z.object({ kind: z.enum(["class", "group", "student"]), id });
   const r = await body(c, z.object({ version: z.number().int(), dueAt: z.string().datetime({ offset: true }), targets: z.array(target).max(200).optional(), audienceHash: z.string().max(128).optional() }));
