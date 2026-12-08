@@ -626,7 +626,9 @@ describe("style", () => {
   });
   it("never cuts a bullet, never turns a range into a list, never drops a sentence that carries a fact", () => {
     expect(style("  - bring the signed form").text).toBe("  - bring the signed form");
-    for (const t of ["Pages 5\u20139", "10:00\u201310:40", "Marks 10 - 12", "सोमवार \u2013 शुक्रवार"]) expect(style(t).text, t).toBe(t);
+    for (const t of ["Pages 5\u20139", "10:00\u201310:40", "Marks 10 - 12", "सोमवार \u2013 शुक्रवार",
+      "Monday \u2013 Friday", "Jan - Mar", "9 Dec \u2013 13 Dec", "Classes I\u2013V"]) expect(style(t).text, t).toBe(t);
+    expect(style("The trip \u2014 if it rains \u2014 moves to Friday.").text).toBe("The trip, if it rains, moves to Friday.");
     expect(style("Bus at 8. Rest assured, the exam is not cancelled.").text).toBe("Bus at 8. Rest assured, the exam is not cancelled.");
     expect(style("Please feel free to reach out if the bus is late tomorrow.").text).toBe("Please feel free to reach out if the bus is late tomorrow.");
     expect(style("Additionally, bring water.").text).toBe("Bring water.");
