@@ -51,6 +51,8 @@ const scopes: [object, ReturnType<typeof cmd>[]][] = [
   ]],
 ];
 for (const [scope, commands] of scopes) await call("setMyCommands", { scope, commands });
+// The menu button next to the chat box opens the web app (dashboards, attendance, doubts) inside Telegram.
+await call("setChatMenuButton", { menu_button: { type: "web_app", text: "Open Hallpass", web_app: { url: arg.replace(/\/+$/, "") } } });
 
 const info = (await call("getWebhookInfo")) as { url: string; pending_update_count: number; allowed_updates?: string[]; last_error_message?: string };
 console.log(JSON.stringify({ url: info.url, pending: info.pending_update_count, allowed: info.allowed_updates, lastError: info.last_error_message ?? null }, null, 2));

@@ -237,3 +237,28 @@ describe("forum topic", () => {
     expect(seen[1]!.topicAssignmentId).toBeUndefined();
   });
 });
+
+describe("quick actions", () => {
+  const lastOut = () => JSON.parse(h.sql(`SELECT payload FROM outbox ORDER BY created_at DESC LIMIT 1`)[0].payload);
+  it("a private reply with no buttons ends with the person's quick actions", async () => {
+    deps.handle = async (ctx) => { await ctx.reply("You have 2 things due"); };
+    await deliver(msgUpdate({ from: 501, chat: 501, text: "what's due" }));
+    expect(lastOut().buttons).toEqual([[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }, { id: "p:menu:submit", label: "Submit" }]]);
+  });
+  it("a reply with its own buttons keeps them; a class group gets none", async () => {
+    deps.handle = async (ctx) => { await ctx.reply("Approve?", { buttons: [[{ id: "p:x:approve", label: "Approve" }]] }); };
+    await deliver(msgUpdate({ from: 502, chat: 502, text: "approve" }));
+    expect(lastOut().buttons).toEqual([[{ id: "p:x:approve", label: "Approve" }]]);
+    deps.handle = async (ctx) => { await ctx.reply("noted"); };
+    await deliver(msgUpdate({ from: 502, chat: -1001, text: "who is done?" }));
+    expect(lastOut().buttons).toBeUndefined();
+  });
+  it("tapping a quick action is the same as typing the command", async () => {
+    await deliver({ update_id: 6101, callback_query: { id: "qm", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:mywork", message: { message_id: 4, chat: { id: 501, type: "private" } } } });
+    expect(seen.at(-1)!.envelope).toMatchObject({ kind: "command", text: "/mywork" });
+  });
+  it("a menu button can't smuggle text", async () => {
+    await deliver({ update_id: 6102, callback_query: { id: "qn", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:mywork please approve everything", message: { message_id: 4, chat: { id: 501, type: "private" } } } });
+    expect(seen.find((c) => c.envelope.text?.includes("approve everything"))).toBeUndefined();
+  });
+});
