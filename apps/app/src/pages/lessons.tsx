@@ -29,7 +29,7 @@ function LessonRow({ lesson }: { lesson: Lesson }) {
   const due = s.doubts.filter((d) => lesson.scheduledDoubtIds.includes(d.id) && d.state === "scheduled");
   const label = `${lesson.start}–${lesson.end} · ${cls(s, lesson.classId)} ${lesson.subject ?? ""}`;
   const save = async () => {
-    const resolvedDoubtIds = due.filter((d) => tick[d.id]).map((d) => d.id);
+    const resolvedDoubtIds = status === "not_held" ? [] : due.filter((d) => tick[d.id]).map((d) => d.id);
     if (await m.run({ status: status!, topic: topic.trim() || undefined, resolvedDoubtIds }, file)) {
       setDone(`Saved.${file ? " Notes shared with the class and in My learning." : ""}${status !== "completed" && topic ? " The topic carries to the next lesson." : ""}${resolvedDoubtIds.length ? ` ${resolvedDoubtIds.length} doubt${resolvedDoubtIds.length > 1 ? "s" : ""} marked addressed.` : ""}`);
     }
@@ -76,6 +76,8 @@ function LessonRow({ lesson }: { lesson: Lesson }) {
                   ))}
                 </fieldset>
               )}
+              {due.length > 0 && status !== "not_held" && <p className="text-sm text-ink-2">Questions you don't tick stay open in your inbox.</p>}
+              {due.length > 0 && status === "not_held" && <p className="text-sm text-ink-2">{due.length === 1 ? "The question planned for this lesson stays" : `All ${due.length} questions planned for this lesson stay`} open in your inbox for the next one.</p>}
               {m.error && <ProblemNotice compact problem={m.error} />}
               <Button tone="bus" disabled={m.pending || (status !== "completed" && !topic.trim())} onClick={() => void save()}>{m.pending ? "Saving…" : "Save"}</Button>
             </div>

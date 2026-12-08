@@ -1,9 +1,10 @@
 // Doubts (plan decision 4): one record, read by the student's Doubts page, the teacher's Inbox and the
 // assignment's Doubts tab. Every change lands on that one record, so all three show the same state at once.
 // Real mode uses Backend's doubts API (be/doubts); demo mode the seeded school.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { actions, isStaff, useStore, write, type State } from "../lib/store";
-import { ApiProblem, DEMO, useMutation } from "../lib/api";
+import { ApiProblem, DEMO, api, mockRequest, useMutation } from "../lib/api";
+import type { SimilarDoubt, TranscribeRes } from "../../worker/api/types";
 import { remote } from "../lib/remote";
 import { ago } from "../lib/tracker";
 import type { Doubt, DoubtMessage } from "../mocks/types";
@@ -44,7 +45,40 @@ function useMessages(doubt: Doubt, staff: boolean) {
   return DEMO ? { msgs: demo, error: null } : real;
 }
 
-function Thread({ doubt }: { doubt: Doubt }) {
+/** Teacher only: earlier questions in this class that read alike, each one a link to its own thread. */
+function Similar({ doubt, onOpen }: { doubt: Doubt; onOpen?: (id: string) => void }) {
+  const s = useStore();
+  const [list, setList] = useState<SimilarDoubt[] | null>(null);
+  useEffect(() => {
+    if (DEMO) return;
+    let live = true;
+    api<SimilarDoubt[]>(`/api/doubts/${encodeURIComponent(doubt.id)}/similar`).then((x) => live && setList(x), () => live && setList([]));
+    return () => { live = false; };
+  }, [doubt.id]);
+  // Demo has no vector index: questions on the same assignment stand in.
+  const shown = DEMO
+    ? s.doubts.filter((d) => d.id !== doubt.id && d.classId === doubt.classId && d.assignmentId && d.assignmentId === doubt.assignmentId)
+      .map((d) => ({ id: d.id, question: d.lastMessage ?? "", questionRef: d.questionRef, assignmentTitle: d.assignmentTitle, state: d.state, createdAt: d.createdAt }))
+    : list;
+  if (!shown?.length) return null;
+  return (
+    <section aria-labelledby={`similar-${doubt.id}`} className="rounded-lg border-2 border-dashed border-ink/40 p-3">
+      <h3 id={`similar-${doubt.id}`} className="text-sm font-semibold">Similar questions in this class</h3>
+      <p className="text-xs text-ink-2">A suggestion from the wording. Students never see this list.</p>
+      <ul className="mt-2 space-y-2">
+        {shown.map((x) => (
+          <li key={x.id} className="text-sm">
+            <span className="block">“{x.question}”</span>
+            <span className="text-xs text-ink-2">{[x.assignmentTitle, x.questionRef].filter(Boolean).join(" · ") || "General"} · {ago(ms(x.createdAt))}</span>
+            {onOpen && <button type="button" className="ml-2 min-h-11 text-xs font-semibold underline" onClick={() => onOpen(x.id)}>Open that conversation</button>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Thread({ doubt, onOpen }: { doubt: Doubt; onOpen?: (id: string) => void }) {
   const s = useStore();
   const staff = isStaff(s.me?.role);
   const [body, setBody] = useState("");
@@ -60,6 +94,7 @@ function Thread({ doubt }: { doubt: Doubt }) {
     <div className="space-y-4">
       <p className="text-sm text-ink-2">{a ? `${a.subject}: ${a.title}` : doubt.assignmentTitle ?? "General"}{doubt.questionRef ? ` · ${doubt.questionRef}` : ""}</p>
       <p><Tag tone={st.tone}>{st.text}</Tag></p>
+      {staff && <Similar doubt={doubt} onOpen={onOpen} />}
       {error && <ProblemNotice compact problem={error} />}
       {!DEMO && !loaded && !error && <p className="text-ink-2" role="status">Loading the conversation…</p>}
       <ol className="space-y-2">
@@ -123,8 +158,46 @@ export function DoubtList({ doubts, empty }: { doubts: Doubt[]; empty: string })
           })}
         </ul>
       )}
-      <Drawer open={!!sel} onClose={() => setOpenId(null)} title={sel ? `${sel.studentName}'s doubt` : ""}>{sel && <Thread doubt={sel} />}</Drawer>
+      <Drawer open={!!sel} onClose={() => setOpenId(null)} title={sel ? `${sel.studentName}'s doubt` : ""}>{sel && <Thread key={sel.id} doubt={sel} onOpen={setOpenId} />}</Drawer>
     </>
+  );
+}
+
+/** Record a spoken question; the words land in the box for the student to fix before sending. */
+function VoiceQuestion({ onText }: { onText: (text: string) => void }) {
+  const [state, setState] = useState<"idle" | "recording" | "working">("idle");
+  const [note, setNote] = useState("");
+  const rec = useRef<MediaRecorder | null>(null);
+  if (typeof MediaRecorder === "undefined") return null;
+  const start = async () => {
+    setNote("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [];
+      const r = new MediaRecorder(stream);
+      r.ondataavailable = (e) => chunks.push(e.data);
+      r.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setState("working");
+        const blob = new Blob(chunks, { type: r.mimeType || "audio/webm" });
+        try {
+          const form = new FormData(); form.append("file", new File([blob], "question", { type: blob.type }));
+          const { text } = DEMO ? await mockRequest(() => ({ text: "How do I find a common denominator for Q3?" }), 900) : await api<TranscribeRes>("/api/doubts/transcribe", { method: "POST", body: form });
+          if (text) { onText(text); setNote("Check the words, fix anything that's wrong, then send."); }
+          else setNote("I couldn't hear any words. Try again closer to the phone, or type it.");
+        } catch { setNote("I couldn't make out the recording. Type your question instead."); }
+        setState("idle");
+      };
+      rec.current = r; r.start(); setState("recording");
+    } catch { setNote("Hallpass can't use the microphone here. Type your question instead."); }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      {state === "recording"
+        ? <Button type="button" tone="pen" onClick={() => rec.current?.stop()}>Stop and use it</Button>
+        : <Button type="button" tone="ghost" disabled={state === "working"} onClick={() => void start()}>{state === "working" ? "Writing it down…" : "Say it instead"}</Button>}
+      <p role="status" className="text-sm text-ink-2">{state === "recording" ? "Listening… speak your question." : note}</p>
+    </div>
   );
 }
 
@@ -158,6 +231,7 @@ export function StudentDoubtsPage() {
           <Field label="Which question or part (optional)"><Input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="Q9" maxLength={60} /></Field>
         </div>
         <Field label="Your doubt" hint="Say what you tried. A voice note in Telegram works too."><Textarea rows={3} required value={body} onChange={(e) => { setBody(e.target.value); setSent(""); }} /></Field>
+        <VoiceQuestion onText={(text) => { setBody(body.trim() ? `${body.trim()} ${text}` : text); setSent(""); }} />
         {m.error && <ProblemNotice compact problem={m.error} />}
         <div className="flex flex-wrap items-center gap-3">
           <Button tone="bus" disabled={!body.trim() || m.pending}>{m.pending ? "Sending…" : "Send to my teacher"}</Button>
