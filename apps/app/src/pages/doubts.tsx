@@ -1,13 +1,13 @@
 // Doubts (plan decision 4): one record, read by the student's Doubts page, the teacher's Inbox and the
 // assignment's Doubts tab. Every change lands on that one record, so all three show the same state at once.
-// shortcut: demo data only until Backend's doubts API lands; real mode shows "not connected yet".
-import { useState } from "react";
-import { actions, useStore, type State } from "../lib/store";
-import { DEMO, mockWrite, useMutation } from "../lib/api";
-import { MISSING } from "../lib/remote";
+// Real mode uses Backend's doubts API (be/doubts); demo mode the seeded school.
+import { useEffect, useState } from "react";
+import { actions, isStaff, useStore, write, type State } from "../lib/store";
+import { ApiProblem, DEMO, useMutation } from "../lib/api";
+import { remote } from "../lib/remote";
 import { ago } from "../lib/tracker";
-import type { Doubt } from "../mocks/types";
-import { Button, Drawer, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Select, Tag, Textarea, cx } from "../ui/kit";
+import type { Doubt, DoubtMessage } from "../mocks/types";
+import { Button, Drawer, Empty, Field, Input, PageHeader, ProblemNotice, Select, Tag, Textarea, cx } from "../ui/kit";
 
 const fmtDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" });
 
@@ -22,29 +22,47 @@ export function doubtStatus(d: Doubt) {
   }
 }
 
-const who = (s: State, id: string) => s.students.find((x) => x.id === id)?.name ?? s.teachers.find((x) => x.id === id)?.name ?? (s.me?.userId === id ? "You" : "Someone");
+const who = (s: State, id: string, d?: Doubt) => (d && id === d.studentId ? d.studentName : undefined) ?? s.students.find((x) => x.id === id)?.name ?? s.teachers.find((x) => x.id === id)?.name ?? (s.me?.userId === id ? "You" : "Someone");
+const ms = (iso: string) => Date.parse(iso);
 const nextSchoolDay = () => { const d = new Date(); do d.setDate(d.getDate() + 1); while (d.getDay() === 0); return d.toLocaleDateString("en-CA"); };
 
 /** The conversation and the actions the viewer may take. Students never see internal notes. */
+/** In real mode, the doubt with its messages, refetched whenever the school reloads (live doubt.changed). */
+function useMessages(doubt: Doubt, staff: boolean) {
+  const s = useStore();
+  const [real, setReal] = useState<{ msgs: DoubtMessage[] | null; error: ApiProblem | null }>({ msgs: null, error: null });
+  useEffect(() => {
+    if (DEMO) return;
+    let live = true;
+    remote.doubt(doubt.id).then((d) => live && setReal({ msgs: d.messages, error: null }), (e) => live && setReal({ msgs: null, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load this doubt.", 0, "internal") }));
+    return () => { live = false; };
+  }, [doubt.id, doubt.updatedAt, s.sync.at]);
+  const demo = s.doubtMessages.filter((m) => m.doubtId === doubt.id && (staff || !m.internal));
+  return DEMO ? { msgs: demo, error: null } : real;
+}
+
 function Thread({ doubt }: { doubt: Doubt }) {
   const s = useStore();
-  const staff = s.me?.role === "teacher" || s.me?.role === "admin";
+  const staff = isStaff(s.me?.role);
   const [body, setBody] = useState("");
   const [internal, setInternal] = useState(false);
   const [when, setWhen] = useState(nextSchoolDay);
-  const reply = useMutation(mockWrite("POST /api/doubts/:id/messages", actions.replyDoubt));
-  const move = useMutation(mockWrite("POST /api/doubts/:id/state", actions.setDoubtState));
-  const msgs = s.doubtMessages.filter((m) => m.doubtId === doubt.id && (staff || !m.internal)).sort((a, b) => a.createdAt - b.createdAt);
+  const reply = useMutation(write(remote.replyDoubt, actions.replyDoubt));
+  const move = useMutation(write(remote.transitionDoubt, actions.transitionDoubt));
+  const { msgs: loaded, error } = useMessages(doubt, staff);
+  const msgs = [...(loaded ?? [])].sort((x, y) => x.at.localeCompare(y.at));
   const a = s.assignments.find((x) => x.id === doubt.assignmentId);
   const st = doubtStatus(doubt);
   return (
     <div className="space-y-4">
-      <p className="text-sm text-ink-2">{a ? `${a.subject}: ${a.title}` : "General"}{doubt.questionRef ? ` · ${doubt.questionRef}` : ""}</p>
+      <p className="text-sm text-ink-2">{a ? `${a.subject}: ${a.title}` : doubt.assignmentTitle ?? "General"}{doubt.questionRef ? ` · ${doubt.questionRef}` : ""}</p>
       <p><Tag tone={st.tone}>{st.text}</Tag></p>
+      {error && <ProblemNotice compact problem={error} />}
+      {!DEMO && !loaded && !error && <p className="text-ink-2" role="status">Loading the conversation…</p>}
       <ol className="space-y-2">
         {msgs.map((m) => (
           <li key={m.id} className={cx("rounded-lg border-2 p-3", m.internal ? "border-dashed border-ink/40 bg-paper" : m.authorId === doubt.studentId ? "border-ink bg-white" : "border-ink bg-bus-soft")}>
-            <p className="text-xs text-ink-2">{who(s, m.authorId)} · {ago(m.createdAt)}{m.internal && " · note for staff only"}</p>
+            <p className="text-xs text-ink-2">{who(s, m.authorId, doubt)} · {ago(ms(m.at))}{m.internal && " · note for staff only"}</p>
             <p className="mt-1 whitespace-pre-wrap">{m.body}</p>
           </li>
         ))}
@@ -58,15 +76,15 @@ function Thread({ doubt }: { doubt: Doubt }) {
         </form>
       )}
       <div className="flex flex-wrap gap-2 border-t-2 border-rule pt-4">
-        {staff && doubt.state === "open" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "acknowledged")}>Mark as seen</Button>}
+        {staff && doubt.state === "open" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "acknowledge")}>Mark as seen</Button>}
         {staff && doubt.state !== "resolved" && (
           <span className="flex flex-wrap items-end gap-2">
             <Field label="Next lecture"><Input type="date" value={when} min={new Date().toLocaleDateString("en-CA")} onChange={(e) => setWhen(e.target.value)} /></Field>
-            <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "scheduled", when)}>Take it in class</Button>
+            <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "schedule", when)}>Take it in class</Button>
           </span>
         )}
-        {doubt.state !== "resolved" && <Button tone="go" disabled={move.pending} onClick={() => void move.run(doubt.id, "resolved")}>{staff ? "Resolve" : "My doubt is cleared"}</Button>}
-        {doubt.state === "resolved" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "open")}>Reopen</Button>}
+        {doubt.state !== "resolved" && <Button tone="go" disabled={move.pending} onClick={() => void move.run(doubt.id, "resolve")}>{staff ? "Resolve" : "My doubt is cleared"}</Button>}
+        {doubt.state === "resolved" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "reopen")}>Reopen</Button>}
       </div>
       {move.error && <ProblemNotice compact problem={move.error} />}
     </div>
@@ -78,7 +96,7 @@ export function DoubtList({ doubts, empty }: { doubts: Doubt[]; empty: string })
   const s = useStore();
   const [openId, setOpenId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"active" | "all">("active");
-  const shown = doubts.filter((d) => filter === "all" || d.state !== "resolved").sort((a, b) => b.updatedAt - a.updatedAt);
+  const shown = doubts.filter((d) => filter === "all" || d.state !== "resolved").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const sel = s.doubts.find((d) => d.id === openId);
   return (
     <>
@@ -88,13 +106,13 @@ export function DoubtList({ doubts, empty }: { doubts: Doubt[]; empty: string })
       {shown.length === 0 ? <Empty title={empty} /> : (
         <ul className="space-y-2">
           {shown.map((d) => {
-            const st = doubtStatus(d), last = s.doubtMessages.filter((m) => m.doubtId === d.id && !m.internal).at(-1), a = s.assignments.find((x) => x.id === d.assignmentId);
+            const st = doubtStatus(d), a = s.assignments.find((x) => x.id === d.assignmentId);
             return (
               <li key={d.id}>
                 <button type="button" onClick={() => setOpenId(d.id)} className={cx("block w-full rounded-lg border-2 border-ink bg-white p-4 text-left shadow-slip-sm hover:bg-bus-soft", d.state === "open" && "border-pen")}>
-                  <span className="flex flex-wrap items-baseline justify-between gap-2"><span className="font-semibold">{who(s, d.studentId)}</span><span className="text-xs text-ink-2">{ago(d.updatedAt)}</span></span>
-                  <span className="block text-sm text-ink-2">{a ? `${a.subject}: ${a.title}` : "General"}{d.questionRef ? ` · ${d.questionRef}` : ""}</span>
-                  {last && <span className="mt-1 line-clamp-2 block">{last.body}</span>}
+                  <span className="flex flex-wrap items-baseline justify-between gap-2"><span className="font-semibold">{d.studentName}</span><span className="text-xs text-ink-2">{ago(ms(d.updatedAt))}</span></span>
+                  <span className="block text-sm text-ink-2">{a ? `${a.subject}: ${a.title}` : d.assignmentTitle ?? "General"}{d.questionRef ? ` · ${d.questionRef}` : ""}</span>
+                  {d.lastMessage && <span className="mt-1 line-clamp-2 block">{d.lastMessage}</span>}
                   <span className="mt-2 block"><Tag tone={st.tone}>{st.text}</Tag></span>
                 </button>
               </li>
@@ -102,7 +120,7 @@ export function DoubtList({ doubts, empty }: { doubts: Doubt[]; empty: string })
           })}
         </ul>
       )}
-      <Drawer open={!!sel} onClose={() => setOpenId(null)} title={sel ? `${who(s, sel.studentId)}'s doubt` : ""}>{sel && <Thread doubt={sel} />}</Drawer>
+      <Drawer open={!!sel} onClose={() => setOpenId(null)} title={sel ? `${sel.studentName}'s doubt` : ""}>{sel && <Thread doubt={sel} />}</Drawer>
     </>
   );
 }
@@ -115,11 +133,9 @@ export function StudentDoubtsPage() {
   const [ref, setRef] = useState("");
   const [body, setBody] = useState("");
   const [sent, setSent] = useState("");
-  const m = useMutation(mockWrite("POST /api/doubts", actions.raiseDoubt));
-  if (!DEMO) return <><PageHeader title="Doubts" /><NotYet what="Asking and following doubts" needs={MISSING.doubts} /></>;
+  const m = useMutation(write(remote.raiseDoubt, actions.raiseDoubt));
   const me = s.me?.studentId ?? s.me?.userId ?? "";
-  const student = s.students.find((x) => x.id === me);
-  const mine = s.doubts.filter((d) => d.studentId === me).sort((a, b) => b.updatedAt - a.updatedAt);
+  const mine = s.doubts.filter((d) => d.studentId === me).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const work = s.workItems.filter((w) => w.studentId === me).map((w) => s.assignments.find((a) => a.id === w.assignmentId)!).filter(Boolean);
   const sel = mine.find((d) => d.id === openId);
   return (
@@ -127,7 +143,9 @@ export function StudentDoubtsPage() {
       <PageHeader title="Doubts" />
       <form className="mb-8 space-y-3 rounded-lg border-2 border-ink bg-white p-5 shadow-slip" onSubmit={async (e) => {
         e.preventDefault();
-        if (await m.run({ classId: student?.classId ?? "", studentId: me, assignmentId: assignmentId || undefined, questionRef: ref.trim() || undefined }, body.trim())) {
+        // Only link an assignment that is actually this student's work.
+        const linked = work.some((x) => x.id === assignmentId) ? assignmentId : undefined;
+        if (await m.run({ assignmentId: linked, questionRef: ref.trim() || undefined, body: body.trim() })) {
           setSent("Sent to your teacher. You'll see their answer here and in Telegram."); setBody(""); setRef("");
         }
       }}>
@@ -151,8 +169,8 @@ export function StudentDoubtsPage() {
             return (
               <li key={d.id}>
                 <button type="button" onClick={() => setOpenId(d.id)} className="block w-full rounded-lg border-2 border-ink bg-white p-4 text-left shadow-slip-sm hover:bg-bus-soft">
-                  <span className="block font-semibold">{a ? `${a.subject}: ${a.title}` : "General"}{d.questionRef ? ` · ${d.questionRef}` : ""}</span>
-                  <span className="mt-1 block"><Tag tone={st.tone}>{st.text}</Tag> <span className="text-xs text-ink-2">{ago(d.updatedAt)}</span></span>
+                  <span className="block font-semibold">{a ? `${a.subject}: ${a.title}` : d.assignmentTitle ?? "General"}{d.questionRef ? ` · ${d.questionRef}` : ""}</span>
+                  <span className="mt-1 block"><Tag tone={st.tone}>{st.text}</Tag> <span className="text-xs text-ink-2">{ago(ms(d.updatedAt))}</span></span>
                 </button>
               </li>
             );

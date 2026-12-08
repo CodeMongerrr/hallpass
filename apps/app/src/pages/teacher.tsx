@@ -50,7 +50,7 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
-      {a && tab === "doubts" && (DEMO ? <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" /> : <NotYet what="Doubts on this assignment" needs={MISSING.doubts} />)}
+      {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
       {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
@@ -423,7 +423,7 @@ export function TeacherOverview() {
       )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {(() => {
-          const open = DEMO ? s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length : 0;
+          const open = s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length;
           return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${open} doubts · ${stuck} stuck`} />;
         })()}
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
@@ -553,7 +553,7 @@ export function TeacherInbox() {
     <>
       <PageHeader title="Inbox" />
       <h2 className="mb-3 text-xl font-black">Doubts</h2>
-      {DEMO ? <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" /> : <NotYet what="Doubts" needs={MISSING.doubts} />}
+      <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" />
       <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">
