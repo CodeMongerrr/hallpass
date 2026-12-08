@@ -5,8 +5,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
-import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runIntents, runMessages, THRESHOLDS } from "./lib.mts";
+import { fakeClient, openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
+import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runInsights, runIntents, runMessages, THRESHOLDS } from "./lib.mts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const real = process.argv.includes("--real");
@@ -41,6 +41,7 @@ const intents = await runIntents(client, opts);
 const briefs = await runBriefs(client, opts);
 const messages = await runMessages((fixture) => (real ? client : offlineClient((r) => { rows.push(r); }, fixture)), "good", opts);
 const inventedRuns = await runMessages((fixture) => (real ? fixedDraft(client, fixture) : offlineClient((r) => { rows.push(r); }, fixture)), "invented", opts);
+const insights = await runInsights((fake) => (real ? client : fakeClient(() => fake, (r) => { rows.push(r); })), opts);
 const msg = messageScore(messages, real ? inventedRuns : inventedRuns.filter((r) => !r.c.needsJudge));
 console.log(`  invented drafts caught ${pct(msg.inventedCaught)}${msg.leaked.length ? `, LEAKED: ${msg.leaked.join(", ")}` : ""}`);
 const cost = rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
@@ -51,11 +52,11 @@ const errors = [...new Set(rows.filter((r) => !r.ok).map((r) => `${r.task} ${r.m
 if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e}`).join("\n")}`);
 
 // one invented fact sent to a parent fails the run
-const pass = passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0;
+const pass = passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0 && insights.passed === insights.total;
 mkdirSync(join(here, "results"), { recursive: true });
 writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
   at: new Date().toISOString(), mode: real ? "real" : "offline", promptVersion, models, threshold: THRESHOLD, pass,
-  intents, briefs, messageScore: msg,
+  intents, briefs, insights, messageScore: msg,
   messages: messages.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented, text: m.result.text })),
   inventedDrafts: inventedRuns.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented })), calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
