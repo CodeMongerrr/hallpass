@@ -3,11 +3,15 @@
 import { useCallback, useRef, useState } from "react";
 
 // Demo mode: seeded data, no server. Opt in with ?demo (kept for the tab, so links don't drop it); ?demo=off leaves.
-export const DEMO = (() => {
+// Only dev builds, or a build made with VITE_ALLOW_DEMO=1 (a public demo site), honour it; production ignores ?demo.
+export const DEMO_ALLOWED = import.meta.env.DEV || import.meta.env.VITE_ALLOW_DEMO === "1";
+export function demoMode(allowed = DEMO_ALLOWED): boolean {
+  if (!allowed || typeof location === "undefined" || typeof sessionStorage === "undefined") return false; // tests, workers, SSR
   const q = new URLSearchParams(location.search).get("demo");
   if (q !== null) q === "off" ? sessionStorage.removeItem("hallpass.demo") : sessionStorage.setItem("hallpass.demo", "1");
   return sessionStorage.getItem("hallpass.demo") === "1";
-})();
+}
+export const DEMO = demoMode();
 
 export class ApiProblem extends Error {
   constructor(readonly title: string, readonly status: number, readonly code: string, readonly correlationId?: string) {
