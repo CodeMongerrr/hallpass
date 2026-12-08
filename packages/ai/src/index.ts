@@ -10,7 +10,7 @@ import { parseRoster } from "./roster";
 import { transcribe } from "./voice";
 import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
-import { explainTrace, parentDigest, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
+import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
 export * from "./classify";
@@ -39,6 +39,7 @@ export interface Harness {
   generate(kind: GenKind, input: Record<string, unknown>, meta: Meta): Promise<Generated>;
   parentDigest(d: DigestInput, meta: Meta, limits: DigestLimits): Promise<Generated & { language: DigestLanguage }>;
   explainTrace(events: TraceEvent[], meta: Meta & { timezone?: string; deadlineMs?: number }): Promise<Generated>;
+  explainCoverPlan(p: CoverPlanInput, meta: Meta): Promise<Generated>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -68,5 +69,6 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     generate: (kind, input, meta) => generate(client, kind, input, meta),
     parentDigest: (d, meta, limits) => parentDigest(client, d, meta, limits),
     explainTrace: (events, meta) => explainTrace(client, events, meta),
+    explainCoverPlan: (p, meta) => explainCoverPlan(client, p, meta),
   };
 }

@@ -39,6 +39,7 @@ Logging is **off**: student messages must not sit in a third-party log; `ai_runs
 | `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
 | `h.parentDigest({ language, childName, items, now, timezone?, classmates? }, meta, { spentTodayUsd, dailyCeilingUsd?, deadlineMs? })` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
 | `h.explainTrace(events, { correlationId, schoolId?, timezone?, deadlineMs? })` | `{ text, source, grounded, unsupported, promptVersion, model }` (see Why did this happen) |
+| `h.explainCoverPlan({ absentTeacher, slot, candidates }, { correlationId, schoolId? })` | `{ text, source, grounded, unsupported, promptVersion, model }` (see Cover plan) |
 | `h.generate(kind, input, meta)` | `{ text, source, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
 
 `meta` is `{ correlationId, schoolId?, promptVersion? }`.
@@ -128,6 +129,26 @@ const why = await h.explainTrace(events.map((e) => ({
 - If any event carries instruction-like text, the plain timeline is returned without a model call.
 - Drafts go through the same checks as digests (numbers, unknown names, second-pass check); any finding means
   the plain timeline. 20 s deadline. No spend ceiling: an admin asks for one trace at a time.
+
+## Cover plan
+
+For the cover desk. Backend ranks (`CoverRequest.candidates`, best first); this explains the ranking in one or
+two sentences and never re-ranks:
+
+```ts
+const why = await h.explainCoverPlan({
+  absentTeacher: teacherName, slot: { start: slot.start, end: slot.end, subject: slot.subject, className, roomName },
+  candidates: req.candidates.map(({ name, sameSubject, sameBuilding, coversThisWeek }) => ({ name, sameSubject, sameBuilding, coversThisWeek })),
+}, { correlationId, schoolId });
+// "Mr Iyer is suggested for 10:00-10:40 (7-B) ahead of Ms Khan because Mr Iyer teaches the same subject. ..."
+```
+
+- Code writes the sentence; there is no model call. The facts are two teachers and three yes/no reasons, so a
+  model could only add risk (re-ranking, swapped reasons).
+- It names only what puts the first pick ahead of the second; equal reasons say so ("equally suited; X is
+  listed first"). A count that isn't a whole number from 0 to 99 is left out, never shown as 0.
+- Names and the class label go through the title filter; a name that fails it reads "the first choice" or
+  "the second choice". Times outside HH:MM read "this period".
 
 ## Errors
 
