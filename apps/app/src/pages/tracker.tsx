@@ -330,7 +330,7 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
           {isTeacher && <CheckIn s={s} />}
         </div>
       </div>
-      <div className="mt-6">{DEMO ? <CoverDesk s={s} canApprove={s.me?.role === "admin"} /> : <CoverDeskLive s={s} canApprove={s.me?.role === "admin"} />}</div>
+      <div className="mt-6">{DEMO ? <CoverDesk s={s} canApprove={s.me?.role === "admin" || s.me?.role === "coordinator"} /> : <CoverDeskLive s={s} canApprove={s.me?.role === "admin" || s.me?.role === "coordinator"} />}</div>
     </>
   );
 }
