@@ -195,7 +195,7 @@ describe("red-team fixes", () => {
     await gw.onPayload({ op: 0, t: "MESSAGE_CREATE", s: 7, d: msg("u1", { guild_id: "STRANGER", channel_id: "X" }) });
     expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBe(0);
     expect(f).not.toHaveBeenCalled();
-    expect(store.get("state")).toMatchObject({ seq: 7 });
+    expect(gw.lastSeq).toBe(7); // moves on, and is saved with the next heartbeat
   });
 
   it("a person over the message cap is not sent to the model", async () => {
@@ -319,5 +319,17 @@ describe("second review fixes", () => {
     const gw = gateway();
     await (gw as any).giveUp({ op: 0, t: "GUILD_MEMBER_UPDATE", s: 4, d: { guild_id: "GA" } });
     expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBe(0);
+  });
+
+  it("only stored messages save the sequence at once; other events wait for the heartbeat", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true, sessionId: "S1", seq: 1 });
+    await gw.onPayload({ op: 0, t: "TYPING_START", s: 2, d: {} });
+    expect(store.get("state")).toMatchObject({ seq: 1 }); // not written for every event
+    await gw.alarm();
+    expect(store.get("state")).toMatchObject({ seq: 2 }); // the heartbeat saves it
+    expect(sent.at(-1)).toEqual({ op: 1, d: 2 });
+    await gw.onPayload({ op: 0, t: "MESSAGE_CREATE", s: 3, d: msg("s3") });
+    expect(store.get("state")).toMatchObject({ seq: 3 }); // a stored message moves it at once
   });
 });

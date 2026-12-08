@@ -41,7 +41,14 @@ export class DiscordGateway extends DurableObject<Env> {
   }
 
   private async state(): Promise<State> { return (await this.ctx.storage.get<State>("state")) ?? {}; }
-  private async save(patch: Partial<State>) { await this.ctx.storage.put("state", { ...(await this.state()), ...patch }); }
+  // Latest sequence seen. Saved to storage only after a stored message or on the heartbeat, not on every event:
+  // a resume from an older seq just replays events that were never stored, and the unique index drops repeats.
+  lastSeq: number | null = null;
+  private async save(patch: Partial<State>) {
+    if ("seq" in patch && patch.seq === null) this.lastSeq = null; // a new session starts its own count
+    await this.ctx.storage.put("state", { ...(await this.state()), ...patch });
+  }
+  private async seqNow() { return this.lastSeq ?? (await this.state()).seq ?? null; }
   private send(p: { op: number; d: unknown }) { this.ws?.send(JSON.stringify(p)); }
 
   async start() {
@@ -118,14 +125,14 @@ export class DiscordGateway extends DurableObject<Env> {
     switch (p.op) {
       case 10: { // HELLO
         this.interval = p.d.heartbeat_interval;
-        const s = await this.state();
-        if (s.sessionId && s.seq != null) this.send({ op: 6, d: { token: this.env.DISCORD_BOT_TOKEN, session_id: s.sessionId, seq: s.seq } });
+        const s = await this.state(), seq = await this.seqNow();
+        if (s.sessionId && seq != null) this.send({ op: 6, d: { token: this.env.DISCORD_BOT_TOKEN, session_id: s.sessionId, seq } });
         else this.send({ op: 2, d: { token: this.env.DISCORD_BOT_TOKEN, intents: INTENTS, properties: { os: "cloudflare", browser: "hallpass", device: "hallpass" } } });
         await this.ctx.storage.setAlarm(Date.now() + Math.floor(this.interval * Math.random())); // first beat is jittered, per Discord
         return;
       }
       case 11: this.acked = true; return;
-      case 1: this.send({ op: 1, d: (await this.state()).seq ?? null }); return;
+      case 1: this.send({ op: 1, d: await this.seqNow() }); return;
       case 7: return this.reconnect(); // Discord asks us to reconnect and resume
       case 9: // invalid session: resumable only if d is true
         if (!p.d) await this.save(NO_SESSION);
@@ -136,13 +143,14 @@ export class DiscordGateway extends DurableObject<Env> {
 
   async onDispatch(p: Payload) {
     const d = p.d;
-    if (p.t === "READY") await this.save({ sessionId: d.session_id, resumeUrl: d.resume_gateway_url, failures: 0 });
+    let stored = false;
+    if (p.t === "READY") await this.save({ sessionId: d.session_id, resumeUrl: d.resume_gateway_url, failures: 0, seq: p.s });
     else if (p.t === "RESUMED") await this.save({ failures: 0 });
     else if (p.t === "THREAD_CREATE" && d.parent_id) this.threads.set(d.id, d.parent_id);
     else if (p.t === "GUILD_CREATE") for (const t of d.threads ?? []) this.threads.set(t.id, t.parent_id);
     else if (p.t === "MESSAGE_CREATE") {
       const parsed0 = discord(this.env).parseMessage(d, "", "", undefined, this.env.DISCORD_APP_ID);
-      if (parsed0 && d.guild_id && !(await this.isLinked(d.guild_id))) { if (p.s != null) await this.save({ seq: p.s }); return; }
+      if (parsed0 && d.guild_id && !(await this.isLinked(d.guild_id))) { if (p.s != null) this.lastSeq = p.s; return; }
       if (parsed0 && d.guild_id && !this.threads.has(d.channel_id)) {
         // Messages do not carry a thread's parent; ask once per channel and remember ("" = not a thread).
         // A failed lookup is not cached, so the next message asks again.
@@ -151,12 +159,15 @@ export class DiscordGateway extends DurableObject<Env> {
       }
       const parent = this.threads.get(d.channel_id) || undefined;
       const parsed = parsed0 && discord(this.env).parseMessage(d, crypto.randomUUID(), crypto.randomUUID(), parent, this.env.DISCORD_APP_ID);
-      if (parsed) await ingest(this.env, parsed); // throws if D1 is down: seq is not saved, so a resume replays it
+      if (parsed) { await ingest(this.env, parsed); stored = true; } // throws if D1 is down: seq is not saved, so a resume replays it
     } else if (p.t === "GUILD_MEMBER_UPDATE" && d.guild_id) {
       // Someone's roles changed: re-apply Hallpass roles on the next heartbeat (under a minute), not in 15.
       this.dirtyGuilds.add(d.guild_id);
     }
-    if (p.s != null) await this.save({ seq: p.s }); // only after the event above is safely stored
+    if (p.s != null) {
+      this.lastSeq = p.s;
+      if (stored) await this.save({ seq: p.s }); // a stored message moves the resume point at once; other events wait for the heartbeat
+    }
   }
 
   async onClose(code: number) {
@@ -232,7 +243,9 @@ export class DiscordGateway extends DurableObject<Env> {
     }
     if (!this.acked) { await this.reconnect(); return; }
     this.acked = false;
-    this.send({ op: 1, d: (await this.state()).seq ?? null });
+    const seq = await this.seqNow();
+    if (seq !== null && seq !== (await this.state()).seq) await this.save({ seq }); // once per heartbeat
+    this.send({ op: 1, d: seq });
     await this.ctx.storage.setAlarm(Date.now() + this.interval);
   }
 }

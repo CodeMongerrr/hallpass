@@ -41,13 +41,14 @@ export function makeEnv() {
     DB: d1(sqlite),
     INBOUND: queue(inbound), OUTBOX: queue(outbox),
     FILES: { head: async (k: string) => (files.has(k) ? {} : null), put: async (k: string, v: Uint8Array) => { files.set(k, v); } },
-    SCHOOL_LIVE: { idFromName: (n: string) => n, get: (id: string) => ({ broadcast: async (event: unknown) => { broadcasts.push({ school: id, event }); }, fetch: async (r: Request) => new Response(r.headers.get("X-Hallpass-User")) }) },
+    SCHOOL_LIVE: { idFromName: (n: string) => n, get: (id: string) => ({ broadcast: async (event: unknown) => { broadcasts.push({ school: id, event }); }, fetch: async (r: Request) => new Response(JSON.parse(r.headers.get("X-Hallpass-Scope") ?? "{}").userId ?? null), closeUser: async (u: string) => { closedUsers.push({ school: id, userId: u }); return 1; } }) },
     PARSE_DOC: { get: async (id: string) => ({ sendEvent: async (ev: unknown) => { workflowEvents.push({ id, ev }); } }) },
     TELEGRAM_BOT_TOKEN: "123:TEST", TELEGRAM_WEBHOOK_SECRET: "s3cret-webhook-token", TELEGRAM_BOT_USERNAME: "hallpass_aibot", OPS_TOKEN: "ops-token",
   };
   const workflowEvents: { id: string; ev: unknown }[] = [];
+  const closedUsers: { school: string; userId: string }[] = [];
   const sql = (q: string, ...p: unknown[]) => sqlite.prepare(q).all(...norm(p)) as any[];
-  return { env: env as Env, sqlite, sql, inbound, outbox, files, broadcasts, workflowEvents };
+  return { env: env as Env, sqlite, sql, inbound, outbox, files, broadcasts, workflowEvents, closedUsers };
 }
 
 // Fake Bot API. Each call is recorded; `respond` decides the answer per method.

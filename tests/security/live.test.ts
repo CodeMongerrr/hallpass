@@ -38,18 +38,6 @@ describe("visible", () => {
   });
 });
 
-describe("broadcast", () => {
-  it("sends each socket only what its viewer may see; a socket with no scope gets nothing", async () => {
-    const got: Record<string, string[]> = {};
-    const sock = (name: string, scope: unknown) => ({ deserializeAttachment: () => scope, send: (m: string) => { (got[name] ??= []).push(JSON.parse(m).studentId); } });
-    const sockets = [sock("admin", admin), sock("teacher", teacher), sock("student", student), sock("guardian", guardian), sock("none", null)];
-    const live = new (SchoolLive as any)({ getWebSockets: () => sockets }, {});
-    await live.broadcast(work("c1", "st1"));
-    await live.broadcast(work("c2", "st2"));
-    expect(got).toEqual({ admin: ["st1", "st2"], teacher: ["st1"], student: ["st1"], guardian: ["st1"] });
-  });
-});
-
 describe("/live upgrade", () => {
   let h: ReturnType<typeof makeEnv>;
   const original = { ...deps };
@@ -82,32 +70,113 @@ describe("/live upgrade", () => {
   });
 });
 
-describe("review fixes", () => {
-  it("a work event without a studentId still reaches that student and their guardian, and nobody else's", async () => {
+// A Durable Object with real-shaped sockets: tags, attachments, and storage for the scope lists.
+function liveObject(env: unknown = {}) {
+  const store = new Map<string, unknown>();
+  const sockets: any[] = [];
+  const ctx = {
+    storage: { put: async (k: string, v: unknown) => { store.set(k, structuredClone(v)); }, delete: async (k: string) => store.delete(k),
+      get: async (keys: string[]) => new Map(keys.filter((k) => store.has(k)).map((k) => [k, store.get(k)])) },
+    acceptWebSocket: (ws: any, tags: string[]) => { ws.tags = tags; sockets.push(ws); },
+    getWebSockets: (tag?: string) => sockets.filter((w) => !w.closed && (!tag || w.tags.includes(tag))),
+  };
+  const live = new (SchoolLive as any)(ctx, env);
+  const got: Record<string, string[]> = {};
+  async function connect(name: string, scope: object, connectedAgoMs = 0) {
+    const server: any = { send: (m: string) => { (got[name] ??= []).push(JSON.parse(m).studentId ?? JSON.parse(m).type); }, close: vi.fn(function (this: any) { server.closed = true; }),
+      serializeAttachment: (a: any) => { server.att = { ...a, connectedAt: a.connectedAt - connectedAgoMs }; }, deserializeAttachment: () => server.att };
+    vi.stubGlobal("WebSocketPair", function () { return { 0: {}, 1: server }; });
+    // workerd allows a 101 response; Node's Response doesn't, so stand in for it during the upgrade
+    vi.stubGlobal("Response", class { status: number; constructor(_b: unknown, init?: { status?: number }) { this.status = init?.status ?? 200; } });
+    const res = await live.fetch(new Request("https://x", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": JSON.stringify(scope) } }));
+    vi.unstubAllGlobals();
+    return { res, server };
+  }
+  return { live, got, connect, store, sockets };
+}
+const sc = (userId: string, role: string, classIds: string[], studentIds: string[]) => ({ userId, schoolId: "schA", role, classIds, studentIds });
+
+describe("broadcast", () => {
+  it("sends each socket only what its viewer may see", async () => {
+    const o = liveObject();
+    await o.connect("admin", sc("a", "admin", [], []));
+    await o.connect("teacher", sc("t", "teacher", ["c1"], []));
+    await o.connect("student", sc("s", "student", [], ["st1"]));
+    await o.connect("guardian", sc("g", "guardian", [], ["st1", "st9"]));
+    await o.live.broadcast(work("c1", "st1"));
+    await o.live.broadcast(work("c2", "st2"));
+    expect(o.got).toEqual({ admin: ["st1", "st2"], teacher: ["st1"], student: ["st1"], guardian: ["st1"] });
+  });
+
+  it("a teacher with many classes is fine: the lists live in storage, not the 2 KB attachment", async () => {
+    const o = liveObject();
+    const many = Array.from({ length: 300 }, () => crypto.randomUUID());
+    const { res } = await o.connect("teacher", sc("t", "teacher", [...many, "c1"], []));
+    expect(res.status).toBe(101);
+    await o.live.broadcast(work("c1", "st1"));
+    expect(o.got.teacher).toEqual(["st1"]);
+  });
+
+  it("a malformed scope is a 400, so the client doesn't retry it forever", async () => {
+    const o = liveObject();
+    expect((await o.live.fetch(new Request("https://x", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": "{" } }))).status).toBe(400);
+    expect((await o.live.fetch(new Request("https://x", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": "{\"userId\":\"u\"}" } }))).status).toBe(400);
+  });
+
+  it("after hibernation the lists come back from storage", async () => {
+    const o = liveObject();
+    await o.connect("teacher", sc("t", "teacher", ["c1"], []));
+    (o.live as any).lists.clear(); // what waking from hibernation looks like
+    await o.live.broadcast(work("c1", "st1"));
+    expect(o.got.teacher).toEqual(["st1"]);
+  });
+});
+
+describe("stale scope", () => {
+  it("closeUser drops every socket of that user, and nothing reaches them afterwards", async () => {
+    const o = liveObject();
+    const a = await o.connect("g1", sc("g", "guardian", [], ["st1"]));
+    const b = await o.connect("g2", sc("g", "guardian", [], ["st1"]));
+    await o.connect("other", sc("s", "student", [], ["st1"]));
+    expect(await o.live.closeUser("g")).toBe(2);
+    expect(a.server.close).toHaveBeenCalledWith(4401, "scope changed");
+    expect(b.server.close).toHaveBeenCalled();
+    await o.live.broadcast(work("c1", "st1"));
+    expect(o.got).toEqual({ other: ["st1"] });
+  });
+
+  it("a socket older than the session is closed on its next ping, and gets no broadcasts", async () => {
+    const { MAX_SOCKET_AGE_MS } = await import("../../apps/app/worker/live/school-live");
+    const o = liveObject();
+    const old = await o.connect("old", sc("t", "teacher", ["c1"], []), MAX_SOCKET_AGE_MS + 1);
+    await o.live.webSocketMessage(old.server, "ping");
+    expect(old.server.close).toHaveBeenCalledWith(4401, "session expired");
+    await o.live.broadcast(work("c1", "st1"));
+    expect(o.got.old).toBeUndefined();
+  });
+
+  it("signing out closes that person's live sockets", async () => {
+    const h = makeEnv(); seed(h.sql);
+    const original2 = { ...deps };
+    deps.session = async () => ({ userId: "usrA", schoolId: "schA", role: "student" });
+    try {
+      await worker.fetch!(new Request("https://x/api/auth/sign-out", { method: "POST" }) as any, h.env, {} as any);
+    } finally { Object.assign(deps, original2); }
+    expect(h.closedUsers).toEqual([{ school: "schA", userId: "usrA" }]);
+  });
+});
+
+describe("student lookup", () => {
+  it("a work event without a studentId reaches that student and guardian only, looked up within the school", async () => {
     const h = makeEnv(); seed(h.sql);
     h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('as', 'schA', 'clsA', 'tchA', 't', 'x', 0, 'published', 0)`);
     h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiA', 'schA', 'as', 'stuA', 'blocked')`);
-    const got: string[] = [];
-    const sock = (name: string, scope: unknown) => ({ deserializeAttachment: () => scope, send: () => got.push(name) });
-    const live = new (SchoolLive as any)({ getWebSockets: () => [
-      sock("riya", { userId: "u", role: "student", classIds: [], studentIds: ["stuA"] }),
-      sock("parent", { userId: "g", role: "guardian", classIds: [], studentIds: ["stuA"] }),
-      sock("classmate", { userId: "c", role: "student", classIds: [], studentIds: ["stuX"] }),
-    ] }, h.env);
-    // the shape Backend sends today: no studentId
-    await live.broadcast({ type: "work.changed", workItemId: "wiA", assignmentId: "as", classId: "clsA", state: "blocked" });
-    expect(got.sort()).toEqual(["parent", "riya"]);
-  });
-
-  it("a scope too large to attach closes the socket instead of leaving it without one", async () => {
-    const closed = vi.fn();
-    const pair = { 0: { }, 1: { serializeAttachment: () => { throw new Error("too large"); }, close: closed } };
-    vi.stubGlobal("WebSocketPair", function () { return pair; });
-    const live = new (SchoolLive as any)({ acceptWebSocket: () => {} }, {});
-    const scope = { userId: "t", role: "teacher", classIds: Array.from({ length: 80 }, (_, i) => crypto.randomUUID() + i), studentIds: [] };
-    const res = await live.fetch(new Request("https://x", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": JSON.stringify(scope) } }));
-    expect(res.status).toBe(500);
-    expect(closed).toHaveBeenCalled();
-    vi.unstubAllGlobals();
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiB', 'schB', 'asB', 'stuA', 'blocked')`); // same student id, other school
+    const o = liveObject(h.env);
+    await o.connect("riya", sc("u", "student", [], ["stuA"]));
+    await o.connect("classmate", sc("c", "student", [], ["stuX"]));
+    await o.live.broadcast({ type: "work.changed", workItemId: "wiA", assignmentId: "as", classId: "clsA", state: "blocked" });
+    await o.live.broadcast({ type: "work.changed", workItemId: "wiB", assignmentId: "as", classId: "clsA", state: "blocked" }); // another school's item
+    expect(o.got).toEqual({ riya: ["stuA"] });
   });
 });

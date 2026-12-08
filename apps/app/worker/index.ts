@@ -7,7 +7,7 @@ import { personaOn } from "./channels/persona";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
 import { loadActor, processInbound, retryable } from "./channels/inbound";
-import type { LiveScope } from "./live/school-live";
+import { dropLiveUser, type LiveScope } from "./live/school-live";
 import { gatewayOn } from "./channels/discord-gateway";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
@@ -39,6 +39,13 @@ app.onError((e, c) => {
 });
 
 app.get("/api/health", (c) => c.json({ ok: true }));
+// Signing out also closes that person's live sockets, so a signed-out browser stops receiving at once. Done even
+// if sign-out itself fails: at worst a still-signed-in browser reconnects and gets its scope again.
+app.post("/api/auth/sign-out", async (c, next) => {
+  const s = await deps.session(c.req.raw, c.env).catch(() => null);
+  await next();
+  if (s) await dropLiveUser(c.env, s.schoolId, s.userId).catch(() => undefined);
+});
 app.route("/api", api);
 
 app.post("/webhooks/telegram", (c) => telegramWebhook(c.req.raw, c.env));
@@ -52,10 +59,9 @@ app.get("/live", async (c) => {
   // The viewer's scope travels to the Durable Object, which filters every broadcast by it. Built here from the
   // session and the database; any client-sent copy of these headers is overwritten.
   const a = await loadActor(c.env, s);
-  const scope: LiveScope = { userId: s.userId, role: s.role, classIds: a.classIds ?? [],
+  const scope: LiveScope = { userId: s.userId, schoolId: s.schoolId, role: s.role, classIds: a.classIds ?? [],
     studentIds: s.role === "student" ? (a.studentId ? [a.studentId] : []) : (a.childIds ?? []) };
   const headers = new Headers(c.req.raw.headers);
-  headers.set("X-Hallpass-User", s.userId);
   headers.set("X-Hallpass-Scope", JSON.stringify(scope));
   return c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(s.schoolId)).fetch(new Request(c.req.raw, { headers }));
 });
