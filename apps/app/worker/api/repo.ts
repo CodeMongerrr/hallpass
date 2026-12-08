@@ -8,7 +8,7 @@ import { previewDelivery, reminderSettings } from "../jobs/reminders";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { classKey, coverFacts, coverTemplate, insightEvidenceHash, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
+import { classKey, coverFacts, coverTemplate, insightEvidenceHash, insightInputFromEvidence, type InsightGroup, type TeachingInput, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -1677,6 +1677,34 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
     },
 
+    // #81: what a teaching draft is made from: one group of the stored insight, with only the records still behind it
+    // (a removed doubt or one this teacher can no longer see is never used). Drafts are text for the teacher; nothing is sent.
+    // seen: the insight version (evidenceHash) the teacher was looking at; group is a position in that version's list.
+    async teachingDraftInput(id: string, group: number, seen: string): Promise<{ input: Omit<TeachingInput, "kind">; stale: boolean }> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      const row = await db.query.assignmentInsights.findFirst({ where: and(eq(t.assignmentInsights.schoolId, S), eq(t.assignmentInsights.assignmentId, id)) });
+      const g = (row?.payload as { groups?: InsightGroup[] } | undefined)?.groups?.[group];
+      if (!row || !g) throw new NotFoundError("insight group");
+      if (row.evidenceHash !== seen) throw new ConflictError("the summary was refreshed; reload to see the current groups");
+      const current = await evidenceFor(a);
+      const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+      const evidence = insightInputFromEvidence({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items: current.items }).evidence;
+      const live = new Set(evidence.map((e) => e.id));
+      const ids = g.evidenceIds.filter((e) => live.has(e));
+      if (!ids.length) throw new ConflictError("the records behind this group have changed; wait for the summary to refresh");
+      const onRoster = new Set(roster.map((r) => r.id));
+      const withRecord = new Set(evidence.filter((e) => ids.includes(e.id)).map((e) => e.studentId));
+      return {
+        input: { assignmentTitle: a.title, subject: a.subject ?? undefined, roster, evidence: evidence.filter((e) => ids.includes(e.id)),
+          group: { ...g, evidenceIds: ids, students: g.students.filter((x) => onRoster.has(x.id) && withRecord.has(x.id)) } },
+        stale: row.evidenceHash !== current.evidenceHash,
+      };
+    },
+    async recordTeachingDraft(id: string, detail: { kind: string; group: number; source: string; uncertain: boolean }) {
+      await audit("insight.draft", "assignment", id, "ok", detail);
+    },
+
     // ===== briefs =====
     async createBrief(r: T.CreateBriefReq): Promise<T.Brief> {
       await getClass(r.classId, "assignment.create");
@@ -2192,6 +2220,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async myDay(date: string): Promise<T.DayChanges> {
       checkDate(date);
+      if (actor.role === "student") return studentDay(date);
       if (actor.role !== "teacher" && actor.role !== "coordinator" && actor.role !== "admin") await guard("cover.request", {});
       const me = actor.userId, wd = weekdayOf(date);
       const slots = await slotsFor();
@@ -2261,6 +2290,33 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         acceptedAt: after.acceptedAt?.toISOString() ?? null, declinedBy: r.accept ? [] : [actor.userId], candidates: [], explanation: "" };
     },
   };
+
+  /** A student's day: cover and room moves for their own class's periods only. Who is away is never named. */
+  async function studentDay(date: string): Promise<T.DayChanges> {
+    const st = actor.studentId ? await db.query.students.findFirst({ where: and(eq(t.students.schoolId, S), eq(t.students.id, actor.studentId)) }) : undefined;
+    if (!st) return { date, changes: [], notesToShare: 0 };
+    const wd = weekdayOf(date);
+    const slots = (await slotsFor()).filter((x) => x.classId === st.classId && x.weekday === wd);
+    if (!slots.length) return { date, changes: [], notesToShare: 0 };
+    const ids = slots.map((x) => x.id);
+    const covers = await db.select().from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.date, date), inArray(t.coverRequests.slotId, ids), inArray(t.coverRequests.state, ["open", "proposed", "assigned"])));
+    const moves = await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, date), inArray(t.roomChanges.slotId, ids)));
+    const userIds = covers.map((c) => c.coverTeacherId).filter((x): x is string => !!x);
+    const names = new Map(userIds.length ? (await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, userIds)))).map((u) => [u.id, u.name]) : []);
+    const roomIds = [...new Set([...slots.map((x) => x.roomId), ...moves.map((m) => m.roomId)].filter(Boolean) as string[])];
+    const rooms = new Map(roomIds.length ? (await db.select({ id: t.rooms.id, name: t.rooms.name }).from(t.rooms).where(and(eq(t.rooms.schoolId, S), inArray(t.rooms.id, roomIds)))).map((r) => [r.id, r.name]) : []);
+    const when = async (id: string) => (await db.select({ at: t.auditEvents.at }).from(t.auditEvents)
+      .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, "cover.assign"), eq(t.auditEvents.resourceKind, "cover_request"), eq(t.auditEvents.resourceId, id), eq(t.auditEvents.outcome, "ok")))
+      .orderBy(desc(t.auditEvents.at)).limit(1))[0]?.at.toISOString() ?? null;
+    const changes: T.DayChange[] = [];
+    for (const x of slots) {
+      const moved = moves.find((m) => m.slotId === x.id), c = covers.find((y) => y.slotId === x.id);
+      const base = { slotId: x.id, start: x.start, end: x.end, className: null, subject: x.subject, roomName: rooms.get(moved?.roomId ?? x.roomId) ?? null, coverRequestId: null, accepted: null };
+      if (c) changes.push({ ...base, kind: c.state === "assigned" ? "covered" : "not_covered", otherTeacher: c.state === "assigned" && c.coverTeacherId ? names.get(c.coverTeacherId) ?? null : null, publishedAt: c.state === "assigned" ? await when(c.id) : null });
+      else if (moved) changes.push({ ...base, kind: "room", otherTeacher: null, publishedAt: moved.createdAt.toISOString() });
+    }
+    return { date, changes: changes.sort((a, b) => a.start.localeCompare(b.start)), notesToShare: 0 };
+  }
 
   async function checkTarget(classId: string, tg: T.Target) {
     if (tg.kind === "class" && tg.id !== classId) throw new ValidationError("class target must be the assignment's class");

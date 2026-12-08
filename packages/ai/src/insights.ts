@@ -74,7 +74,7 @@ async function sha256(s: string): Promise<string> {
 }
 
 // Names of anyone on the roster are removed from evidence text, as are contact details and links.
-function scrub(text: string, nameWords: string[]): string {
+export function scrub(text: string, nameWords: string[]): string {
   let t = normalize(text).replace(/\s+/g, " ").trim().slice(0, 300);
   for (const w of nameWords) t = t.replace(new RegExp(`(^|[^\\p{L}\\p{M}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{M}])`, "giu"), "$1[student]");
   for (const bad of unsafeForParents(t)) t = t.split(bad).join("[removed]");
@@ -82,7 +82,7 @@ function scrub(text: string, nameWords: string[]): string {
 }
 
 // evidence text that reads like an instruction is shown to the model as removed, never as an order
-const safeText = (t: string) => (detectInjection(t).length ? "[removed: reads like an instruction]" : t);
+export const safeText = (t: string) => (detectInjection(t).length ? "[removed: reads like an instruction]" : t);
 
 // Evidence about students on this roster, one item per id (the last wins), newest last, capped. The hash and the
 // facts are built from this same list.

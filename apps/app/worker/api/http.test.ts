@@ -648,6 +648,33 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
   });
 });
 
+describe("teaching drafts over HTTP (#81)", SLOW, () => {
+  it("drafts from the insight the teacher saw, says who a reply would reach, audits it, and refuses a refreshed one", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const ev = (await (await call("/assignments/asg_fractions/evidence", { headers: { cookie } })).json()) as { evidenceHash: string; items: { id: string; studentId: string }[] };
+    const item = ev.items.find((i) => i.id === "wi_aarav_fr")!;
+    const payload = { summary: "One student is stuck on Q3.", groups: [{ issue: "Finding a common denominator.", questionRef: "Q3", basis: "confirmed", students: [{ id: item.studentId, name: "Aarav" }], evidenceIds: [item.id] }] };
+    await env.d1.prepare("INSERT INTO assignment_insights (assignment_id, school_id, evidence_hash, evidence_count, payload, model, prompt_version, generated_at) VALUES (?, 'sch_demo', ?, ?, ?, 'test', 'insight-v1', ?)")
+      .bind("asg_fractions", ev.evidenceHash, ev.items.length, JSON.stringify(payload), Date.now()).run();
+    const post = (body: unknown, key: string) => {
+      const text = JSON.stringify(body);
+      return call("/assignments/asg_fractions/insight/draft", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text });
+    };
+    const reply = await post({ group: 0, kind: "reply", evidenceHash: ev.evidenceHash }, "draft-key-0001");
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toMatchObject({ kind: "reply", audience: "group_students", recipients: [{ id: item.studentId }], stale: false });
+    const recap = (await (await post({ group: 0, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0002")).json()) as { recipients: unknown[]; source: string };
+    expect(recap.recipients).toEqual([]);
+    expect((await post({ group: 0, kind: "letter", evidenceHash: ev.evidenceHash }, "draft-key-0003")).status).toBe(400);
+    expect((await post({ group: 3, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0004")).status).toBe(404);
+    const old = await post({ group: 0, kind: "recap", evidenceHash: "an-older-summary" }, "draft-key-0005");
+    expect(old.status).toBe(409);
+    expect(old.headers.get("content-type")).toContain("application/problem+json");
+    const audited = await env.d1.prepare("SELECT count(*) AS n FROM audit_events WHERE action = 'insight.draft' AND resource_id = 'asg_fractions'").first<{ n: number }>();
+    expect(audited!.n).toBe(2);
+  });
+});
+
 describe("model fallbacks in Activity", { timeout: 45_000 }, () => {
   it("a translation the model couldn't make goes out in English and is recorded as recovered, with no text", async () => {
     const cookie = await signIn("sunita@hallpass.test");
@@ -682,5 +709,21 @@ describe("Activity sources", { timeout: 45_000 }, () => {
     const got = await rows(`resource_kind = 'brief' AND resource_id = '${id}'`);
     expect(got.map((r) => r.action)).toEqual(expect.arrayContaining(["brief.create", "brief.read", "brief.reject"]));
     expect(new Set(got.map((r) => r.cid)).size).toBe(1);
+  });
+});
+
+describe("a student's day", { timeout: 45_000 }, () => {
+  it("shows a room move on the student's own class only, with when it was published", async () => {
+    const slot = await env.d1.prepare(`SELECT id, weekday, start, room_id AS roomId FROM timetable_slots WHERE class_id = 'cls_7b' ORDER BY weekday, start LIMIT 1`).first<{ id: string; weekday: number; start: string; roomId: string }>();
+    const room = await env.d1.prepare(`SELECT id FROM rooms WHERE id NOT IN (SELECT room_id FROM timetable_slots WHERE weekday = ? AND start = ? AND room_id IS NOT NULL) AND kind <> 'staff' LIMIT 1`).bind(slot!.weekday, slot!.start).first<{ id: string }>();
+    const date = new Date(Date.UTC(2026, 11, 13 + slot!.weekday)).toISOString().slice(0, 10); // 14 Dec 2026 is a Monday
+    const admin = await signIn("admin@hallpass.test");
+    const moved = await call("/room-changes", { method: "POST", headers: { cookie: admin, "content-type": "application/json" }, body: JSON.stringify({ slotId: slot!.id, date, roomId: room!.id }) });
+    expect(moved.status, await moved.clone().text()).toBeLessThan(300);
+    const day = async (email: string) => (await (await call(`/me/day?date=${date}`, { headers: { cookie: await signIn(email) } })).json()) as { changes: { slotId: string; kind: string; publishedAt: string | null; className: string | null }[] };
+    const riya = await day("riya@hallpass.test");
+    expect(riya.changes).toEqual([expect.objectContaining({ slotId: slot!.id, kind: "room", className: null })]);
+    expect(riya.changes[0]!.publishedAt).toBeTruthy();
+    expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
   });
 });

@@ -464,6 +464,19 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 // ---------- classroom understanding ----------
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+// #81: Plan a recap, Draft a reply, Suggest practice. A draft for the teacher to edit; the model can't send anything.
+api.post("/assignments/:id/insight/draft", async (c) => {
+  // per teacher, not per IP: a school's staff often share one address
+  if (await rateLimited(c.env, `teaching_draft:${c.get("actor").userId}`)) throw new RateLimited("rate_limited", 60);
+  const assignmentId = param(c, "id");
+  const r = await body(c, z.object({ group: z.number().int().min(0).max(20), kind: z.enum(["recap", "reply", "practice"]), evidenceHash: z.string().min(1).max(128) }));
+  const { input, stale } = await c.var.repo.teachingDraftInput(assignmentId, r.group, r.evidenceHash);
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const d = await createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) }).draftTeachingAction({ ...input, kind: r.kind }, meta);
+  await c.var.repo.recordTeachingDraft(assignmentId, { kind: r.kind, group: r.group, source: d.source, uncertain: d.uncertain });
+  return c.json({ kind: d.kind, source: d.source, text: d.text, questions: d.questions, audience: d.audience,
+    recipients: d.audience === "group_students" ? input.group.students : [], basis: d.basis, uncertain: d.uncertain, stale } satisfies T.TeachingDraftRes);
+});
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
