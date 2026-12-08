@@ -86,7 +86,8 @@ export const assignmentTargets = sqliteTable("assignment_targets", {
 export const workItems = sqliteTable("work_items", {
   id: id(), schoolId: schoolId(), assignmentId: text("assignment_id").notNull(), studentId: text("student_id").notNull(),
   state: text("state", { enum: ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"] }).notNull().default("assigned"),
-  blockedReason: text("blocked_reason"),
+  blockedReason: text("blocked_reason"), // read-only for old rows; new blocks point at a doubt
+  blockedDoubtId: text("blocked_doubt_id"),
   lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }),
 }, (t) => [uniqueIndex("wi_pk").on(t.assignmentId, t.studentId)]);
 
@@ -221,4 +222,26 @@ export const attendance = sqliteTable("attendance", {
   uniqueIndex("att_one_successor").on(t.supersedesId),
   uniqueIndex("att_one_first").on(t.schoolId, t.subjectKind, t.subjectId, t.date).where(sql`supersedes_id is null`),
 ]);
+
+// A student's doubt: one record that every view (student home, assignment, teacher inbox, chat) reads.
+export const doubts = sqliteTable("doubts", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), studentId: text("student_id").notNull(),
+  assignmentId: text("assignment_id"), questionRef: text("question_ref"), documentId: text("document_id"), chapterRef: text("chapter_ref"),
+  state: text("state", { enum: ["open", "acknowledged", "answered", "scheduled", "resolved"] }).notNull().default("open"),
+  scheduledFor: text("scheduled_for"), scheduledLessonId: text("scheduled_lesson_id"), groupId: text("group_id"),
+  createdAt: createdAt(), updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [index("doubts_class_state").on(t.schoolId, t.classId, t.state), index("doubts_student").on(t.schoolId, t.studentId)]);
+
+export const doubtMessages = sqliteTable("doubt_messages", {
+  id: id(), schoolId: schoolId(), doubtId: text("doubt_id").notNull(), authorId: text("author_id").notNull(),
+  body: text("body").notNull(), fileKey: text("file_key"),
+  internal: integer("internal", { mode: "boolean" }).notNull().default(false), // teachers' notes, never shown to the student
+  createdAt: createdAt(),
+}, (t) => [index("dm_doubt").on(t.doubtId)]);
+
+// Related doubts a teacher grouped, usually on one assignment.
+export const doubtGroups = sqliteTable("doubt_groups", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), assignmentId: text("assignment_id"),
+  title: text("title").notNull(), createdAt: createdAt(),
+});
 

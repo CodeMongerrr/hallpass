@@ -36,6 +36,15 @@ type Batch = [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
 const batch = (db: DB, items: BatchItem<"sqlite">[]) => db.batch(items as unknown as Batch);
 const WORK_STATES: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const MAX_UPLOAD = 20 * 1024 * 1024;
+// Doubt lifecycle. "answer" happens on a teacher's reply; the others are explicit transitions.
+type DoubtStep = T.DoubtEvent | "answer";
+const DOUBT: Record<T.DoubtState, Partial<Record<DoubtStep, T.DoubtState>>> = {
+  open: { acknowledge: "acknowledged", answer: "answered", schedule: "scheduled", resolve: "resolved" },
+  acknowledged: { answer: "answered", schedule: "scheduled", resolve: "resolved" },
+  answered: { schedule: "scheduled", resolve: "resolved", reopen: "open" },
+  scheduled: { answer: "answered", resolve: "resolved" },
+  resolved: { reopen: "open" },
+};
 
 // INSERT ... SELECT <values> WHERE changes() = 1. Chained after a guarded UPDATE inside one batch, the row only
 // lands if the statement before it touched exactly one row, so a lost race writes nothing at all.
@@ -361,11 +370,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
   }
 
   // Guarded state change + audit in one batch. Throws Conflict if someone else moved it first.
-  async function moveWork(w: Awaited<ReturnType<typeof getWork>>, event: WorkEvent, action: Action, extra: { blockedReason?: string | null } = {}, then: (db: DB) => BatchItem<"sqlite">[] = () => []) {
+  async function moveWork(w: Awaited<ReturnType<typeof getWork>>, event: WorkEvent, action: Action, extra: { blockedReason?: string | null; blockedDoubtId?: string | null } = {}, then: (db: DB) => BatchItem<"sqlite">[] = () => []) {
     let to: WorkState;
     try { to = next(WORK, w.w.state, event); } catch { await audit(action, "work_item", w.w.id, "denied", { reason: "illegal_transition", from: w.w.state, event }); throw new ConflictError(`cannot ${event} from ${w.w.state}`); }
     const res = await batch(db, [
-      db.update(t.workItems).set({ state: to, lastActivityAt: now(), blockedReason: to === "blocked" ? (extra.blockedReason ?? null) : null })
+      db.update(t.workItems).set({ state: to, lastActivityAt: now(), blockedReason: to === "blocked" ? (extra.blockedReason ?? null) : null, blockedDoubtId: to === "blocked" ? (extra.blockedDoubtId ?? null) : null })
         .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.id, w.w.id), eq(t.workItems.state, w.w.state))),
       insertIfChanged(db, t.auditEvents, auditRow(action, "work_item", w.w.id, "ok", { event, from: w.w.state, to })),
       ...then(db),
@@ -460,6 +469,41 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     else await guard(action, {});
     const gradeTeachers = gradeClasses ? (gradeClasses.length ? (await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), inArray(t.teacherClasses.classId, gradeClasses)))).map((x) => x.t) : []) : null;
     return and(base, cond, gradeTeachers ? inArray(t.attendance.subjectId, gradeTeachers.length ? gradeTeachers : ["-"]) : undefined)!;
+  }
+
+  // ----- doubts -----
+  const getDoubtRow = async (id: string, action: string) => found(await db.query.doubts.findFirst({ where: and(eq(t.doubts.schoolId, S), eq(t.doubts.id, id)) }), "doubt", id, action);
+  const isOwner = (d: { studentId: string }) => actor.role === "student" && actor.studentId === d.studentId;
+  async function doubtViews(rows: (typeof t.doubts.$inferSelect)[]): Promise<T.Doubt[]> {
+    if (!rows.length) return [];
+    const ids = rows.map((d) => d.id);
+    const hideInternal = actor.role === "student" || actor.role === "guardian";
+    const msgs = await db.select({ doubtId: t.doubtMessages.doubtId, body: t.doubtMessages.body, at: t.doubtMessages.createdAt }).from(t.doubtMessages)
+      .where(and(eq(t.doubtMessages.schoolId, S), inArray(t.doubtMessages.doubtId, ids), hideInternal ? eq(t.doubtMessages.internal, false) : undefined)).orderBy(asc(t.doubtMessages.createdAt));
+    const studs = await db.select({ id: t.students.id, name: t.students.name, userId: t.students.userId }).from(t.students)
+      .where(and(eq(t.students.schoolId, S), inArray(t.students.id, [...new Set(rows.map((d) => d.studentId))])));
+    const stud = new Map(studs.map((x) => [x.id, x]));
+    const aIds = [...new Set(rows.map((d) => d.assignmentId).filter((x): x is string => !!x))];
+    const titles = new Map(aIds.length ? (await db.select({ id: t.assignments.id, title: t.assignments.title }).from(t.assignments).where(and(eq(t.assignments.schoolId, S), inArray(t.assignments.id, aIds)))).map((a) => [a.id, a.title]) : []);
+    return rows.map((d) => {
+      const mine = msgs.filter((m) => m.doubtId === d.id);
+      return { id: d.id, classId: d.classId, studentId: d.studentId, studentName: stud.get(d.studentId)?.name ?? "", studentUserId: stud.get(d.studentId)?.userId ?? null, assignmentId: d.assignmentId, assignmentTitle: d.assignmentId ? (titles.get(d.assignmentId) ?? null) : null,
+        questionRef: d.questionRef, chapterRef: d.chapterRef, documentId: d.documentId, state: d.state, scheduledFor: d.scheduledFor, scheduledLessonId: d.scheduledLessonId, groupId: d.groupId,
+        createdAt: d.createdAt.toISOString(), updatedAt: d.updatedAt.toISOString(), lastMessage: mine.at(-1)?.body ?? null, messageCount: mine.length };
+    });
+  }
+  // Guarded state change for a doubt, audit row and any dependent rows in one batch; nothing lands on a lost race.
+  async function moveDoubt(d: typeof t.doubts.$inferSelect, event: DoubtStep, action: Action, set: Partial<typeof t.doubts.$inferInsert> = {}, then: BatchItem<"sqlite">[] = []) {
+    let to: T.DoubtState;
+    try { to = next(DOUBT, d.state, event); } catch { await audit(action, "doubt", d.id, "denied", { reason: "illegal_transition", from: d.state, event }); throw new ConflictError(`cannot ${event} from ${d.state}`); }
+    const res = await batch(db, [
+      db.update(t.doubts).set({ ...set, state: to, updatedAt: now() }).where(and(eq(t.doubts.schoolId, S), eq(t.doubts.id, d.id), eq(t.doubts.state, d.state))),
+      insertIfChanged(db, t.auditEvents, auditRow(action, "doubt", d.id, "ok", { event, from: d.state, to })),
+      ...then,
+    ]);
+    if (!changed(res[0])) throw new ConflictError("doubt changed, reload");
+    live({ type: "doubt.changed", doubtId: d.id, classId: d.classId, studentId: d.studentId, state: to });
+    return to;
   }
 
   const self = {
@@ -988,6 +1032,107 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async freeNow(at: Date) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");
+    },
+
+    // ===== doubts =====
+    // Students raise doubts (web or chat). On an assignment, their work item is blocked on the doubt in the same batch.
+    async createDoubt(r: T.CreateDoubtReq, source: "web" | "chat" = "web"): Promise<T.DoubtDetail> {
+      await guard("doubt.create", { studentId: actor.studentId });
+      const st = await getStudent(actor.studentId!, "doubt.create");
+      if (!r.body?.trim()) throw new ValidationError("body required");
+      const d = { id: uid(), schoolId: S, classId: st.classId, studentId: st.id, assignmentId: r.assignmentId ?? null, questionRef: r.questionRef?.slice(0, 120) ?? null,
+        chapterRef: r.chapterRef?.slice(0, 120) ?? null, documentId: r.documentId ?? null, state: "open" as const, createdAt: now(), updatedAt: now() };
+      const m = { id: uid(), schoolId: S, doubtId: d.id, authorId: actor.userId, body: r.body.slice(0, 4000), fileKey: null, internal: false, createdAt: now() };
+      const created = auditRow("doubt.create", "doubt", d.id, "ok", { source, assignment: !!r.assignmentId });
+      let w: Awaited<ReturnType<typeof getWork>> | undefined;
+      if (r.assignmentId) {
+        const wi = await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, r.assignmentId), eq(t.workItems.studentId, st.id)) });
+        if (!wi) throw new ValidationError("no work item for this assignment");
+        w = await getWork(wi.id, "doubt.create");
+        if (w.assignmentState !== "published") throw new ConflictError(`assignment is ${w.assignmentState}`);
+      }
+      if (w && WORK[w.w.state].stuck) {
+        await moveWork(w, "stuck", "work.report", { blockedDoubtId: d.id }, (x) => [insertIfChanged(x, t.doubts, d), insertIfChanged(x, t.doubtMessages, m), insertIfChanged(x, t.auditEvents, created)]);
+      } else {
+        await batch(db, [db.insert(t.doubts).values(d), db.insert(t.doubtMessages).values(m), db.insert(t.auditEvents).values(created)]);
+      }
+      live({ type: "doubt.changed", doubtId: d.id, classId: d.classId, studentId: d.studentId, state: "open" });
+      return self.getDoubt(d.id);
+    },
+    async listDoubts(q: { classId?: string; assignmentId?: string; state?: T.DoubtState; groupId?: string }): Promise<T.Doubt[]> {
+      let cond: SQL | undefined;
+      if (q.classId) { await getClass(q.classId, "doubt.view"); await guard("doubt.view", { classId: q.classId }, ["class", q.classId]); cond = eq(t.doubts.classId, q.classId); }
+      else if (actor.role === "admin") await guard("doubt.view", {});
+      else if (actor.role === "teacher" || actor.role === "coordinator") { if (!actor.classIds?.length) return []; cond = inArray(t.doubts.classId, actor.classIds); }
+      else if (actor.role === "student") { await guard("doubt.view", { studentId: actor.studentId }); cond = eq(t.doubts.studentId, actor.studentId!); }
+      else await guard("doubt.view", {});
+      const rows = await db.select().from(t.doubts).where(and(eq(t.doubts.schoolId, S), cond, q.assignmentId ? eq(t.doubts.assignmentId, q.assignmentId) : undefined,
+        q.state ? eq(t.doubts.state, q.state) : undefined, q.groupId ? eq(t.doubts.groupId, q.groupId) : undefined)).orderBy(desc(t.doubts.updatedAt)).limit(500);
+      return doubtViews(rows);
+    },
+    async getDoubt(id: string): Promise<T.DoubtDetail> {
+      const d = await getDoubtRow(id, "doubt.view");
+      await guard("doubt.view", { classId: d.classId, studentId: d.studentId }, ["doubt", id]);
+      const hideInternal = actor.role === "student";
+      const msgs = await db.select({ m: t.doubtMessages, role: t.users.role }).from(t.doubtMessages).leftJoin(t.users, and(eq(t.users.id, t.doubtMessages.authorId), eq(t.users.schoolId, S)))
+        .where(and(eq(t.doubtMessages.schoolId, S), eq(t.doubtMessages.doubtId, id), hideInternal ? eq(t.doubtMessages.internal, false) : undefined)).orderBy(asc(t.doubtMessages.createdAt));
+      return { ...(await doubtViews([d]))[0]!, messages: msgs.map(({ m, role }) => ({ id: m.id, authorId: m.authorId, authorRole: role ?? null, body: m.body, fileKey: m.fileKey, internal: m.internal, at: m.createdAt.toISOString() })) };
+    },
+    async replyDoubt(id: string, r: T.DoubtReplyReq): Promise<T.DoubtDetail> {
+      const d = await getDoubtRow(id, "doubt.respond");
+      if (!r.body?.trim()) throw new ValidationError("body required");
+      const asStudent = isOwner(d);
+      if (asStudent) await guard("doubt.create", { studentId: d.studentId }, ["doubt", id]);
+      else await guard("doubt.respond", { classId: d.classId }, ["doubt", id]);
+      const internal = !asStudent && !!r.internal;
+      const m = { id: uid(), schoolId: S, doubtId: id, authorId: actor.userId, body: r.body.slice(0, 4000), fileKey: null, internal, createdAt: now() };
+      const step: DoubtStep | null = asStudent ? (d.state === "answered" ? "reopen" : null) : (!internal && d.state !== "answered" && d.state !== "resolved" ? "answer" : null);
+      if (step) await moveDoubt(d, step, asStudent ? "doubt.create" : "doubt.respond", {}, [insertIfChanged(db, t.doubtMessages, m)]);
+      else {
+        await batch(db, [db.insert(t.doubtMessages).values(m), db.update(t.doubts).set({ updatedAt: now() }).where(and(eq(t.doubts.schoolId, S), eq(t.doubts.id, id))),
+          audit(asStudent ? "doubt.create" : "doubt.respond", "doubt", id, "ok", { event: "message", internal })]);
+        live({ type: "doubt.changed", doubtId: id, classId: d.classId, studentId: d.studentId, state: d.state });
+      }
+      return self.getDoubt(id);
+    },
+    async transitionDoubt(id: string, r: T.DoubtTransitionReq): Promise<T.DoubtDetail> {
+      const d = await getDoubtRow(id, "doubt.respond");
+      const owner = isOwner(d);
+      if (r.event === "reopen" || (r.event === "resolve" && owner)) {
+        if (!owner) { await audit("doubt.respond", "doubt", id, "denied", { reason: "not_self", event: r.event }); throw new ForbiddenError("not_self"); }
+        await guard("doubt.create", { studentId: d.studentId }, ["doubt", id]);
+      } else await guard(r.event === "schedule" ? "doubt.schedule" : "doubt.respond", { classId: d.classId }, ["doubt", id]);
+      const set: Partial<typeof t.doubts.$inferInsert> = {};
+      if (r.event === "schedule") {
+        if (!r.scheduledFor && !r.lessonId) throw new ValidationError("scheduledFor or lessonId required");
+        set.scheduledFor = r.scheduledFor ? checkDate(r.scheduledFor) : null;
+        set.scheduledLessonId = r.lessonId ?? null;
+      }
+      const action: Action = owner ? "doubt.create" : r.event === "schedule" ? "doubt.schedule" : "doubt.respond";
+      // Resolving frees the work item this doubt blocked; the update only applies if the doubt really is resolved.
+      const then = r.event === "resolve" ? [
+        db.update(t.workItems).set({ state: "in_progress", blockedDoubtId: null, lastActivityAt: now() })
+          .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.blockedDoubtId, id), eq(t.workItems.state, "blocked"), sql`exists (select 1 from doubts where id = ${id} and state = 'resolved')`)),
+      ] : [];
+      await moveDoubt(d, r.event, action, set, then);
+      if (r.event === "resolve") {
+        const wi = await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, d.assignmentId ?? "-"), eq(t.workItems.studentId, d.studentId)) });
+        if (wi?.state === "in_progress") live({ type: "work.changed", workItemId: wi.id, assignmentId: wi.assignmentId, classId: d.classId, state: "in_progress" });
+      }
+      return self.getDoubt(id);
+    },
+    async groupDoubts(r: T.DoubtGroupReq): Promise<{ id: string }> {
+      if (!r.doubtIds.length) throw new ValidationError("doubtIds required");
+      const rows = await db.select().from(t.doubts).where(and(eq(t.doubts.schoolId, S), inArray(t.doubts.id, r.doubtIds)));
+      if (rows.length !== new Set(r.doubtIds).size) { await audit("doubt.group", "doubt", null, "denied", { reason: "not_found" }); throw new NotFoundError("doubt"); }
+      const classes = new Set(rows.map((d) => d.classId));
+      if (classes.size !== 1) throw new ValidationError("doubts must be from one class");
+      const classId = rows[0]!.classId;
+      await guard("doubt.group", { classId }, ["class", classId]);
+      const g = { id: uid(), schoolId: S, classId, assignmentId: r.assignmentId ?? null, title: r.title.trim().slice(0, 120), createdAt: now() };
+      await batch(db, [db.insert(t.doubtGroups).values(g), db.update(t.doubts).set({ groupId: g.id, updatedAt: now() }).where(and(eq(t.doubts.schoolId, S), inArray(t.doubts.id, r.doubtIds))),
+        audit("doubt.group", "doubt_group", g.id, "ok", { doubts: rows.length })]);
+      return { id: g.id };
     },
 
     // ===== attendance =====
