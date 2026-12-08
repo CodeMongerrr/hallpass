@@ -80,10 +80,18 @@ export type Teacher = { id: string; name: string; email: string | null };
 export type RosterRow = { name: string; guardianName?: string; guardianPhone?: string };
 // POST /api/classes/:id/roster/preview { rows } -> RosterPreviewRow[]
 export type RosterPreviewReq = { rows: RosterRow[] };
-export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string } };
+export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
 export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
+export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
+export type RosterTable = {
+  label: string; columns: string[]; guesses: (RosterColumn | null)[];
+  rows: { cells: string[]; source: string; unclear?: boolean }[];
+  fromImage?: boolean;
+};
+export type RosterReviewRow = RosterRow & { className?: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };
@@ -177,6 +185,10 @@ export type TimetableSlot = { id: string; teacherId: string; classId: string | n
 //   teacher_email,class,room,subject,weekday,start,end   (weekday 1=Mon, times HH:MM)
 //   -> TimetableImportRes. replace=true clears that teacher's slots first.
 export type TimetableImportRes = { imported: number; errors: { line: number; message: string }[] };
+export type SchedulePeriod = Pick<TimetableSlot, "id" | "weekday" | "start" | "end"> & {
+  teacher: { id: string; name: string }; subject: string | null; className: string | null; roomName: string | null;
+};
+export type SchoolSchedule = { periods: SchedulePeriod[] };
 
 export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown";
 export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
@@ -270,6 +282,12 @@ export type CreateDoubtReq = { assignmentId?: string; questionRef?: string; chap
 // POST /api/doubts/:id/messages { body, internal? } -> DoubtDetail
 //   A teacher's reply (not internal) marks it answered; a student's reply on an answered doubt reopens it.
 export type DoubtReplyReq = { body: string; internal?: boolean };
+// POST /api/doubts/transcribe  multipart `file` (WebM, MP4, OGG or MP3, up to 5 MB), students only, rate limited
+//   -> { text }; nothing is stored. A failed transcription is a 502 and the student types instead.
+export type TranscribeRes = { text: string };
+// GET /api/doubts/:id/similar  staff who can see the doubt -> up to 5 earlier questions from the same class that read
+//   alike, as citations: the question's own words and its thread id. A suggestion only; the teacher decides.
+export type SimilarDoubt = { id: string; question: string; questionRef: string | null; assignmentTitle: string | null; state: DoubtState; createdAt: string };
 // POST /api/doubts/:id/transition -> DoubtDetail
 //   acknowledge, schedule (needs scheduledFor YYYY-MM-DD or lessonId) and resolve: teacher of the class.
 //   resolve and reopen: also the student who asked. Resolving unblocks the work item it blocked.
@@ -324,6 +342,38 @@ export type ExtractSection = { id: number; heading: string; chars: number };
 export type DocumentExtract = { documentId: string; sha256: string; extractorVersion: string; cached: boolean; sections: ExtractSection[] };
 // GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
 export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
+
+// ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
+// States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use
+// the manual editor; transient: retry); rejected; expired (untouched for 14 days). All routes: the class's teacher
+// or an admin (assignment.create).
+export type BriefState = "reading" | "needs_input" | "ready" | "published" | "failed" | "rejected" | "expired";
+export type BriefField = "title" | "subject" | "dueAt" | "instructions";
+export type BriefQuestion = { field: string; reason: string; question: string; quote?: string; answered: boolean };
+export type Brief = {
+  id: string; classId: string; authorId: string; documentId: string | null; hasPastedText: boolean;
+  state: BriefState; failure: "unreadable" | "transient" | null;
+  // per field: what the model read (with its source quote) and what the teacher set; publish uses value ?? suggested
+  fields: Record<BriefField, { suggested: unknown; confidence: number | null; sourceQuote: string | null; value: unknown | null }>;
+  questions: BriefQuestion[]; // open ones block publishing
+  warnings: string[]; // instruction-like text found in the document: shown, never acted on
+  timezone: string; // dueAt is shown and confirmed in this school time zone
+  version: number; assignmentId: string | null; createdAt: string; updatedAt: string;
+};
+// POST /api/briefs { classId, documentId? | text? } -> Brief (reading; the read runs in the background)
+//   documentId from POST /api/classes/:id/documents (PDF, DOCX, photo); text for a pasted brief (max 20,000 chars).
+export type CreateBriefReq = { classId: string; documentId?: string; text?: string };
+// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief & { source }
+//   source: the brief's text (pasted, or read from the file; at most 20,000 characters) for the excerpt view.
+// POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
+// PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
+export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };
+// POST /api/briefs/:id/approve { version, targets?, audienceHash? } -> { brief, assignment }   publishes once; a repeat
+//   returns the same assignment. 409 if the brief changed since that version, or (audience_changed) if the recipients
+//   moved since the preview; 400 while questions are open.
+export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
+export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
+// POST /api/briefs/:id/reject -> Brief
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

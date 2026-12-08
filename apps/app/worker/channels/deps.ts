@@ -45,6 +45,13 @@ export const deps = {
   switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string; correlationId: string }):
     Promise<{ ok: true; testingAs: string | null } | { ok: false; reason: string; personas?: string[] }> => ({ ok: false, reason: "persona_switch_not_wired" }),
 
+  // AI seat: a brief's fields from plain text (chat drafts and their answers), in the school's time zone.
+  readBriefText: async (env: Env, text: string, timezone: string, correlationId: string, schoolId: string) => {
+    const meta = { correlationId, schoolId };
+    return createHarness(env, { sink: d1RunSink(db(env.DB)) })
+      .extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  },
+
   // AI seat: document -> proposal payload for ParseDocument.
   extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {
     throw new Error("no extractor wired");

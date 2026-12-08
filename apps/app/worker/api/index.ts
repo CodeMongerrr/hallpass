@@ -2,13 +2,15 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { hashPassword } from "better-auth/crypto";
-import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
+import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
-import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
+import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
+import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
+import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
 type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
@@ -70,6 +72,7 @@ class IdempotencyKeyReused extends AppError { readonly status = 422; readonly co
 const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise<void>) => {
   const key = c.req.header("idempotency-key");
   if (!key || !["POST", "PATCH", "DELETE"].includes(c.req.method)) return next();
+  if (/\/roster\/(?:file|source|preview|review)$/.test(c.req.path)) return next(); // previews can contain student and guardian data
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
   const len = Number(c.req.header("content-length") ?? 0);
@@ -205,9 +208,39 @@ api.post("/classes", async (c) => c.json(await c.var.repo.createClass(await body
 api.post("/classes/:id/teachers", async (c) => { await c.var.repo.addTeacher(param(c, "id"), await body(c, z.object({ teacherId: id, subject: z.string().max(60).optional() }))); return c.body(null, 204); });
 api.get("/classes/:id/students", async (c) => c.json(await c.var.repo.listStudents(param(c, "id"))));
 api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
+api.get("/schedule", async (c) => c.json(await c.var.repo.studentSchedule(id.optional().parse(c.req.query("teacherId")))));
 
 const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
+api.post("/classes/:id/roster/file", async (c) =>
+  c.json(await c.var.repo.rosterFile(param(c, "id"), (await body(c, z.object({ csv: z.string().min(1).max(180_000) }))).csv)));
+api.post("/classes/:id/roster/source", async (c) => {
+  const classId = param(c, "id");
+  await c.var.repo.rosterClass(classId);
+  const { schoolId, userId } = c.get("actor");
+  if (await rateLimited(c.env, `roster:${schoolId}:${userId}`)) throw new RateLimited("rate_limited", 60);
+  const type = c.req.header("content-type")?.split(";")[0];
+  const length = Number(c.req.header("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new ValidationError("Send a roster file or paste a table.");
+  if (length > (type === "multipart/form-data" ? MAX_ROSTER_BYTES + 16_384 : MAX_JSON_BODY)) {
+    throw new ValidationError("The roster is too large. Split it into smaller files and try again.");
+  }
+  if (type !== "multipart/form-data") {
+    const { text } = await body(c, z.object({ text: z.string().min(1).max(180_000) }));
+    return c.json([textRoster(text, "Pasted table")]);
+  }
+  const form = await c.req.raw.formData().catch(() => { throw new ValidationError("Could not open the upload. Choose the file and try again."); });
+  const uploads = form.getAll("file");
+  if (uploads.length !== 1 || !(uploads[0] instanceof File)) throw new ValidationError("Choose one roster file at a time.");
+  return c.json(await fileRoster(uploads[0], c.env.AI, makeDb(c.env.DB), schoolId, c.get("correlationId")));
+});
+api.post("/classes/:id/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(),
+  })).min(1).max(500) }));
+  return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
+});
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
@@ -304,6 +337,50 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
 
+// Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
+api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));
+api.post("/reminders/preview", async (c) => c.json(await staffRun(c.env, c.var.actor, true, c.get("correlationId"))));
+api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor, false, c.get("correlationId"))));
+
+// ---------- briefs ----------
+// Text comes from the cached document extract (Workers AI once per file); the harness reads the brief's fields from
+// it, passed in as plain text so nothing is converted twice. Document text is only ever data for the parser.
+function briefReader(c: C) {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
+  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
+    const timezone = (await c.var.repo.me()).school.timezone;
+    const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  };
+  return (id: string) => c.var.repo.readBrief(id, convert, extract);
+}
+// Runs after the response where the platform allows it, so an upload returns at once; the brief shows "reading".
+const inBackground = (c: C, p: Promise<unknown>) => {
+  const done = p.catch((e) => console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "brief.read", outcome: "error", error: String(e).slice(0, 200) })));
+  try { c.executionCtx.waitUntil(done); } catch { return done; } // no execution context in tests: wait for it
+};
+const briefField = z.string().max(20_000).nullable();
+api.post("/briefs", async (c) => {
+  const r = await body(c, z.object({ classId: id, documentId: id.optional(), text: z.string().max(20_000).optional() }));
+  const b = await c.var.repo.createBrief(r);
+  await inBackground(c, briefReader(c)(b.id));
+  return c.json(b, 201);
+});
+api.get("/briefs", async (c) => c.json(await c.var.repo.listBriefs(z.object({ classId: id.optional(), state: z.enum(["reading", "needs_input", "ready", "published", "failed", "rejected", "expired"]).optional() }).parse(c.req.query()))));
+api.get("/briefs/:id", async (c) => c.json(await c.var.repo.getBrief(param(c, "id"))));
+api.post("/briefs/:id/read", async (c) => c.json(await briefReader(c)(param(c, "id"))));
+api.patch("/briefs/:id", async (c) => c.json(await c.var.repo.updateBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), values: z.object({ title: briefField, subject: briefField, dueAt: briefField, instructions: briefField }).partial(),
+})))));
+api.post("/briefs/:id/approve", async (c) => c.json(await c.var.repo.approveBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  audienceHash: z.string().max(128).optional(),
+})))));
+api.post("/briefs/:id/reject", async (c) => c.json(await c.var.repo.rejectBrief(param(c, "id"))));
+
 // ---------- documents and extracts ----------
 api.post("/classes/:id/documents", async (c) => {
   const len = Number(c.req.header("content-length"));
@@ -345,10 +422,52 @@ api.get("/classes/:id/notes", async (c) => c.json(await c.var.repo.classNotes(pa
 
 // ---------- doubts ----------
 const doubtState = z.enum(["open", "acknowledged", "answered", "scheduled", "resolved"]);
-api.post("/doubts", async (c) => c.json(await c.var.repo.createDoubt(await body(c, z.object({
-  assignmentId: id.optional(), questionRef: z.string().trim().max(120).optional(), chapterRef: z.string().trim().max(120).optional(),
-  documentId: id.optional(), body: z.string().trim().min(1).max(4000),
-}))), 201));
+api.post("/doubts", async (c) => {
+  const d = await c.var.repo.createDoubt(await body(c, z.object({
+    assignmentId: id.optional(), questionRef: z.string().trim().max(120).optional(), chapterRef: z.string().trim().max(120).optional(),
+    documentId: id.optional(), body: z.string().trim().min(1).max(4000),
+  })));
+  // Index the question for "similar questions"; a failure only means it isn't suggested yet.
+  const text = [d.assignmentTitle, d.questionRef, d.messages[0]?.body].filter(Boolean).join(" · ");
+  const p = indexDoubt(c.env.AI as never, c.env.VECTORS as never, { schoolId: c.get("actor").schoolId, classId: d.classId, doubtId: d.id, text },
+    { correlationId: c.get("correlationId"), sink: d1RunSink(makeDb(c.env.DB)) }).catch(() => null);
+  try { c.executionCtx.waitUntil(p); } catch { await p; } // no execution context in tests
+  return c.json(d, 201);
+});
+// Teacher only: earlier questions in the same class that read alike, each linking to its own thread.
+api.get("/doubts/:id/similar", async (c) => {
+  const d = await c.var.repo.getDoubt(param(c, "id"));
+  if (c.get("actor").role === "student" || c.get("actor").role === "guardian") throw new ForbiddenError("role_lacks_action");
+  const text = [d.assignmentTitle, d.questionRef, d.messages.find((m) => !m.internal)?.body].filter(Boolean).join(" · ");
+  const hits = await similarDoubts(c.env.AI as never, c.env.VECTORS as never, { schoolId: c.get("actor").schoolId, classId: d.classId, doubtId: d.id, text },
+    { correlationId: c.get("correlationId"), sink: d1RunSink(makeDb(c.env.DB)) }).catch(() => []);
+  return c.json(await c.var.repo.similarFrom(d.classId, hits) satisfies T.SimilarDoubt[]);
+});
+// A spoken question, as text the student edits before sending. Nothing is stored: the audio is only transcribed.
+const MAX_VOICE = 5 * 1024 * 1024;
+api.post("/doubts/transcribe", async (c) => {
+  if (c.get("actor").role !== "student") throw new ForbiddenError("role_lacks_action");
+  await limit(c, "transcribe");
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required");
+  if (len > MAX_VOICE) throw new ValidationError("too_large");
+  const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
+    .catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  const file = form.get("file");
+  if (!(file instanceof File) || !file.size) throw new ValidationError("file required");
+  const bytes = await file.arrayBuffer(), head = new Uint8Array(bytes.slice(0, 12));
+  // Browsers record WebM (Chrome, Firefox) or MP4 (Safari); phones may send OGG or MP3.
+  const webm = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+  if (!webm && !(sniffMime(head) ?? "").startsWith("audio/") && sniffMime(head) !== "video/mp4") throw new ValidationError("not an audio recording");
+  const { schoolId } = c.get("actor");
+  try {
+    const { text } = await transcribe(c.env.AI as never, bytes, { correlationId: c.get("correlationId"), schoolId, sink: d1RunSink(makeDb(c.env.DB)) });
+    return c.json({ text } satisfies T.TranscribeRes);
+  } catch (e) {
+    if (e instanceof AppError) throw e;
+    throw new UpstreamError("transcription_failed");
+  }
+});
 api.get("/doubts", async (c) => c.json(await c.var.repo.listDoubts(z.object({ classId: id.optional(), assignmentId: id.optional(), state: doubtState.optional(), groupId: id.optional() }).parse(c.req.query()))));
 api.get("/doubts/:id", async (c) => c.json(await c.var.repo.getDoubt(param(c, "id"))));
 api.post("/doubts/:id/messages", async (c) => c.json(await c.var.repo.replyDoubt(param(c, "id"), await body(c, z.object({ body: z.string().trim().min(1).max(4000), internal: z.boolean().optional() }))), 201));

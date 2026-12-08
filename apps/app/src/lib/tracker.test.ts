@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { positionAt, rankCovers, toMin } from "./tracker";
+import { daySegments, positionAt, rankCovers, segmentAt, toMin } from "./tracker";
 import { backoff } from "./live";
 import type { Room, Teacher, TimetableSlot } from "../mocks/types";
 
@@ -7,6 +7,25 @@ const slot = (teacherId: string, start: string, end: string, subject = "Maths", 
   ({ id: `${teacherId}${start}`, teacherId, roomId, subject, weekday: 1, start, end });
 const tt = [slot("a", "09:00", "09:45"), slot("b", "09:00", "09:45", "English")];
 const now = new Date(2026, 11, 8, 9, 10).getTime();
+
+describe("the day strip", () => {
+  const slots = [["09:00", "09:45"], ["09:00", "09:45"], ["09:45", "10:30"], ["10:45", "11:30"], ["12:30", "13:15"]].map(([start, end]) => ({ start: start!, end: end! }));
+  const segs = daySegments(slots, toMin("07:30"), toMin("15:30"));
+  it("lays out before school, periods, breaks and after school in order", () => {
+    expect(segs.map((x) => x.key)).toEqual(["before", "P1", "P2", "B1", "P3", "B2", "P4", "after"]);
+    expect(segs.find((x) => x.key === "P3")!.name).toBe("Period 3, 10:45 to 11:30");
+    expect(segs.find((x) => x.key === "B1")!.name).toBe("Break, 10:30 to 10:45");
+  });
+  it("finds the segment for a minute and nothing outside the day", () => {
+    expect(segs[segmentAt(segs, toMin("09:10"))]!.key).toBe("P1");
+    expect(segs[segmentAt(segs, toMin("10:35"))]!.key).toBe("B1");
+    expect(segs[segmentAt(segs, toMin("08:00"))]!.key).toBe("before");
+    expect(segs[segmentAt(segs, toMin("15:30"))]!.key).toBe("after");
+    expect(segmentAt(segs, toMin("00:17"))).toBe(-1);
+    expect(segmentAt(segs, toMin("18:00"))).toBe(-1);
+  });
+  it("is empty with no timetable", () => expect(daySegments([], toMin("07:30"), toMin("15:30"))).toEqual([]));
+});
 
 describe("positionAt", () => {
   it("prefers a fresh check-in when viewing now", () => {
