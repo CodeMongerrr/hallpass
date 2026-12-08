@@ -1,6 +1,7 @@
 // House components. Hard ink borders and an offset "slip" shadow, like a paper hall pass.
 import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { Link } from "react-router";
+import { DEMO_ALLOWED } from "../lib/api";
 import type { WorkState } from "../mocks/types";
 
 export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
@@ -143,7 +144,7 @@ export function NotYet({ what, needs }: { what: string; needs: string }) {
   return (
     <div className="rounded-lg border-2 border-dashed border-ink/40 bg-surface p-6">
       <p className="font-display text-lg font-bold">{what} isn't connected yet</p>
-      <p className="mt-1 text-ink-2">It needs <code className="font-mono text-sm">{needs}</code> on the server. To see this screen with sample data, open it with <a className="underline" href="?demo">?demo</a>.</p>
+      <p className="mt-1 text-ink-2">It needs <code className="font-mono text-sm">{needs}</code> on the server.{DEMO_ALLOWED && <> To see this screen with sample data, open it with <a className="underline" href="?demo">?demo</a>.</>}</p>
     </div>
   );
 }

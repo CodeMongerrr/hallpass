@@ -1,5 +1,5 @@
 // Teacher tracker (PLAN section 5): the school's own floor plan, drawn from rooms (x, y, w, h, floor).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { actions, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { remote, today } from "../lib/remote";
@@ -33,7 +33,8 @@ function Marker({ status, x, y, r }: { status: Status; x: number; y: number; r: 
 }
 
 function sourceText(p: Position, now: number) {
-  if (p.source === "checkin") return `checked in ${ago(p.since!, now)}`;
+  if (p.source === "leave") return "reported leave today";
+  if (p.source === "checkin") return p.since ? `checked in ${ago(p.since, now)}` : "checked in";
   if (p.source === "timetable") return p.until ? `per timetable, until ${p.until}` : "per timetable";
   return "no check-in or timetable";
 }
@@ -57,8 +58,9 @@ function useWhereabouts(minute: number, isNow: boolean, tz: string, syncAt: numb
       setData({ error: null, positions: list.map((w) => ({
         teacherId: w.teacherId, roomId: w.roomId ?? undefined,
         status: w.status === "in_class" ? "in_room" : w.status,
-        source: w.source === "leave" ? "checkin" : w.source,
-        since: w.ageMinutes == null ? undefined : Date.now() - w.ageMinutes * 60_000, until: w.until ?? undefined,
+        source: w.source,
+        // Age is relative to the instant asked about, not to the wall clock.
+        since: w.ageMinutes == null ? undefined : at.getTime() - w.ageMinutes * 60_000, until: w.until ?? undefined,
       })) });
     }, (e) => live && setData((d) => ({ ...d, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load where teachers are.", 0, "internal") }))), 200); // debounce the scrubber
     return () => { live = false; clearTimeout(t); };
@@ -71,18 +73,28 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
   const [list, setList] = useState<T.CoverRequest[] | null>(null);
   const [error, setError] = useState<ApiProblem | null>(null);
   const [away, setAway] = useState("");
-  const reload = () => remote.cover(today(s.school.timezone)).then((x) => { setList(x); setError(null); }, (e) => setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load cover.", 0, "internal")));
+  const seq = useRef(0); // a slow older reload must not overwrite a newer one
+  const reload = () => { const n = ++seq.current; return remote.cover(today(s.school.timezone)).then((x) => { if (n === seq.current) { setList(x); setError(null); } }, (e) => { if (n === seq.current) setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load cover.", 0, "internal")); }); };
+  const [done, setDone] = useState("");
   useEffect(() => { void reload(); }, [s.sync.at]);
-  const assign = useMutation(async (k: string, id: string, teacherId: string) => { await remote.assignCover(k, id, teacherId); await reload(); });
-  const leave = useMutation(async (k: string, teacherId?: string) => { await remote.reportLeave(k, today(s.school.timezone), teacherId); await actions.load(); });
+  // A failed assign (say, someone else assigned it first) still reloads, so a stale Approve doesn't linger.
+  const assign = useMutation(async (k: string, id: string, teacherId: string) => {
+    try { await remote.assignCover(k, id, teacherId); setDone(`${s.teachers.find((t) => t.id === teacherId)?.name ?? "The teacher"} is covering. They and the class group will be told.`); }
+    finally { await reload(); }
+  });
+  const leave = useMutation(async (k: string, teacherId?: string) => {
+    const r = await remote.reportLeave(k, today(s.school.timezone), teacherId);
+    setDone(`${r.length} period${r.length === 1 ? "" : "s"} need cover today.`);
+    await actions.load();
+  });
   const name = (id: string) => s.teachers.find((t) => t.id === id)?.name ?? "a teacher";
   const byTeacher = new Map<string, T.CoverRequest[]>();
-  for (const r of list ?? []) byTeacher.set(r.absentTeacherId, [...(byTeacher.get(r.absentTeacherId) ?? []), r]);
+  for (const r of (list ?? []).filter((x) => x.state !== "declined" && x.state !== "cancelled")) byTeacher.set(r.absentTeacherId, [...(byTeacher.get(r.absentTeacherId) ?? []), r]);
   return (
     <Card className="p-5" as="section">
       <h2 id="cover" className="scroll-mt-20 text-xl font-black">Cover desk</h2>
       {error && <div className="mt-3"><ProblemNotice compact problem={error} onRetry={() => void reload()} /></div>}
-      {!list && !error && <p className="mt-2 text-ink-2" aria-busy="true">Loading…</p>}
+      {!list && !error && <p className="mt-2 text-ink-2" role="status">Loading today's cover…</p>}
       {list?.length === 0 && <p className="mt-2 text-ink-2">Nobody is away today.</p>}
       {[...byTeacher].map(([tid, reqs]) => (
         <div key={tid} className="mt-3">
@@ -100,7 +112,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
                     {r.candidates.slice(0, 3).map((c, i) => (
                       <li key={c.teacherId} className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sm"><strong>{i + 1}. {c.name}</strong> <span className="text-ink-2">· {[c.sameSubject && "same subject", c.sameBuilding && "same block", c.coversThisWeek === 0 ? "no cover this week" : `${c.coversThisWeek} cover this week`].filter(Boolean).join(", ")}</span></span>
-                        {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" disabled={assign.pending} aria-label={`Approve ${c.name} to cover ${r.slot.start}`} onClick={() => void assign.run(r.id, c.teacherId)}>Approve</Button>}
+                        {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="min-h-11 px-3 py-1 text-sm" disabled={assign.pending} aria-label={`Approve ${c.name} to cover ${r.slot.start}`} onClick={() => void assign.run(r.id, c.teacherId)}>Approve</Button>}
                       </li>
                     ))}
                   </ul>
@@ -110,6 +122,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
           </ol>
         </div>
       ))}
+      <p role="status" className="mt-3 text-sm font-semibold text-go empty:hidden">{done}</p>
       {(assign.error || leave.error) && <div className="mt-3"><ProblemNotice compact problem={(assign.error ?? leave.error)!} /></div>}
       <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-rule pt-4">
         {canApprove ? (
@@ -117,7 +130,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
             <Field label="Mark a teacher away today"><Select value={away} onChange={(e) => setAway(e.target.value)}><option value="">Choose a teacher</option>{s.teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></Field>
             <Button tone="ghost" disabled={!away || leave.pending} onClick={() => void leave.run(away)}>Plan cover</Button>
           </>
-        ) : <Button tone="ghost" disabled={leave.pending} onClick={() => void leave.run(undefined)}>I'm away today</Button>}
+        ) : <Button tone="ghost" disabled={leave.pending} onClick={() => { if (confirm("Report that you're away today? Every period you teach today will need cover.")) void leave.run(undefined); }}>I'm away today</Button>}
       </div>
       {!canApprove && <p className="mt-3 text-sm text-ink-2">A coordinator approves cover plans.</p>}
     </Card>
@@ -232,6 +245,7 @@ export function Tracker() {
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
+          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
           <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px]" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
@@ -252,7 +266,7 @@ export function Tracker() {
                   {here.map((p, i) => {
                     const t = s.teachers.find((x) => x.id === p.teacherId)!;
                     const cx_ = r.x + 34 + (i % cols) * 56, cy_ = r.y + 60 + Math.floor(i / cols) * 56;
-                    const fresh = p.source === "checkin" && p.since && now - p.since < 10 * 60_000;
+                    const fresh = view === null && p.source === "checkin" && p.since && now - p.since < 10 * 60_000; // only pulse when viewing now
                     return (
                       <g key={p.teacherId} role="button" tabIndex={0} aria-label={`${t.name}, ${STATUS[p.status].label}, ${r.name}, ${sourceText(p, now)}`}
                         onClick={() => setSelected(p.teacherId)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setSelected(p.teacherId)} className="cursor-pointer outline-none [&:focus-visible>circle:last-of-type]:stroke-sky">

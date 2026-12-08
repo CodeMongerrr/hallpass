@@ -11,7 +11,7 @@ const FRESH_MIN = 45; // a check-in older than this no longer beats the timetabl
 
 export type Position = {
   teacherId: string; roomId?: string; status: TeacherStatus | "unknown";
-  source: "checkin" | "timetable" | "unknown"; since?: number; until?: string; slot?: TimetableSlot;
+  source: "checkin" | "timetable" | "leave" | "unknown"; since?: number; until?: string; slot?: TimetableSlot;
 };
 
 export function slotAt(timetable: TimetableSlot[], teacherId: string, minute: number) {
@@ -69,6 +69,9 @@ export const schoolDate = (tz: string, now = new Date()) => { const p = partsIn(
 /** The instant when the school's clock reads `minute` today. */
 export function atSchoolMinute(tz: string, minute: number, now = new Date()) {
   const p = partsIn(tz, now);
-  const offset = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) - Math.floor(now.getTime() / 60_000) * 60_000; // school ahead of UTC, ms
-  return new Date(Date.UTC(p.y, p.mo - 1, p.d, Math.floor(minute / 60), minute % 60) - offset);
+  const wall = Date.UTC(p.y, p.mo - 1, p.d, Math.floor(minute / 60), minute % 60); // the wall time, read as if UTC
+  const offsetAt = (t: number) => { const q = partsIn(tz, new Date(t)); return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi) - Math.floor(t / 60_000) * 60_000; };
+  // The offset can differ between now and the target minute on a clock-change day, so measure it twice.
+  const first = wall - offsetAt(now.getTime());
+  return new Date(wall - offsetAt(first));
 }

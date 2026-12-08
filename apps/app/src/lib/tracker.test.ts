@@ -55,3 +55,12 @@ describe("school clock", () => {
     expect(atSchoolMinute("Europe/London", 9 * 60, utc).toISOString()).toBe("2026-12-08T09:00:00.000Z");
   });
 });
+
+describe("school clock on clock-change days", () => {
+  it("uses the offset at the target minute, not at now", () => {
+    // Europe/London: clocks go forward at 01:00 UTC on 29 Mar 2026 and back at 01:00 UTC on 25 Oct 2026.
+    expect(atSchoolMinute("Europe/London", 9 * 60, new Date("2026-03-29T00:30:00Z")).toISOString()).toBe("2026-03-29T08:00:00.000Z");
+    expect(atSchoolMinute("Europe/London", 9 * 60, new Date("2026-10-25T00:30:00Z")).toISOString()).toBe("2026-10-25T09:00:00.000Z");
+    expect(atSchoolMinute("Asia/Kathmandu", 10 * 60, new Date("2026-12-08T06:00:00Z")).toISOString()).toBe("2026-12-08T04:15:00.000Z");
+  });
+});
