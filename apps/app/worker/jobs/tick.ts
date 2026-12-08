@@ -4,6 +4,7 @@ import { db as makeDb } from "@hallpass/db";
 import { purgeIdempotency } from "../api/repo";
 import { syncAllGuilds } from "../channels/discord-guild";
 import { gatewayOn } from "../channels/discord-gateway";
+import { announceRecent } from "../channels/announce";
 import { doubtReplies } from "./doubt-replies";
 import { insightBatch } from "./insights";
 import { reconcile } from "./reconcile";
@@ -15,7 +16,7 @@ export const QUARTER = 15 * MINUTE;
 // Runs the jobs for minute `now` and waits for all of them. A job's error is logged, never thrown, so one job can't
 // stop the others or the clock. Returns the names of the jobs it started.
 export async function runTick(env: Env, now: number, quarter: boolean): Promise<string[]> {
-  const jobs: [string, () => Promise<unknown>][] = [["reconcile", () => reconcile(env, now)], ["doubt_replies", () => doubtReplies(env, now)]];
+  const jobs: [string, () => Promise<unknown>][] = [["reconcile", () => reconcile(env, now)], ["doubt_replies", () => doubtReplies(env, now)], ["announce", () => announceRecent(env, now)]];
   if (quarter) jobs.push(
     ["reminders", () => reminderSweep(env, now)],
     ["briefing", () => morningBriefing(env, now)],

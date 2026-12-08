@@ -7,6 +7,7 @@ import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
@@ -155,7 +156,10 @@ api.use("*", async (c, next) => {
     correlationId: c.get("correlationId"), files: c.env.FILES,
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
-      try { c.executionCtx.waitUntil(p); } catch { /* no execution context in tests */ }
+      // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
+      const a = e.type === "assignment.changed" && e.state === "published"
+        ? announceAssignment(c.env, actor.schoolId, e.assignmentId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+      try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
   }));
   await next();
