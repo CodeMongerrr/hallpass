@@ -78,6 +78,20 @@
       "when": 1796730298906,
       "tag": "0010_illegal_rocket_raccoon",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796732478152,
+      "tag": "0011_curly_the_twelve",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796733397897,
+      "tag": "0012_harsh_maximus",
+      "breakpoints": true
     }
   ]
 }

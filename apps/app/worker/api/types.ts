@@ -33,7 +33,8 @@ export type RedeemRes = { userId: string; role: Role };
 export type Me = {
   user: { id: string; name: string; email: string | null; role: Role; locale: string; locationOptIn: boolean };
   school: { id: string; name: string; timezone: string; dutyStart: string; dutyEnd: string }; // "HH:MM", school time
-  classIds: string[]; // teacher: classes taught
+  classIds: string[]; // teacher: classes taught; coordinator: classes in their grades; student: their class
+  teacherIds: string[]; // coordinator: teachers who teach in their grades
   studentId?: string; // student
   childIds: string[]; // guardian: opted-in children
 };
@@ -158,7 +159,7 @@ export type TimetableImportRes = { imported: number; errors: { line: number; mes
 export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown";
 export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
 // POST /api/checkins  teacher, self only. Expires after 90 min, then the timetable takes over.
-export type CheckinReq = { roomId?: string; status: CheckinStatus };
+export type CheckinReq = { roomId?: string; status: Exclude<CheckinStatus, "on_leave"> }; // leave is attendance, not a check-in
 
 // GET /api/checkins?teacherId=&from=ISO&to=ISO -> CheckinRecord[]  (default: last 7 days, newest first, max 500)
 // A teacher may read only their own; an admin may read anyone's (each read is audited); others get 403.
@@ -193,6 +194,38 @@ export type LeaveReq = { date: string; teacherId?: string };
 // GET  /api/cover?date= -> CoverRequest[]
 // POST /api/cover/:id/assign { coverTeacherId } admin -> CoverRequest (state "assigned")
 export type AssignCoverReq = { coverTeacherId: string };
+
+// ---------- attendance ----------
+// One append-only record per change. A correction is a new row that supersedes the old one; reads show the
+// current value per subject and day. Daily granularity. Present and late count as attended in percentages.
+export type AttendanceStatus = "present" | "absent" | "late" | "leave";
+export type AttendanceRecord = {
+  id: string; subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null;
+  date: string; status: AttendanceStatus; note: string | null; markedBy: string; source: "web" | "chat" | "import"; at: string;
+  supersedesId: string | null; // set when this row corrected an earlier one
+};
+
+// POST /api/attendance/students  teacher of the class. Everyone gets `status` unless listed in `exceptions`.
+// Only changes are written, so sending the same sheet twice adds nothing. -> MarkRes
+export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[] };
+// POST /api/attendance/teachers  coordinator (their grades' teachers) or admin. Absent or leave opens cover
+// requests for that day's timetable slots. -> MarkRes
+export type MarkTeachersReq = { date: string; entries: { teacherId: string; status: AttendanceStatus; note?: string }[] };
+export type MarkRes = { written: number; unchanged: number; coverOpened: number; correlationId: string };
+
+// GET /api/attendance?kind=student|teacher&from=&to=&gradeId=&classId=&teacherId=&studentId=&status=
+//   -> AttendanceRecord[]  current rows only, newest day first, max 2000.
+//   Scope: admin school; coordinator their grades (students) and their teachers; teacher own classes (students)
+//   and self (teacher kind); student self; guardian their children.
+// GET /api/attendance/summary?kind=&from=&to=&gradeId=&classId=&teacherId= -> AttendanceSummary[]  (same scope)
+export type AttendanceSummary = {
+  subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null;
+  days: number; present: number; late: number; absent: number; leave: number; percent: number | null; // null with no marked days
+};
+// GET /api/attendance/concerns?kind=student|teacher&classId=&date= -> AttendanceConcern[]
+//   From policy: under attendanceMinPercent over the last attendanceWindowDays, or attendanceAbsentStreak absences
+//   in a row (default 75%, 30 days, 3).
+export type AttendanceConcern = { subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null; reasons: ("low_percent" | "absent_streak")[]; percent: number | null; streak: number };
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

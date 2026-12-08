@@ -1,6 +1,6 @@
 // POST /webhooks/telegram. Verify, dedupe, enqueue, answer 200 fast. No model calls, no downloads here:
 // Telegram retries slow webhooks, and the consumer is where retries belong.
-import { Discord, IX, type Inbound } from "@hallpass/channels";
+import { Discord, IX, stuckModal, type Inbound } from "@hallpass/channels";
 import { discord } from "./discord-guild";
 import { tg, wa } from "./outbox";
 
@@ -51,6 +51,9 @@ export async function discordWebhook(req: Request, env: Env): Promise<Response> 
   let ix: { type?: number };
   try { ix = JSON.parse(body); } catch { return new Response("bad json", { status: 400 }); }
   if (ix.type === IX.PING) return Response.json({ type: 1 });
+  // "/stuck" with nothing typed opens a form; its submission comes back as a modal interaction.
+  const data = (ix as { data?: { name?: string; options?: unknown[] } }).data;
+  if (ix.type === IX.COMMAND && data?.name === "stuck" && !data.options?.length) return Response.json(stuckModal());
 
   const parsed = d.parse(ix, crypto.randomUUID(), crypto.randomUUID());
   if (!parsed) return Response.json({ type: 4, data: { content: "Not supported yet.", flags: 64 } });

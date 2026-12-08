@@ -2,19 +2,26 @@
 -- Safe to re-run: it resets the demo school's staff links, timetable and people to the rows below, and leaves
 -- anything else (new assignments, check-ins, audit) alone. Classes 7-B and 8-A match the Telegram test groups.
 -- Web logins (demo only, all password "hallpass-demo"; staging uses its rotated password):
---   admin@hallpass.test, coord@hallpass.test (admins), rao@hallpass.test (7-B Maths), das@hallpass.test (8-A Science),
+--   admin@hallpass.test (admin), coord@hallpass.test (coordinator, Grades 7 and 8), rao@hallpass.test (7-B Maths), das@hallpass.test (8-A Science),
 --   khan@hallpass.test (Maths in 7-B and 8-A), riya@, aarav@ (7-B), meera@, kabir@ (8-A) students,
 --   sunita@hallpass.test (parent of Riya and Meera), neha@hallpass.test (parent of Kabir).
 -- POST /ops/demo/reset (ops token, dev and staging only) puts the demo school back to this file's state.
 -- Test personas for `/as <persona>` in chat (ENVIRONMENT=dev only) use these stable user ids; see PERSONAS in api/repo.ts.
 -- Join codes for /link in the groups: 7-B = HP7B42, 8-A = HP8A42.
 
-INSERT OR IGNORE INTO schools (id, name, timezone, created_at) VALUES ('sch_demo', 'Hallpass Demo School', 'Asia/Kolkata', CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT INTO schools (id, name, timezone, created_at) VALUES ('sch_demo', 'Lodha World School', 'Asia/Kolkata', CAST(strftime('%s','now') AS INTEGER) * 1000)
+  ON CONFLICT(id) DO UPDATE SET name = excluded.name, timezone = excluded.timezone;
 
-INSERT OR IGNORE INTO policies (id, school_id, version, quiet_start, quiet_end, ladder, channels, approvals, created_at) VALUES
-  ('pol_demo_1', 'sch_demo', 1, '21:00', '07:00',
+-- School policy as agreed for the demo: duty hours 07:30-14:00.
+INSERT INTO policies (id, school_id, version, quiet_start, quiet_end, duty_start, duty_end, ladder, channels, approvals, created_at) VALUES
+  ('pol_demo_1', 'sch_demo', 1, '21:00', '07:00', '07:30', '14:00',
    '[{"at":"T-48h","to":"student"},{"at":"T-24h","to":"student"},{"at":"overdue","to":["student","teacher"]},{"at":"overdue+48h","to":"guardian"}]',
-   '["telegram"]', '["create_assignment","roster_import","leave_request"]', CAST(strftime('%s','now') AS INTEGER) * 1000);
+   '["telegram"]', '["create_assignment","roster_import","leave_request"]', CAST(strftime('%s','now') AS INTEGER) * 1000)
+  ON CONFLICT(id) DO UPDATE SET duty_start = excluded.duty_start, duty_end = excluded.duty_end;
+-- Agreed demo settings: attendance concern under 75% over 30 days or 3 absences in a row, lesson prompt 5 minutes
+-- after a slot ends, parent languages English and Hindi, model spend capped at $1 a day.
+UPDATE policies SET attendance_min_percent = 75, attendance_window_days = 30, attendance_absent_streak = 3,
+  lesson_prompt_minutes = 5, parent_languages = '["en","hi"]', ai_daily_cap_usd = 1 WHERE id = 'pol_demo_1';
 
 -- Converge an older seed: drop links that changed shape, and rows from an earlier version of this file.
 DELETE FROM teacher_classes WHERE school_id = 'sch_demo';
@@ -29,7 +36,7 @@ INSERT OR IGNORE INTO classes (id, school_id, grade_id, name, join_code) VALUES
 
 INSERT OR REPLACE INTO users (id, school_id, role, name, email, phone, locale, created_at) VALUES
   ('usr_admin', 'sch_demo', 'admin', 'Anita Menon', 'admin@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('usr_coord', 'sch_demo', 'admin', 'Priya Nair', 'coord@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('usr_coord', 'sch_demo', 'coordinator', 'Priya Nair', 'coord@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_rao', 'sch_demo', 'teacher', 'Ms. Rao', 'rao@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_das', 'sch_demo', 'teacher', 'Mr. Das', 'das@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('usr_riya', 'sch_demo', 'student', 'Riya Sharma', 'riya@hallpass.test', NULL, 'en', CAST(strftime('%s','now') AS INTEGER) * 1000),
@@ -48,6 +55,9 @@ INSERT OR IGNORE INTO auth_account (id, userId, accountId, providerId, password,
     'e94e68db4ec55839a7caeb6a29e486fa:033001b2f84e121bca779a386775d7e6d43a6c408759a108c73904bb2d53658f4b214c1d5d06c0749e3ea98fe9c63f5cb025dd326b209a51c3f321efd4b51624',
     createdAt, updatedAt
   FROM auth_user WHERE id IN (SELECT id FROM users WHERE school_id = 'sch_demo');
+
+-- Priya Nair coordinates Grades 7 and 8.
+INSERT OR IGNORE INTO coordinator_scopes (school_id, user_id, grade_id) VALUES ('sch_demo', 'usr_coord', 'grd_7'), ('sch_demo', 'usr_coord', 'grd_8');
 
 INSERT OR IGNORE INTO teacher_classes (school_id, teacher_id, class_id, subject) VALUES
   ('sch_demo', 'usr_rao', 'cls_7b', 'Maths'), ('sch_demo', 'usr_das', 'cls_8a', 'Science'),
@@ -142,3 +152,12 @@ INSERT OR IGNORE INTO feedback (id, school_id, submission_id, teacher_id, decisi
   ('fb_riya_dec', 'sch_demo', 'sub_riya_dec', 'usr_rao', 'revision', 'Q7 to Q9: line up the decimal points and redo.', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('fb_aarav_dec', 'sch_demo', 'sub_aarav_dec', 'usr_rao', 'complete', 'Neat work.', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('fb_riya_men', 'sch_demo', 'sub_riya_men', 'usr_rao', 'complete', 'Good, 9/10.', CAST(strftime('%s','now') AS INTEGER) * 1000);
+
+-- The last ten days of attendance. Aarav is absent three days running and at 50%, so he is flagged.
+INSERT OR IGNORE INTO attendance (id, school_id, subject_kind, subject_id, class_id, date, status, note, marked_by, source, supersedes_id, created_at)
+  WITH days(k) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)),
+  kids(s, c, t) AS (VALUES ('stu_riya', 'cls_7b', 'usr_rao'), ('stu_aarav', 'cls_7b', 'usr_rao'), ('stu_meera', 'cls_8a', 'usr_das'), ('stu_kabir', 'cls_8a', 'usr_das'))
+  SELECT 'att_' || s || '_' || k, 'sch_demo', 'student', s, c, date('now', '+330 minutes', '-' || k || ' days'),
+    CASE WHEN s = 'stu_aarav' AND k IN (1, 2, 3, 6, 8) THEN 'absent' WHEN s = 'stu_kabir' AND k = 4 THEN 'late' ELSE 'present' END,
+    NULL, t, 'web', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000
+  FROM days, kids;

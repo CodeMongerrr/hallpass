@@ -33,6 +33,14 @@ describe("demo cast", () => {
   });
 });
 
+describe("demo story", () => {
+  it("flags one student for attendance under the agreed policy", async () => {
+    const concerns = await (await as("usr_rao")).attendanceConcerns({ kind: "student", classId: "cls_7b" });
+    expect(concerns).toEqual([expect.objectContaining({ subjectId: "stu_aarav", reasons: ["low_percent", "absent_streak"], percent: 50, streak: 3 })]);
+    expect(await (await as("usr_das")).attendanceConcerns({ kind: "student", classId: "cls_8a" })).toEqual([]);
+  });
+});
+
 describe("demo reset", () => {
   it("is refused outside dev and staging, and without the ops token", async () => {
     const req = (token?: string) => new Request("https://x/ops/demo/reset", { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {} });
