@@ -10,6 +10,7 @@ import { AdminAcademics, AdminClasses, AdminOperations, AdminOpsAttendance, Admi
 import { Activity, ActivityDetails } from "./pages/activity";
 import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
 import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
+import { StudentSchedule } from "./pages/student-schedule";
 import { StudentHome, StudentSubmit } from "./pages/student";
 import { StudentDoubtsPage } from "./pages/doubts";
 import { GuardianHome } from "./pages/guardian";
@@ -54,7 +55,7 @@ export const routes: RouteObject[] = [
         ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
-      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
+      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/learning/schedule", <StudentSchedule />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },
