@@ -35,3 +35,18 @@ describe("state machines", () => {
     expect(() => next(ASSIGNMENT, "draft", "approve")).toThrow(IllegalTransition);
   });
 });
+
+import { ForbiddenError, UpstreamError, toProblem, isRetryable } from "./errors";
+describe("errors", () => {
+  it("maps typed errors to problem bodies without internals", () => {
+    const p = toProblem(new ForbiddenError("not your class"), "c1");
+    expect(p.status).toBe(403);
+    expect(p.body).toMatchObject({ code: "forbidden", correlationId: "c1" });
+    expect(toProblem(new Error("db password=x"), "c2").body.title).toBe("Something went wrong");
+  });
+  it("decides retries", () => {
+    expect(isRetryable(new UpstreamError("telegram 502"))).toBe(true);
+    expect(isRetryable(new ForbiddenError("no"))).toBe(false);
+    expect(isRetryable(new Error("network"))).toBe(true);
+  });
+});
