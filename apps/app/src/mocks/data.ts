@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AttendanceRow, DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AttendanceRow, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -282,4 +282,34 @@ export const attendance: AttendanceRow[] = [
     return att("student", st.id, d, status, st.classId);
   })),
   ...teachers.flatMap((t) => days.map((d, i) => att("teacher", t.id, d, t.id === "t_iyer" && i === days.length - 1 ? "leave" : rand() < 0.04 ? "absent" : "present"))),
+];
+
+// Doubts in 7-B, one in each state, so the inbox, the student page and the assignment tab open mid-use.
+const MINUTE = 60_000;
+const iso = (t: number) => new Date(t).toISOString();
+const dm = (id: string, doubtId: string, authorId: string, body: string, minsAgo: number, internal = false): StoredDoubtMessage =>
+  ({ id, doubtId, authorId, authorRole: authorId.startsWith("t_") ? "teacher" : "student", body, fileKey: null, internal, at: iso(NOW - minsAgo * MINUTE) });
+export const doubtMessages: StoredDoubtMessage[] = [
+  dm("m_1", "d_1", "s_1", "How do I add 2/3 and 3/4? I don't get the common denominator part.", 35),
+  dm("m_2", "d_2", "s_3", "Same as Q9, what do I multiply by?", 180),
+  dm("m_3", "d_2", "t_reddy", "Three students are stuck here. Take it in class tomorrow.", 120, true),
+  dm("m_4", "d_3", "s_0", "What should the conclusion say exactly?", 26 * 60),
+  dm("m_5", "d_3", "t_rao", "Good question. I'll go over conclusions at the start of the next lesson.", 20 * 60),
+  dm("m_6", "d_4", "s_9", "We don't have iodine at home. Can I use the class photo?", 30 * 60),
+  dm("m_7", "d_4", "t_rao", "Yes, use the photo from class and say so in your method.", 28 * 60),
+  dm("m_8", "d_5", "s_5", "Is chapter 4 in the test?", 3 * 24 * 60),
+  dm("m_9", "d_5", "t_sheikh", "Yes, sections 4.1 to 4.3.", 2 * 24 * 60),
+];
+const doubt = (id: string, studentId: string, assignmentId: string | null, questionRef: string, state: Doubt["state"], createdMins: number, updatedMins: number, scheduledFor: string | null = null): Doubt => {
+  const msgs = doubtMessages.filter((m) => m.doubtId === id && !m.internal);
+  return { id, classId: "c_7b", studentId, studentName: students.find((x) => x.id === studentId)?.name ?? "", assignmentId, assignmentTitle: assignments.find((a) => a.id === assignmentId)?.title ?? null,
+    questionRef, chapterRef: null, documentId: null, state, scheduledFor, scheduledLessonId: null, groupId: null,
+    createdAt: iso(NOW - createdMins * MINUTE), updatedAt: iso(NOW - updatedMins * MINUTE), lastMessage: msgs.at(-1)?.body ?? null, messageCount: msgs.length };
+};
+export const doubts: Doubt[] = [
+  doubt("d_1", "s_1", "a_frac", "Q9", "open", 35, 35),
+  doubt("d_2", "s_3", "a_frac", "Q9", "acknowledged", 180, 120),
+  doubt("d_3", "s_0", "a_photo", "Conclusion", "scheduled", 26 * 60, 20 * 60, new Date(NOW + 24 * 60 * MINUTE).toLocaleDateString("en-CA")),
+  doubt("d_4", "s_9", "a_photo", "Iodine test", "answered", 30 * 60, 28 * 60),
+  doubt("d_5", "s_5", null, "Chapter 4", "resolved", 3 * 24 * 60, 2 * 24 * 60),
 ];

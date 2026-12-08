@@ -6,7 +6,7 @@ import * as seed from "../mocks/data";
 import { ApiProblem, DEMO, mockRequest, mockWrite } from "./api";
 import { loadSchool, signOut as remoteSignOut, whoAmI } from "./remote";
 import type { CoverRequest } from "../../worker/api/types";
-import type { Assignment, AttendanceConcern, AttendanceRow, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
+import type { Assignment, AttendanceConcern, AttendanceRow, AuditEvent, CreateDoubtReq, Doubt, DoubtEvent, DoubtState, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 import { currentOn } from "./attendance";
 
 const seeded = {
@@ -14,12 +14,12 @@ const seeded = {
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, attendanceConcerns: [] as AttendanceConcern[],
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, attendanceConcerns: [] as AttendanceConcern[], doubts: seed.doubts, doubtMessages: seed.doubtMessages,
 };
 const empty: typeof seeded = {
   school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
   assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
-  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], attendanceConcerns: [],
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], attendanceConcerns: [], doubts: [], doubtMessages: [],
 };
 const initial = {
   ...(DEMO ? seeded : empty),
@@ -39,6 +39,8 @@ function set(fn: (s: State) => Partial<State>) {
   subs.forEach((f) => f());
 }
 export const getState = () => state;
+/** Staff may respond to doubts and see internal notes; students and parents may not. */
+export const isStaff = (role?: string) => role === "teacher" || role === "coordinator" || role === "admin";
 const subscribe = (f: () => void) => (subs.add(f), () => void subs.delete(f));
 // Whole-state snapshot: state is replaced on every write, so derive in render. Fine at one school's size.
 export function useStore(): State {
@@ -101,6 +103,33 @@ export const actions = {
       const checkins = touched.size ? [...[...away].map((teacherId) => ({ teacherId, status: "on_leave" as const, at: now, via: "web" as const })), ...s.checkins.filter((c) => !touched.has(c.teacherId))] : s.checkins;
       return { attendance: [...s.attendance, ...rows], checkins };
     });
+  },
+  raiseDoubt(r: CreateDoubtReq) {
+    set((s) => {
+      const id = uid("d"), at = new Date().toISOString(), me = s.me?.studentId ?? s.me?.userId ?? "";
+      const st = s.students.find((x) => x.id === me);
+      const d: Doubt = { id, classId: st?.classId ?? "", studentId: me, studentName: st?.name ?? s.me?.name ?? "", assignmentId: r.assignmentId ?? null,
+        assignmentTitle: s.assignments.find((a) => a.id === r.assignmentId)?.title ?? null, questionRef: r.questionRef ?? null, chapterRef: null, documentId: null,
+        state: "open", scheduledFor: null, scheduledLessonId: null, groupId: null, createdAt: at, updatedAt: at, lastMessage: r.body, messageCount: 1 };
+      return { doubts: [d, ...s.doubts], doubtMessages: [...s.doubtMessages, { id: uid("m"), doubtId: id, authorId: me, authorRole: "student" as const, body: r.body, fileKey: null, internal: false, at }] };
+    });
+  },
+  /** Same rules as the server: a staff reply marks it answered; a student's reply on an answered doubt reopens it. */
+  replyDoubt(doubtId: string, body: string, internal: boolean) {
+    set((s) => {
+      const at = new Date().toISOString(), staff = isStaff(s.me?.role);
+      return {
+        doubtMessages: [...s.doubtMessages, { id: uid("m"), doubtId, authorId: s.me?.userId ?? "", authorRole: s.me?.role ?? null, body, fileKey: null, internal, at }],
+        doubts: s.doubts.map((d) => (d.id !== doubtId ? d : {
+          ...d, updatedAt: at, lastMessage: internal ? d.lastMessage : body, messageCount: d.messageCount + (internal ? 0 : 1),
+          state: staff && !internal && (d.state === "open" || d.state === "acknowledged") ? "answered" : !staff && d.state === "answered" ? "open" : d.state,
+        })),
+      };
+    });
+  },
+  transitionDoubt(doubtId: string, event: DoubtEvent, scheduledFor?: string) {
+    const to: Record<DoubtEvent, DoubtState> = { acknowledge: "acknowledged", schedule: "scheduled", resolve: "resolved", reopen: "open" };
+    set((s) => ({ doubts: s.doubts.map((d) => (d.id === doubtId ? { ...d, state: to[event], scheduledFor: event === "schedule" ? scheduledFor ?? null : d.scheduledFor, updatedAt: new Date().toISOString() } : d)) }));
   },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 

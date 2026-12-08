@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
 import { remote } from "../lib/remote";
-import { useMutation } from "../lib/api";
+import { DEMO, useMutation } from "../lib/api";
 
 import { ago } from "../lib/tracker";
 import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
@@ -103,6 +103,7 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
                   <LinkButton to={`/student/submit/${w.id}`} tone="bus">{w.state === "revision_requested" ? "Hand in again" : "Hand in"}</LinkButton>
                   {w.state === "assigned" && <OnIt workId={w.id} />}
                   {w.state !== "blocked" && <Button tone="ghost" onClick={() => setStuck(w.id)}>I'm stuck</Button>}
+                  <LinkButton to={`/student/doubts?assignment=${a.id}`} tone="ghost">Ask a doubt</LinkButton>
                 </div>
               )}
               {stuck === w.id && <StuckForm workId={w.id} onDone={() => setStuck(undefined)} />}
@@ -181,17 +182,6 @@ export function StudentSubmit() {
           </form>
         </Card>
       </div>
-    </>
-  );
-}
-
-/** Doubts get their own record and screen with the doubts API; until then, "I'm stuck" on an assignment reaches the teacher. */
-export function StudentDoubts() {
-  return (
-    <>
-      <PageHeader title="Doubts" />
-      <NotYet what="Asking and following doubts" needs="the doubts API (GET/POST /api/doubts)" />
-      <p className="mt-4">For now, open an assignment in <Link to="/student/learning" className="font-semibold underline">My learning</Link> and tap "I'm stuck". Your teacher sees exactly what you write.</p>
     </>
   );
 }

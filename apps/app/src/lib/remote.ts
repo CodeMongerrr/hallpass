@@ -3,7 +3,7 @@
 import type * as T from "../../worker/api/types";
 import { api } from "./api";
 import { schoolDate } from "./tracker";
-import type { AttendanceConcern, AttendanceRecord, MarkRes, MarkStudentsReq, MarkTeachersReq } from "../mocks/types";
+import type { AttendanceConcern, AttendanceRecord, CreateDoubtReq, Doubt, DoubtDetail, DoubtEvent, MarkRes, MarkStudentsReq, MarkTeachersReq } from "../mocks/types";
 import { schoolDays } from "./attendance";
 import type { Assignment, AuditEvent, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
 
@@ -16,6 +16,7 @@ export const MISSING = {
   digest: "PATCH /api/me/digest (parent digest settings)",
   roster: "a roster file upload that returns rows for /classes/:id/roster/preview",
   attendance: "the attendance API (GET/POST /api/attendance)",
+  doubts: "the doubts API (GET/POST /api/doubts)",
 } as const;
 export type Missing = keyof typeof MISSING;
 
@@ -45,7 +46,7 @@ export async function loadSchool(me: Me) {
   const assignments: Assignment[] = [], workItems: WorkItem[] = [], submissions: Submission[] = [], feedback: Feedback[] = [];
   let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [], audit: AuditEvent[] = [];
   let rooms: Room[] = [], buildings: T.Building[] = [], timetable: TimetableSlot[] = [], coverRequests: T.CoverRequest[] = [];
-  let attendance: AttendanceRecord[] = [], attendanceConcerns: AttendanceConcern[] = [];
+  let attendance: AttendanceRecord[] = [], attendanceConcerns: AttendanceConcern[] = [], doubts: Doubt[] = [];
 
   if (staff) {
     const [cls, grades, tlist, summaries, ev, rm, bl, tt] = await Promise.all([
@@ -98,8 +99,10 @@ export async function loadSchool(me: Me) {
       api<AttendanceConcern[]>("/api/attendance/concerns?kind=student").catch(() => []),
     ]);
     attendance = rows; attendanceConcerns = concerns;
+    doubts = await api<Doubt[]>("/api/doubts").catch(() => []);
     timetable = tt.map((s) => ({ ...s, classId: s.classId ?? undefined, subject: s.subject ?? undefined }));
   } else {
+    if (me.role === "student") doubts = await api<Doubt[]>("/api/doubts").catch(() => []);
     // Students see their own work; guardians each opted-in child's (no feedback text for guardians).
     // Parents get names and classes from their own parent-safe endpoint, never from staff views.
     const children = me.role === "guardian" ? await api<T.GuardianChild[]>("/api/guardian/children") : [];
@@ -126,7 +129,7 @@ export async function loadSchool(me: Me) {
   return {
     school: { id: me.schoolId, name: me.schoolName ?? "", timezone: me.timezone ?? "Asia/Kolkata", agentPaused: false, dutyStart: me.dutyStart, dutyEnd: me.dutyEnd },
     classes, teachers, students, assignments, workItems, submissions, feedback, audit,
-    rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests, attendance, attendanceConcerns,
+    rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests, attendance, attendanceConcerns, doubts,
     // No endpoints yet: empty, and the screens say so.
     proposals: [], policies: [], costDays: [], checkins: [], guardians: [],
   };
@@ -167,6 +170,10 @@ export const remote = {
   /** Only the changes go up; the server skips marks that match what it already has. */
   markStudents: (idemKey: string, r: MarkStudentsReq) => api<MarkRes>("/api/attendance/students", { method: "POST", idemKey, body: r }),
   markTeachers: (idemKey: string, r: MarkTeachersReq) => api<MarkRes>("/api/attendance/teachers", { method: "POST", idemKey, body: r }),
+  raiseDoubt: (idemKey: string, r: CreateDoubtReq) => api<DoubtDetail>("/api/doubts", { method: "POST", idemKey, body: r }),
+  doubt: (id: string) => api<DoubtDetail>(`/api/doubts/${id}`),
+  replyDoubt: (idemKey: string, id: string, body: string, internal: boolean) => api<DoubtDetail>(`/api/doubts/${id}/messages`, { method: "POST", idemKey, body: { body, internal } }),
+  transitionDoubt: (idemKey: string, id: string, event: DoubtEvent, scheduledFor?: string) => api<DoubtDetail>(`/api/doubts/${id}/transition`, { method: "POST", idemKey, body: { event, scheduledFor } }),
   invite: (idemKey: string, r: T.CreateInviteReq) => api<T.CreateInviteRes>("/api/invites", { method: "POST", idemKey, body: r }),
   submissions: (workItemId: string) => api<(T.Submission & { feedback: T.Feedback[] })[]>(`/api/work/${workItemId}/submissions`),
   tracker: (at: Date) => api<T.Whereabouts[]>(`/api/tracker?at=${encodeURIComponent(at.toISOString())}`),
