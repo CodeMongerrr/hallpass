@@ -1,0 +1,42 @@
+// Seams other seats plug into. The channel pipeline calls these; each default is safe (deny or a canned reply)
+// so the pipeline runs end to end before the AI harness and Backend handlers land.
+// Wiring: Backend and AI set these from their own modules, imported once in worker/index.ts.
+import type { Actor, Envelope, IntentResult } from "@hallpass/core";
+
+export type Reply = (text: string, opts?: { buttons?: ({ id: string; label: string } | { url: string; label: string })[][]; dm?: boolean }) => Promise<void>;
+
+export type IntentCtx = {
+  env: Env;
+  envelope: Envelope; // schoolId, userId and classId are resolved from links, never from text
+  actor: Actor;
+  reply: Reply; // goes through the outbox; dm: true sends to the person's private chat
+};
+
+export type Session = { userId: string; schoolId: string; role: Actor["role"] };
+
+export const deps = {
+  // AI seat: intent for one message. Default: nothing understood.
+  classify: async (_env: Env, _e: Envelope, _ctx: { role: string; openAssignments: { id: string; title: string }[] }): Promise<IntentResult> =>
+    ({ intent: "unknown", confidence: 0, entities: {}, missing: [], rationale: "no classifier wired" }),
+
+  // Backend seat: act on one classified intent. Default: say what we can do.
+  handle: async (ctx: IntentCtx, _r: IntentResult): Promise<void> => {
+    if (ctx.envelope.chat.type === "private") await ctx.reply("I didn't catch that. Try /mywork, /stuck or /submit.");
+  },
+
+  // Backend seat: a button that is not a proposal approval (e.g. parent "Seen", "I'm on it").
+  button: async (_ctx: IntentCtx): Promise<void> => {},
+
+  // Backend seat (Better Auth): who is calling. Default: nobody, so /live and /ops refuse.
+  session: async (_req: Request, _env: Env): Promise<Session | null> => null,
+
+  // AI seat: document -> proposal payload for ParseDocument.
+  extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {
+    throw new Error("no extractor wired");
+  },
+
+  // Backend seat: apply an approved proposal (create the assignment, import the roster...). Must be idempotent on proposal id.
+  commit: async (_env: Env, _proposal: { id: string; schoolId: string; intent: string; payload: unknown }): Promise<void> => {
+    throw new Error("no committer wired");
+  },
+};

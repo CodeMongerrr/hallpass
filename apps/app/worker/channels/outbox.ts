@@ -1,0 +1,74 @@
+// Every outbound message is an outbox row first (idempotent on idem_key), then a queue message.
+// The consumer claims the row with a lease, sends, records the provider id. Crash after send and before
+// the update can still resend once: Telegram has no idempotency key, so this is at-least-once by design.
+import { Telegram, TelegramError, type Button } from "@hallpass/channels";
+
+export type OutPayload =
+  | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string }
+  | { kind: "delete"; messageId: string };
+
+export type OutboxMsg = { outboxId: string };
+
+export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET);
+
+const MAX_DELAY_S = 43_200; // Queues cap delaySeconds at 12 h; longer waits re-queue on arrival
+const LEASE_MS = 30_000;
+export const MAX_SEND_ATTEMPTS = 8; // matches max_retries in wrangler.jsonc
+const delayFor = (notBefore: number | null | undefined, now = Date.now()) =>
+  notBefore && notBefore > now ? Math.min(MAX_DELAY_S, Math.ceil((notBefore - now) / 1000)) : 0;
+
+export async function enqueue(env: Env, o: {
+  idemKey: string; schoolId: string | null; correlationId: string; chatId: string; topicId?: string;
+  payload: OutPayload; notBefore?: number;
+}): Promise<string> {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, topic_id, payload, status, attempts, not_before, created_at)
+     VALUES (?, ?, ?, ?, 'telegram', ?, ?, ?, 'pending', 0, ?, ?) ON CONFLICT(idem_key) DO NOTHING`,
+  ).bind(crypto.randomUUID(), o.idemKey, o.schoolId, o.correlationId, o.chatId, o.topicId ?? null, JSON.stringify(o.payload), o.notBefore ?? null, now).run();
+  const row = await env.DB.prepare(`SELECT id, status, not_before FROM outbox WHERE idem_key = ?`).bind(o.idemKey).first<{ id: string; status: string; not_before: number | null }>();
+  // Pending rows are (re)queued: harmless, the lease stops a double send. Sent rows are left alone.
+  if (row!.status === "pending") await env.OUTBOX.send({ outboxId: row!.id } satisfies OutboxMsg, { delaySeconds: delayFor(row!.not_before, now) });
+  return row!.id;
+}
+
+type Row = { id: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
+
+export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)): Promise<void> {
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `UPDATE outbox SET locked_until = ?, attempts = attempts + 1
+     WHERE id = ? AND status = 'pending' AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
+     RETURNING id, chat_id, topic_id, payload, attempts`,
+  ).bind(now + LEASE_MS, msg.body.outboxId, now, now).first<Row>();
+
+  if (!row) {
+    const cur = await env.DB.prepare(`SELECT status, not_before FROM outbox WHERE id = ?`).bind(msg.body.outboxId).first<{ status: string; not_before: number | null }>();
+    if (!cur || cur.status !== "pending") return msg.ack(); // sent, failed or unknown: nothing to do
+    if (cur.not_before && cur.not_before > now) {
+      // Quiet hours: a fresh delayed message, so waiting does not use up retries.
+      await env.OUTBOX.send(msg.body, { delaySeconds: delayFor(cur.not_before, now) });
+      return msg.ack();
+    }
+    return msg.retry({ delaySeconds: 30 }); // another delivery holds the lease
+  }
+
+  const p = JSON.parse(row.payload) as OutPayload;
+  try {
+    let providerId: string | null = null;
+    if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
+    else await api.deleteMessage(row.chat_id, p.messageId);
+    await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL WHERE id = ?`).bind(providerId, row.id).run();
+    msg.ack();
+  } catch (err) {
+    const te = err instanceof TelegramError ? err : null;
+    const permanent = te && !te.retryable;
+    const status = permanent ? "failed" : row.attempts >= MAX_SEND_ATTEMPTS ? "dead" : "pending";
+    // Provider description only; never the message text.
+    await env.DB.prepare(`UPDATE outbox SET status = ?, error = ?, locked_until = NULL WHERE id = ?`)
+      .bind(status, te ? `${te.status} ${te.description}`.slice(0, 300) : String((err as Error)?.name ?? "error"), row.id).run();
+    if (permanent) return msg.ack();
+    // 429 tells us how long to wait; otherwise exponential backoff, 10 s .. 1 h. Past the limit, Queues moves it to the DLQ.
+    msg.retry({ delaySeconds: te?.retryAfter ?? Math.min(3600, 10 * 2 ** (row.attempts - 1)) });
+  }
+}
