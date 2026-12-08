@@ -12,6 +12,7 @@ import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
+import { AddClass, LiveRoster } from "./roster-import";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -365,6 +366,7 @@ export function AdminClasses() {
   return (
     <>
       <PeopleHeader />
+      {!DEMO && <AddClass />}
       {m.error && <div className="mb-6"><ProblemNotice compact problem={m.error} /></div>}
       {invite && (
         <Card className="mb-6 bg-bus-soft p-5" as="div">
@@ -418,7 +420,7 @@ export function AdminClasses() {
 }
 
 export function AdminRoster() {
-  if (!DEMO) return <><PeopleHeader /><NotYet what="Roster import with duplicate review" needs={MISSING.roster} /></>;
+  if (!DEMO) return <><PeopleHeader /><LiveRoster /></>;
   return <RosterReview />;
 }
 function RosterReview() {

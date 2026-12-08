@@ -80,10 +80,18 @@ export type Teacher = { id: string; name: string; email: string | null };
 export type RosterRow = { name: string; guardianName?: string; guardianPhone?: string };
 // POST /api/classes/:id/roster/preview { rows } -> RosterPreviewRow[]
 export type RosterPreviewReq = { rows: RosterRow[] };
-export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string } };
+export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
 export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
+export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
+export type RosterTable = {
+  label: string; columns: string[]; guesses: (RosterColumn | null)[];
+  rows: { cells: string[]; source: string; unclear?: boolean }[];
+  fromImage?: boolean;
+};
+export type RosterReviewRow = RosterRow & { className?: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };
