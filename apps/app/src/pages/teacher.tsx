@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { actions, getState, useStore, type State } from "../lib/store";
-import { mockWrite, useMutation } from "../lib/api";
-
+import { actions, getState, useStore, write, type State } from "../lib/store";
+import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
+import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS } from "../mocks/data";
-import type { Proposal, WorkState } from "../mocks/types";
+import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
-import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const meId = (s: State) => s.me?.userId ?? "t_rao";
@@ -98,6 +98,7 @@ export function TeacherBoard() {
 
 export function TeacherReviewList() {
   const s = useStore();
+  if (!DEMO) return <><PageHeader title="Review" /><NotYet what="Reviewing briefs read from documents" needs={MISSING.proposals} /></>;
   const mine = s.proposals.filter((p) => p.requestedBy === meId(s));
   return (
     <>
@@ -152,6 +153,10 @@ function CollisionWarning({ classId, due, onMove }: { classId: string; due: numb
 }
 
 export function TeacherReview() {
+  if (!DEMO) return <><PageHeader title="Check what I read" /><NotYet what="Reviewing a parsed brief" needs={MISSING.proposals} /></>;
+  return <ProposalReview />;
+}
+function ProposalReview() {
   const { id } = useParams();
   const s = useStore(), nav = useNavigate();
   const p = s.proposals.find((x) => x.id === id);
@@ -235,7 +240,7 @@ export function TeacherNew() {
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState<string>("Science");
   const [instructions, setInstructions] = useState("");
-  const m = useMutation(mockWrite("POST /api/assignments", actions.createAssignment));
+  const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
@@ -256,7 +261,7 @@ export function TeacherNew() {
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               <li>A topic opens in the {s.classes.find((c) => c.id === classId)?.name} Telegram group.</li>
               <li>Each student gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
-              <li>Reminders follow the school ladder (policy v{s.policies[0]!.version}), never in quiet hours.</li>
+              <li>Reminders follow the school ladder{s.policies[0] ? ` (policy v${s.policies[0].version})` : ""}, never in quiet hours.</li>
             </ul>
           </Card>
           {m.error && <ProblemNotice compact problem={m.error} />}
@@ -267,17 +272,41 @@ export function TeacherNew() {
   );
 }
 
+/** Real mode: the work item's attempts with their feedback, reloaded whenever the school reloads. */
+function useRealSubmissions(workItemId: string, syncAt: number | null) {
+  const [data, setData] = useState<{ subs: Submission[] | null; feedback: Feedback[]; error: ApiProblem | null }>({ subs: null, feedback: [], error: null });
+  useEffect(() => {
+    if (DEMO || !workItemId) return;
+    let live = true;
+    remote.submissions(workItemId).then((list) => {
+      if (!live) return;
+      const kind = (mime: string | null): Submission["kind"] => (!mime ? "text" : mime.startsWith("image/") ? "photo" : mime.startsWith("audio/") ? "voice" : "pdf");
+      setData({
+        subs: list.map((x) => ({ id: x.id, workItemId: x.workItemId, attempt: x.attempt, at: Date.parse(x.createdAt), kind: kind(x.mime), text: x.text ?? undefined, fileKey: x.fileKey ?? undefined })),
+        feedback: list.flatMap((x) => x.feedback.map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, at: Date.parse(f.createdAt) }))),
+        error: null,
+      });
+    }, (e) => live && setData({ subs: null, feedback: [], error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the submission.", 0, "internal") }));
+    return () => { live = false; };
+  }, [workItemId, syncAt]);
+  return data;
+}
+
 export function TeacherSubmission() {
   const { id } = useParams();
   const s = useStore();
   const w = s.workItems.find((x) => x.id === id);
   const [body, setBody] = useState("");
-  const m = useMutation(mockWrite("POST /api/submissions/:id/feedback", actions.giveFeedback));
+  const m = useMutation(write(remote.giveFeedback, actions.giveFeedback));
+  const real = useRealSubmissions(id ?? "", s.sync.at);
   if (!w) return <Empty title="Not found" />;
   const st = s.students.find((x) => x.id === w.studentId)!, a = s.assignments.find((x) => x.id === w.assignmentId)!;
-  const subs = s.submissions.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
+  const allSubs = DEMO ? s.submissions : real.subs ?? [], allFb = DEMO ? s.feedback : real.feedback;
+  const subs = allSubs.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
   const latest = subs[0];
-  const history = subs.flatMap((sub) => s.feedback.filter((f) => f.submissionId === sub.id).map((f) => ({ f, sub })));
+  const history = subs.flatMap((sub) => allFb.filter((f) => f.submissionId === sub.id).map((f) => ({ f, sub })));
+  if (!DEMO && real.error) return <ProblemNotice problem={real.error} />;
+  if (!DEMO && !real.subs) return <p aria-busy="true" className="text-ink-2">Loading the submission…</p>;
   return (
     <>
       <p className="mb-2"><Link to="/teacher" className="inline-flex items-center text-sm underline">← Class board</Link></p>
@@ -287,7 +316,7 @@ export function TeacherSubmission() {
           {!latest ? <Empty title="Nothing handed in yet" /> : (
             <>
               <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {latest.attempt} · {latest.kind} · {ago(latest.at)}{latest.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
-              {latest.fileName && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{latest.kind === "photo" ? "IMG" : "PDF"}</span><span className="font-semibold">{latest.fileName}</span></div>}
+              {(latest.fileName || latest.fileKey) && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{latest.kind === "photo" ? "IMG" : latest.kind === "voice" ? "AUD" : "PDF"}</span>{latest.fileKey ? <a className="font-semibold underline" href={`/api/files/${encodeURIComponent(latest.fileKey)}`}>Download the file</a> : <span className="font-semibold">{latest.fileName}</span>}</div>}
               {latest.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{latest.transcript}</p></div>}
               {latest.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{latest.text}</p>}
             </>

@@ -4,10 +4,10 @@ import type { Role, WorkState } from "@hallpass/core";
 
 export type { Role, WorkState };
 
-export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string };
+export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string; email?: string; schoolName?: string; timezone?: string; classIds?: string[]; studentId?: string; childIds?: string[] };
 
 export type School = { id: string; name: string; timezone: string; agentPaused: boolean };
-export type ClassRow = { id: string; name: string; grade: string; joinCode: string; studentCount: number; linkedCount: number; telegramLinked: boolean; teacherIds: string[] };
+export type ClassRow = { id: string; name: string; grade: string; joinCode: string; studentCount: number; linkedCount: number; telegramLinked?: boolean /* unknown from the API today */; teacherIds: string[] };
 export type Teacher = { id: string; name: string; initials: string; subjects: string[]; coverThisWeek: number; buildingId: string };
 export type Student = { id: string; classId: string; name: string; linked: boolean; guardianIds: string[] };
 export type Guardian = { id: string; name: string; phone: string; locale: string; digestTime: string; quiet: boolean; childIds: string[] };
@@ -22,7 +22,7 @@ export type WorkItem = {
 };
 export type Submission = {
   id: string; workItemId: string; attempt: number; at: number;
-  kind: "text" | "photo" | "pdf" | "voice"; text?: string; fileName?: string; transcript?: string;
+  kind: "text" | "photo" | "pdf" | "voice"; text?: string; fileName?: string; fileKey?: string; transcript?: string;
 };
 export type Feedback = { id: string; submissionId: string; teacherId: string; decision: "revision" | "complete" | "comment"; body: string; at: number };
 

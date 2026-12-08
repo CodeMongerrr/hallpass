@@ -1,18 +1,30 @@
-// One in-memory store for the mock school. Screens read with useStore() and write through
-// the actions below; live events from the SchoolLive socket land here too.
-// shortcut: all state is mock and resets on reload; replace action bodies with fetch() calls as Backend endpoints land.
+// One store for the school. Screens read with useStore() and write through actions (demo) or lib/remote (real).
+// Real mode loads everything from /api after sign-in and reloads on every live event or reconnect.
+// Demo mode (?demo) uses the seeded school in mocks/ and keeps changes in memory.
 import { useSyncExternalStore } from "react";
 import * as seed from "../mocks/data";
-import { ApiProblem, mockRequest } from "./api";
+import { ApiProblem, DEMO, mockRequest, mockWrite } from "./api";
+import { loadSchool, signOut as remoteSignOut, whoAmI } from "./remote";
+import type { CoverRequest } from "../../worker/api/types";
 import type { Assignment, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 
-const initial = {
+const seeded = {
   school: seed.school, teachers: seed.teachers, classes: seed.classes, students: seed.students, guardians: seed.guardians,
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverApprovals: {} as Record<string, string>,
-  me: loadMe(),
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[],
+};
+const empty: typeof seeded = {
+  school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
+  assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [],
+};
+const initial = {
+  ...(DEMO ? seeded : empty),
+  coverApprovals: {} as Record<string, string>,
+  // undefined = not known yet (real mode asks /api/me on boot); null = signed out.
+  me: (DEMO ? loadMe() : undefined) as Me | null | undefined,
   liveStatus: "connecting" as "connecting" | "open" | "closed" | "mock",
   // School data load. `at` is when the shown data was last fetched; null until the first load.
   sync: { status: "loading" as "loading" | "ready" | "error", error: null as ApiProblem | null, at: null as number | null },
@@ -45,17 +57,27 @@ function log(e: Omit<AuditEvent, "id" | "at">) {
 const myName = (s: State) => s.me?.name ?? "Someone";
 
 export const actions = {
-  signIn(me: Me) { localStorage.setItem("hallpass.me", JSON.stringify(me)); set(() => ({ me })); },
-  signOut() { localStorage.removeItem("hallpass.me"); set(() => ({ me: null })); },
+  signIn(me: Me) { loadSeq++; if (DEMO) localStorage.setItem("hallpass.me", JSON.stringify(me)); set(() => ({ me, sync: { status: "loading", error: null, at: null } })); },
+  async signOut() {
+    loadSeq++; // a load still in flight for the previous person must not land
+    if (DEMO) localStorage.removeItem("hallpass.me"); else await remoteSignOut();
+    set(() => ({ ...(DEMO ? {} : empty), me: null, sync: { status: "loading", error: null, at: null } }));
+  },
+  /** Real mode: find out who is signed in (the session cookie decides). */
+  async boot() {
+    if (DEMO || state.me !== undefined) return;
+    try { const me = await whoAmI(); set(() => ({ me })); }
+    catch (e) { set(() => ({ me: null, sync: { status: "error", at: null, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't reach the school server.", 0, "network") } })); }
+  },
   /** (Re)fetch school data. Runs on sign-in and on every live reconnect so nothing stays silently stale. */
   async load() {
     const seq = ++loadSeq; // a reconnect refetch can overlap the mount load; only the newest result lands
     set((s) => ({ sync: { ...s.sync, status: "loading", error: null } }));
     try {
-      // shortcut: mock fetch keeps the seeded data; replace with GET /api/... calls that fill these slices.
-      await mockRequest(() => undefined, state.sync.at ? 250 : 500);
+      const data = DEMO || !state.me ? undefined : await loadSchool(state.me);
+      if (DEMO) await mockRequest(() => undefined, state.sync.at ? 250 : 500);
       if (seq !== loadSeq) return;
-      set(() => ({ sync: { status: "ready", error: null, at: Date.now() } }));
+      set(() => ({ ...(data ?? {}), sync: { status: "ready", error: null, at: Date.now() } }));
     } catch (e) {
       if (seq !== loadSeq) return;
       set((s) => ({ sync: { ...s.sync, status: "error", error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the school.", 0, "internal") } }));
@@ -166,3 +188,10 @@ export const actions = {
     return code;
   },
 };
+
+/**
+ * A write for useMutation: in demo mode it applies the store action after a fake round trip; for real it calls
+ * the API with the submit's Idempotency-Key and then reloads the school, so the screen shows what the server holds.
+ */
+export const write = <A extends unknown[]>(real: (idemKey: string, ...a: A) => Promise<unknown>, demo: (...a: A) => unknown) =>
+  DEMO ? mockWrite("demo", demo) : async (idemKey: string, ...a: A) => { await real(idemKey, ...a); await actions.load(); };

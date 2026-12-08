@@ -1,16 +1,28 @@
 // WebSocket to the school's SchoolLive Durable Object at /live. The Worker picks the school from the
 // session cookie, never from the URL. Reconnects with exponential backoff (1s, 2s, 4s ... 30s, jittered).
 import { useEffect } from "react";
-import { actions } from "./store";
+import { actions, getState } from "./store";
+import { DEMO } from "./api";
 import type { LiveEvent } from "../../worker/api/types";
 
 export const backoff = (attempt: number, rnd = Math.random()) => Math.min(30_000, 1000 * 2 ** attempt) * (0.75 + rnd * 0.5);
 
+let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+/** Real mode: any change reloads the school, batched over 400 ms so a burst of events costs one fetch. */
+const reloadSoon = () => { clearTimeout(reloadTimer); reloadTimer = setTimeout(() => void actions.load(), 400); };
+
 export function applyLiveEvent(e: LiveEvent) {
+  if (!DEMO) {
+    const s = getState();
+    // A teacher's screens only show their own classes; other classes' events change nothing for them.
+    if (s.me?.role === "teacher" && "classId" in e && !(s.me.classIds ?? []).includes(e.classId)) return;
+    // Our own write already reloaded; its echo from the socket doesn't need another full reload.
+    if (s.sync.at && Date.now() - s.sync.at < 1500) return;
+    return reloadSoon();
+  }
   switch (e.type) {
     case "work.changed": return actions.moveWork(e.workItemId, e.state);
     case "tracker.checkin": return actions.checkin({ teacherId: e.teacherId, roomId: e.roomId ?? undefined, status: e.status, via: "web" });
-    // shortcut: other events need a refetch; wire them when the matching GET endpoints exist.
     default: return;
   }
 }

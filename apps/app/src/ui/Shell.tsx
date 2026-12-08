@@ -1,10 +1,12 @@
 import { useEffect } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router";
 import { actions, useStore } from "../lib/store";
+import { DEMO } from "../lib/api";
+import { signIn } from "../lib/remote";
 import { useLive } from "../lib/live";
 import { demoAccounts } from "../mocks/data";
 import type { Role } from "../mocks/types";
-import { ProblemNotice, Skeleton, cx } from "./kit";
+import { ProblemNotice, Skeleton, Tag, cx } from "./kit";
 
 export const HOME: Record<Role, string> = { admin: "/admin", teacher: "/teacher", student: "/student", guardian: "/guardian" };
 
@@ -41,7 +43,41 @@ function LiveDot() {
   );
 }
 
-/** Lets a reviewer hop between the four seeded people. Hidden once real auth lands. */
+// Seeded web logins (apps/app/seed.sql, ENVIRONMENT=dev only). Compiled out of production builds.
+// shortcut: signs in as the seed account; swap for Backend's web /as endpoint when it lands.
+export const PERSONAS = import.meta.env.DEV ? [
+  ["admin@hallpass.test", "Anita Menon", "admin"], ["coord@hallpass.test", "Priya Nair", "coordinator"],
+  ["rao@hallpass.test", "Ms. Rao", "teacher, 7-B"], ["das@hallpass.test", "Mr. Das", "teacher, 8-A"],
+  ["riya@hallpass.test", "Riya Sharma", "student"], ["aarav@hallpass.test", "Aarav Shah", "student"],
+  ["meera@hallpass.test", "Meera Iyer", "student"], ["sunita@hallpass.test", "Sunita Sharma", "Riya's parent"],
+] as const : [];
+export const PERSONA_PASSWORD = import.meta.env.DEV ? "hallpass-demo" : "";
+
+/** Dev only: who you are testing as, and a switch to any seeded persona. */
+function TestingAs() {
+  const me = useStore().me, nav = useNavigate();
+  if (!import.meta.env.DEV || DEMO || !me) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 bg-ink px-4 py-1.5 text-sm text-paper sm:px-8" role="region" aria-label="Testing">
+      <span><span className="font-mono text-xs uppercase tracking-wider text-bus">Testing as</span> <strong>{me.name}</strong> · {me.role}</span>
+      <label className="ml-auto inline-flex items-center gap-2">
+        <span className="sr-only">Switch persona</span>
+        <select className="tight rounded border border-paper/40 bg-ink px-2 py-1 text-sm" value={me.email ?? ""}
+          onChange={async (e) => {
+            const next = await signIn(e.target.value, PERSONA_PASSWORD).catch(() => null);
+            if (!next) return;
+            actions.signIn(next);
+            nav(HOME[next.role]);
+          }}>
+          {!PERSONAS.some(([email]) => email === me.email) && <option value="">{me.name}</option>}
+          {PERSONAS.map(([email, name, label]) => <option key={email} value={email}>{name} ({label})</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+/** Demo mode: hop between the four seeded people. */
 function RoleSwitch() {
   const me = useStore().me, nav = useNavigate();
   return (
@@ -65,7 +101,9 @@ function RoleSwitch() {
 export function Shell({ allow }: { allow: Role[] }) {
   const s = useStore(), me = s.me;
   useLive(me?.schoolId);
-  useEffect(() => { if (me?.schoolId) void actions.load(); }, [me?.schoolId]);
+  useEffect(() => { void actions.boot(); }, []);
+  useEffect(() => { if (me?.userId) void actions.load(); }, [me?.userId]);
+  if (me === undefined) return s.sync.status === "error" && s.sync.error ? <div className="p-8"><ProblemNotice problem={s.sync.error} onRetry={() => location.reload()} /></div> : <div className="p-8"><Skeleton /></div>;
   if (!me) return <Navigate to="/login" replace />;
   if (!allow.includes(me.role)) return <Navigate to={HOME[me.role]} replace />;
   const nav = NAV[me.role];
@@ -95,16 +133,17 @@ export function Shell({ allow }: { allow: Role[] }) {
         </nav>
         <div className="hidden px-5 py-4 lg:absolute lg:bottom-0 lg:block lg:w-full">
           <p className="text-sm font-semibold">{me.name}</p>
-          <button className="tight text-sm underline" onClick={() => actions.signOut()}>Sign out</button>
+          <button className="tight text-sm underline" onClick={() => void actions.signOut()}>Sign out</button>
         </div>
       </aside>
       <div className="min-w-0">
+        <TestingAs />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-paper/90 px-4 py-2 backdrop-blur sm:px-8">
           <div className="hidden lg:block"><LiveDot /></div>
           {s.school.agentPaused && <p className="rounded bg-pen px-2 py-0.5 text-xs font-bold text-white">Agent paused: nothing is sent until a coordinator resumes it</p>}
           <div className="ml-auto flex items-center gap-3">
-            <RoleSwitch />
-            <button className="tight text-sm underline lg:hidden" onClick={() => actions.signOut()}>Sign out</button>
+            {DEMO ? <><Tag tone="bus">demo data</Tag><RoleSwitch /></> : null}
+            <button className="tight text-sm underline lg:hidden" onClick={() => void actions.signOut()}>Sign out</button>
           </div>
         </div>
         <main id="main" className="mx-auto max-w-7xl px-4 py-6 sm:px-8 sm:py-8">

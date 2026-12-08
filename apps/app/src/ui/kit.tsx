@@ -137,3 +137,13 @@ export function Skeleton() {
     </div>
   );
 }
+
+/** A screen whose endpoint isn't on the server yet: say so plainly, and point at demo mode. */
+export function NotYet({ what, needs }: { what: string; needs: string }) {
+  return (
+    <div className="rounded-lg border-2 border-dashed border-ink/40 bg-surface p-6">
+      <p className="font-display text-lg font-bold">{what} isn't connected yet</p>
+      <p className="mt-1 text-ink-2">It needs <code className="font-mono text-sm">{needs}</code> on the server. To see this screen with sample data, open it with <a className="underline" href="?demo">?demo</a>.</p>
+    </div>
+  );
+}
