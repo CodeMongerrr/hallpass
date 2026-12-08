@@ -1,4 +1,6 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { NonRetryableError } from "cloudflare:workflows";
+import { ValidationError } from "@hallpass/core";
 import { deps } from "../channels/deps";
 import { enqueue } from "../channels/outbox";
 import { buttonData } from "@hallpass/channels";
@@ -14,13 +16,26 @@ export class ParseDocument extends WorkflowEntrypoint<Env, ParseParams> {
     const proposalId = `doc_${documentId}`;
 
     // Stored as JSON text: step results must be serializable, and the payload shape belongs to the AI seat.
-    const raw = await step.do("extract", { retries: { limit: 3, delay: "10 seconds", backoff: "exponential" } },
-      async () => JSON.stringify(await deps.extract(this.env, { schoolId, documentId })));
+    // UpstreamError: Workflows retries the step. ValidationError (unreadable file): no retry.
+    let raw: string;
+    try {
+      raw = await step.do("extract", { retries: { limit: 3, delay: "10 seconds", backoff: "exponential" } }, async () => {
+        try { return JSON.stringify(await deps.extract(this.env, { schoolId, documentId })); }
+        catch (err) { if (err instanceof ValidationError) throw new NonRetryableError(err.message, "ValidationError"); throw err; }
+      });
+    } catch (err) {
+      const unreadable = (err as Error)?.name === "ValidationError" || err instanceof NonRetryableError;
+      await step.do("record failure", () => this.failed(event, proposalId, unreadable));
+      return { proposalId, state: "failed" };
+    }
     const parsed = JSON.parse(raw) as Awaited<ReturnType<typeof deps.extract>>;
 
     await step.do("store proposal", () => this.env.DB.prepare(
       `INSERT INTO proposals (id, school_id, correlation_id, source, source_id, intent, payload, ambiguities, state, requested_by, workflow_id, created_at)
-       VALUES (?, ?, ?, 'document', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+       VALUES (?, ?, ?, 'document', ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET intent = excluded.intent, payload = excluded.payload, ambiguities = excluded.ambiguities,
+         state = excluded.state, workflow_id = excluded.workflow_id, correlation_id = excluded.correlation_id
+       WHERE proposals.state = 'failed'`, // a retry of a failed parse reuses the row; anything else is left alone
     ).bind(proposalId, schoolId, correlationId, documentId, parsed.intent, JSON.stringify(parsed.payload), JSON.stringify(parsed.ambiguities),
       parsed.ambiguities.length ? "needs_clarification" : "pending", requestedBy, event.instanceId, Date.now()).run().then(() => undefined));
 
@@ -55,4 +70,31 @@ export class ParseDocument extends WorkflowEntrypoint<Env, ParseParams> {
     });
     return { proposalId, state: "committed" };
   }
+
+  // Nothing stays pending: the proposal is failed (shown on the approvals list with Retry), audited, and the
+  // teacher is told in plain words. Idempotent on the instance id.
+  private async failed(event: WorkflowEvent<ParseParams>, proposalId: string, unreadable: boolean) {
+    const { schoolId, documentId, correlationId, requestedBy } = event.payload;
+    const now = Date.now();
+    await this.env.DB.batch([
+      this.env.DB.prepare(`INSERT INTO proposals (id, school_id, correlation_id, source, source_id, intent, payload, ambiguities, state, requested_by, workflow_id, created_at)
+        VALUES (?, ?, ?, 'document', ?, 'unknown', '{}', '[]', 'failed', ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET state = 'failed', workflow_id = excluded.workflow_id WHERE proposals.state IN ('pending', 'needs_clarification', 'failed')`)
+        .bind(proposalId, schoolId, correlationId, documentId, requestedBy, event.instanceId, now),
+      this.env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at)
+        VALUES (?, ?, ?, 'agent', 'model_failure', 'proposal', ?, 'failed', ?, ?)`).bind(crypto.randomUUID(), schoolId, correlationId, proposalId, JSON.stringify({ retryable: !unreadable, instanceId: event.instanceId }), now),
+    ]);
+    const chat = await this.env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities WHERE channel = 'telegram' AND user_id = ? AND school_id = ?`).bind(requestedBy, schoolId).first<{ id: string }>();
+    if (!chat) return;
+    await enqueue(this.env, {
+      idemKey: `proposal:${proposalId}:failed:${event.instanceId}`, schoolId, correlationId, chatId: chat.id,
+      payload: { kind: "text", text: unreadable
+        ? "I couldn't read that file. Please send it again as a PDF or a clear photo."
+        : "I couldn't process that file just now. It's saved on your approvals list; press Retry there." },
+    });
+  }
 }
+
+// The approvals list's Retry button for a failed parse: a fresh instance over the same document.
+export const restartParse = (env: Env, p: Omit<ParseParams, "correlationId">) =>
+  env.PARSE_DOC.create({ params: { ...p, correlationId: crypto.randomUUID() } });
