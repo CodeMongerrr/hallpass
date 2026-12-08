@@ -97,7 +97,8 @@ const COMMON = new Set(("i a an the this that these those your you we our us he 
   "nothing everything all some none no yes first then after before when while because since " +
   "if as at on in by for to of with from about due done pending still yet not ok okay " +
   "teacher teachers school parent parents child student class subject list " +
-  "let lets have has had just only both each every any other more most less one ones what which who how").split(" "));
+  "let lets have has had just only both each every any other more most less one ones what which who how " +
+  "finally first second next later earlier afterwards then am pm step steps").split(" "));
 
 // Numbers (counts, dates, times, marks) and names are the facts most often invented and the easiest to check.
 // Put counts in the input: "3 students" is ungrounded unless a 3 is there. IDs are dropped first,
