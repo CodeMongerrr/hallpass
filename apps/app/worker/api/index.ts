@@ -5,6 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
+import { library } from "./library";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
@@ -424,6 +425,31 @@ api.get("/documents/:id/extract", async (c) => {
   const ids = (c.req.query("sections") ?? "").split(",").filter(Boolean).map(Number);
   if (ids.some((n) => !Number.isInteger(n) || n < 0) || ids.length > 50) throw new ValidationError("sections must be ids like 0,2,5");
   return c.json(await c.var.repo.extractSections(param(c, "id"), ids));
+});
+
+// ---------- school document library (#80) ----------
+// Publish an uploaded document to staff, the school or a class; ask questions answered from what the asker may see,
+// with sources that open at the cited section. Library rules live in ./library.
+const lib = (c: C) => library(makeDb(c.env.DB), c.var.actor, { correlationId: c.get("correlationId"), files: c.env.FILES });
+const libraryCreate = z.object({ documentId: id, title: z.string().trim().min(1).max(160), kind: z.enum(["policy", "material"]),
+  audience: z.enum(["staff", "school", "class"]), classId: id.optional(), seriesId: id.optional() });
+api.get("/library", async (c) => c.json(await lib(c).list(z.string().max(100).optional().parse(c.req.query("q")))));
+api.post("/library", async (c) => c.json(await lib(c).create(await body(c, libraryCreate)), 201));
+api.post("/library/:id/publish", async (c) => {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, sink: d1RunSink(makeDb(c.env.DB)) };
+  return c.json(await lib(c).publish(param(c, "id"), (documentId) => c.var.repo.extractDocument(documentId, (file) => toText(c.env.AI as never, file, meta))));
+});
+api.get("/library/:id/sections/:sectionId", async (c) => c.json(await lib(c).section(param(c, "id"), z.coerce.number().int().min(0).max(10_000).parse(c.req.param("sectionId")))));
+api.get("/library/:id/file", async (c) => {
+  const f = await lib(c).file(param(c, "id"));
+  return new Response(f.body, { headers: { "content-type": f.mime, "content-disposition": `attachment; filename="${f.name.replace(/[^\w .-]/g, "_").slice(0, 100)}"`, "x-content-type-options": "nosniff" } });
+});
+api.post("/library/ask", async (c) => {
+  await limit(c, "library"); // each question may run the model
+  const { question } = await body(c, z.object({ question: z.string().trim().min(3).max(500) }));
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+  return c.json(await lib(c).ask(question, (q) => h.answerFromLibrary(q, meta)));
 });
 
 // ---------- lessons and class notes ----------
