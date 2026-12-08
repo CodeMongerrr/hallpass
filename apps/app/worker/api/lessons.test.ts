@@ -75,4 +75,20 @@ describe("lessons", () => {
     await expect(as(db, actors.student).listLessons({ classId: "c7b" })).rejects.toThrow(ForbiddenError);
     expect((await as(db, actors.admin).listLessons({ classId: "c7b", from: nextMon, to: nextMon })).map((l) => l.date)).toEqual([nextMon]);
   });
+
+  it("closes only the questions the teacher ticks, and a lesson that wasn't held closes none", async () => {
+    const t = as(db, actors.teacher), st = as(db, actors.student);
+    const postponed = await t.openLesson({ slotId: raoSlot, date: "2026-12-21" });
+    const later = await t.openLesson({ slotId: raoSlot, date: "2026-12-28" });
+    const [a, b] = [await st.createDoubt({ body: "First" }), await st.createDoubt({ body: "Second" })];
+    for (const d of [a, b]) await t.transitionDoubt(d.id, { event: "schedule", lessonId: postponed.id });
+    await expect(t.completeLesson(postponed.id, { status: "not_held", topic: "Moved", resolvedDoubtIds: [a.id] })).rejects.toThrow(ValidationError);
+    await t.completeLesson(postponed.id, { status: "not_held", topic: "Moved" });
+    expect((await st.getDoubt(a.id)).state).toBe("scheduled");
+    expect((await st.getDoubt(b.id)).state).toBe("scheduled");
+    for (const d of [a, b]) await t.transitionDoubt(d.id, { event: "schedule", lessonId: later.id }); // moved after the postponement
+    await t.completeLesson(later.id, { status: "completed", resolvedDoubtIds: [a.id] });
+    expect((await st.getDoubt(a.id)).state).toBe("resolved");
+    expect((await st.getDoubt(b.id)).state).toBe("scheduled");
+  });
 });
