@@ -89,13 +89,16 @@ export async function loadSchool(me: Me) {
     timetable = tt.map((s) => ({ ...s, classId: s.classId ?? undefined, subject: s.subject ?? undefined }));
   } else {
     // Students see their own work; guardians each opted-in child's (no feedback text for guardians).
-    const ids = me.role === "student" ? (me.studentId ? [me.studentId] : []) : (me.childIds ?? []);
+    // Parents get names and classes from their own parent-safe endpoint, never from staff views.
+    const children = me.role === "guardian" ? await api<T.GuardianChild[]>("/api/guardian/children") : [];
+    const ids = me.role === "student" ? (me.studentId ? [me.studentId] : []) : children.map((c) => c.studentId);
+    for (const c of children) if (!classes.some((x) => x.id === c.classId)) classes.push({ id: c.classId, name: c.className, grade: "", joinCode: "", studentCount: 0, linkedCount: 0, teacherIds: [] });
     const lists = await Promise.all(ids.map((sid) => api<T.StudentWork[]>(`/api/students/${sid}/work`)));
     for (const [i, list] of lists.entries()) {
       const sid = ids[i]!;
-      // shortcut: parents get no names until GET /api/guardian/children lands; /api/work/:id is staff and student only.
-      const name = me.role === "student" ? me.name : ids.length > 1 ? `Your child ${i + 1}` : "Your child";
-      students.push({ id: sid, classId: "", name, linked: true, guardianIds: me.role === "guardian" ? [me.userId] : [] });
+      const child = children[i];
+      const name = me.role === "student" ? me.name : child?.firstName ?? "Your child";
+      students.push({ id: sid, classId: child?.classId ?? "", name, linked: true, guardianIds: me.role === "guardian" ? [me.userId] : [] });
       for (const w of list) {
         if (!assignments.some((a) => a.id === w.assignmentId)) assignments.push({ id: w.assignmentId, classId: "", subject: subjectOf(w.subject), title: w.title, instructions: "", dueAt: ms(w.dueAt), state: "published", createdBy: "" });
         workItems.push({ id: w.workItemId, assignmentId: w.assignmentId, studentId: sid, state: w.state, lastActivityAt: Date.now() });
