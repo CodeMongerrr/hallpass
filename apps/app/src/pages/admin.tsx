@@ -6,6 +6,7 @@ import { MISSING, remote } from "../lib/remote";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
+import type { TraceWhy } from "../../worker/api/types"; // GET /api/trace/:correlationId/why, admins only
 import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
 
@@ -578,9 +579,6 @@ function explain(evs: AuditEvent[]) {
   return parts.join(" ");
 }
 
-// GET /api/trace/:correlationId/why (Backend route over AI's explainTrace).
-// shortcut: proposed shape until Backend publishes it in worker/api/types.ts; swap for the real type then.
-export type TraceWhy = { text: string; source: "model" | "template"; decidingEventId: string | null };
 
 function useWhy(cid: string, evs: AuditEvent[] | undefined) {
   const [state, setState] = useState<{ status: "idle" | "loading" | "ok" | "error"; why?: TraceWhy; error?: ApiProblem }>({ status: "idle" });
