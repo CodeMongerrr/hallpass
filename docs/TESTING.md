@@ -109,3 +109,10 @@ When a migration changes a table, `MIG-4` covers it automatically. When a migrat
 | Observable fallback | `model.json` fail-upstream, fail-bad-json, fail-no-key (ai_runs row, `model: "rules"`, asks first) |
 | Incorrect model claims | `model.json` doc-wrong-model-claims, msg-prompt-like; `evals/messages.json` (invented drafts) |
 | Model failures | `model.json` modelFailures; `tests/security/ai-failure.test.ts` |
+
+## Known gaps (not proof yet)
+
+- Web role and state tests (`apps/app/src/routes.test.tsx`) render against demo mocks, not live API responses. The API side is covered by `acceptance.test.ts`; joining a page to a real response is the staging run in #90.
+- Layout at phone width is checked structurally (both navs exist, same places), not visually. Pixel checks at 360 and 1280 px are manual, and #90 is where they happen.
+- The upload-to-extract path is tested with the extractor wired inside the test; the real staging extraction is part of #90.
+- The live model stage's budget cap is checked before each call. Calls already in flight can overshoot it by up to one concurrent batch.

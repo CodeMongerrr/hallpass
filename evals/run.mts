@@ -27,6 +27,7 @@ function loadEnv() {
 const rows: RunRow[] = [];
 let client: ModelClient;
 const budgetUsd = Number(process.env.HALLPASS_LIVE_BUDGET_USD ?? 0.25);
+if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) { console.error("HALLPASS_LIVE_BUDGET_USD must be a positive number."); process.exit(2); }
 const spent = () => rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
 if (real) {
   if (process.env.HALLPASS_LIVE_EVAL !== "1") {

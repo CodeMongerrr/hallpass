@@ -67,7 +67,7 @@ describe("AUTH-2 staff-only routes as a student and as a parent", { timeout: 120
     ["GET", "/audit"], ["GET", "/tracker"], ["GET", "/tracker/usr_rao"], ["GET", "/classes/cls_7b/students"],
     ["POST", "/grades", { name: "Grade 9" }], ["POST", "/classes", { name: "9-A", gradeId: "grd_7" }], ["POST", "/assignments", { classId: "cls_7b", title: "X", instructions: "x", dueAt: "2026-12-20T17:00:00+05:30" }],
     ["POST", "/assignments/asg_fractions/transition", { event: "cancel" }], ["POST", "/classes/cls_7b/roster/commit", { rows: [] }], ["POST", "/cover", { date: "2026-12-20", teacherId: "usr_rao" }],
-    ["DELETE", "/rooms/rm_7b"], ["GET", "/trace/cor_x/why"],
+    ["DELETE", "/rooms/rm_7b"], ["GET", "/trace/cor_x/why"], ["GET", "/assignments/asg_fractions"],
   ];
   it.each(["student", "guardian"])("%s is refused (403/404) on every staff-only route", async (who) => {
     expect(await sweep(who, STAFF_ONLY), `staff-only routes a ${who} could use`).toEqual([]);
@@ -83,14 +83,16 @@ describe("SCOPE-1 another school's admin and a teacher of another class", { time
       ["POST", "/doubts/dbt_aarav_fr/messages", { body: "hi" }],
     ]), "cross-school reads or writes that were not refused").toEqual([]);
   });
-  it("another school's admin deleting a seeded room by id leaves it in place", async () => {
-    // shortcut: today this answers 204 (a no-op scoped to the caller's school); the rule checked is that nothing changes.
-    await call("/rooms/rm_7b", { method: "DELETE", headers: { cookie: cookies.otherAdmin!, "idempotency-key": crypto.randomUUID() } });
+  it("another school's admin deleting a seeded room by id is refused, leaves it in place and logs no delete", async () => {
+    const res = await call("/rooms/rm_7b", { method: "DELETE", headers: { cookie: cookies.otherAdmin!, "idempotency-key": crypto.randomUUID() } });
+    expect(denied(res.status), `cross-school room delete answered ${res.status}`).toBe(true);
+    expect(await env.d1.prepare(`SELECT count(*) AS n FROM audit_events WHERE action = 'room.delete' AND outcome = 'ok' AND resource_id = 'rm_7b'`).first(), "false room.delete ok audit rows").toEqual({ n: 0 });
     expect(await env.d1.prepare(`SELECT school_id AS schoolId FROM rooms WHERE id = 'rm_7b'`).first(), "seeded room after another school's delete").toEqual({ schoolId: "sch_demo" });
   });
   it("the 7-B teacher cannot read or change 8-A's roster and work", async () => {
     expect(await sweep("teacher7b", [
       ["GET", "/classes/cls_8a/students"], ["GET", "/work/wi_kabir_al"], ["GET", "/students/stu_kabir/work"],
+      ["GET", "/assignments/asg_algebra"], ["GET", "/assignments/asg_algebra/evidence"],
       ["POST", "/work/wi_kabir_al/transition", { event: "stuck", reason: "x" }],
     ]), "another class's records the teacher could reach").toEqual([]);
   });
