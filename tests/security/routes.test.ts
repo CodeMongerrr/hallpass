@@ -94,6 +94,21 @@ describe("dead letters", () => {
   });
 });
 
+describe("dead outbox retry", () => {
+  it("a dead send the provider confirmed is not resent (409); unconfirmed dead and failed rows are", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    const row = (id: string, status: string, pid: string | null) => h.sql(`INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, provider_message_id, created_at)
+      VALUES (?, ?, 'schA', 'c', 'telegram', '1', '{"kind":"text","text":"x"}', ?, 8, ?, 0)`, id, id, status, pid);
+    row("sent1", "dead", "777"); row("lost1", "dead", null); row("fail1", "failed", null);
+    const r = await call("/ops/dead/outbox/sent1/retry", { method: "POST" });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { title: string }).title).toBe("already delivered, not resent");
+    expect((await call("/ops/dead/outbox/lost1/retry", { method: "POST" })).status).toBe(204);
+    expect((await call("/ops/dead/outbox/fail1/retry", { method: "POST" })).status).toBe(204);
+    expect(h.sql(`SELECT id, status FROM outbox ORDER BY id`)).toEqual([{ id: "fail1", status: "pending" }, { id: "lost1", status: "pending" }, { id: "sent1", status: "dead" }]);
+  });
+});
+
 describe("ops hardening", () => {
   it("refuses a cross-site POST even with an admin session", async () => {
     (h.env as any).ENVIRONMENT = "dev";
