@@ -681,7 +681,7 @@ function WorkHeader() {
   return (
     <>
       <PageHeader title="Academic work"><LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton></PageHeader>
-      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/library", "Library"]]} />
+      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/tests", "Tests"], ["/teacher/work/library", "Library"]]} />
     </>
   );
 }
