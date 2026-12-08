@@ -13,14 +13,16 @@ export function d1(db: DatabaseSync) {
     bind: (...p: unknown[]) => stmt(sql, p),
     all: async () => ({ results: db.prepare(sql).all(...norm(params)), success: true, meta: {} }),
     first: async (col?: string) => { const r = (db.prepare(sql).all(...norm(params))[0] ?? null) as any; return col && r ? r[col] : r; },
-    run: async () => { const r = db.prepare(sql).run(...norm(params)); return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+    runSync: () => { const r = db.prepare(sql).run(...norm(params)); return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+    run: async () => stmt(sql, params).runSync(),
     raw: async () => db.prepare(sql).all(...norm(params)).map((r) => Object.values(r as object)),
   });
   return {
     prepare: (sql: string) => stmt(sql),
     batch: async (stmts: any[]) => {
       db.exec("BEGIN");
-      try { const out = []; for (const s of stmts) out.push(await s.run()); db.exec("COMMIT"); return out; }
+      // no await inside: like D1, a batch is one atomic unit, so concurrent batches cannot interleave
+      try { const out = stmts.map((s) => s.runSync()); db.exec("COMMIT"); return out; }
       catch (e) { db.exec("ROLLBACK"); throw e; }
     },
     exec: async (sql: string) => db.exec(sql),
@@ -32,10 +34,15 @@ const queue = (log: Sent[]) => ({
   send: async (body: unknown, o?: { delaySeconds?: number }) => { log.push({ body, delaySeconds: o?.delaySeconds }); },
   sendBatch: async (msgs: { body: unknown }[]) => { for (const m of msgs) log.push({ body: m.body }); },
 });
+export const migrationFiles = () => readdirSync(MIGRATIONS).filter((x) => x.endsWith(".sql")).sort();
+// Applies migration files [from, to) in order, the way the test builders always have; the cut lets a test stop at an older schema.
+export function applyMigrations(sqlite: DatabaseSync, from = 0, to = Infinity) {
+  for (const f of migrationFiles().slice(from, to))
+    for (const s of readFileSync(join(MIGRATIONS, f), "utf8").split("--> statement-breakpoint")) if (s.trim()) sqlite.exec(s);
+}
 export function makeEnv() {
   const sqlite = new DatabaseSync(":memory:");
-  for (const f of readdirSync(MIGRATIONS).filter((x) => x.endsWith(".sql")).sort())
-    for (const s of readFileSync(join(MIGRATIONS, f), "utf8").split("--> statement-breakpoint")) if (s.trim()) sqlite.exec(s);
+  applyMigrations(sqlite);
   const inbound: Sent[] = [], outbox: Sent[] = [], files = new Map<string, Uint8Array>(), broadcasts: { school: string; event: unknown }[] = [];
   const env: any = {
     DB: d1(sqlite),

@@ -80,10 +80,18 @@ export type Teacher = { id: string; name: string; email: string | null };
 export type RosterRow = { name: string; guardianName?: string; guardianPhone?: string };
 // POST /api/classes/:id/roster/preview { rows } -> RosterPreviewRow[]
 export type RosterPreviewReq = { rows: RosterRow[] };
-export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string } };
+export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
 export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
+export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
+export type RosterTable = {
+  label: string; columns: string[]; guesses: (RosterColumn | null)[];
+  rows: { cells: string[]; source: string; unclear?: boolean }[];
+  fromImage?: boolean;
+};
+export type RosterReviewRow = RosterRow & { className?: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };
@@ -95,7 +103,18 @@ export type AssignmentSummary = {
 };
 // GET /api/assignments?classId= -> AssignmentSummary[]
 // POST /api/assignments -> AssignmentSummary (state "draft"; work items created on approve)
-export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[] };
+// audienceHash: from POST /api/assignments/preview. If the targets now resolve to other students -> 409
+// { code: "audience_changed", before: <the hash sent>, after: AudiencePreview }. Group and student audiences
+// are stored as their resolved students, so a later group edit never adds or removes work.
+export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[]; audienceHash?: string };
+// POST /api/assignments/preview  staff who can set work for the class. Empty audience -> 400.
+export type AudiencePreviewReq = { classId: string; targets: Target[] };
+export type AudiencePreview = { recipients: number; chat: number; webOnly: number; audienceHash: string };
+// GET  /api/classes/:id/groups -> StudentGroup[]      POST /api/classes/:id/groups SaveGroupReq -> { id }
+// PUT  /api/groups/:id SaveGroupReq -> { id }          staff of the class (teacher, coordinator, admin) only;
+// members must be students of the group's class; empty name or no members -> 400. Groups are never shown to students.
+export type StudentGroup = { id: string; name: string; studentIds: string[]; inUse: number };
+export type SaveGroupReq = { name: string; studentIds: string[] };
 // GET /api/assignments/:id -> AssignmentDetail
 export type AssignmentDetail = AssignmentSummary & { instructions: string; targets: Target[]; work: WorkItem[] };
 // POST /api/assignments/:id/transition -> AssignmentSummary
@@ -340,6 +359,37 @@ export type MoveStudentReq = { classId: string; preview?: boolean };
 // PUT  /api/coordinators/:id/grades { gradeIds } -> 204
 // PATCH /api/users/:id/role { role } -> 204   staff roles only; the last admin cannot step down without a successor
 export type SetRoleReq = { role: "admin" | "coordinator" | "teacher" };
+
+// ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
+// States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use
+// the manual editor; transient: retry); rejected; expired (untouched for 14 days). All routes: the class's teacher
+// or an admin (assignment.create).
+export type BriefState = "reading" | "needs_input" | "ready" | "published" | "failed" | "rejected" | "expired";
+export type BriefField = "title" | "subject" | "dueAt" | "instructions";
+export type BriefQuestion = { field: string; reason: string; question: string; quote?: string; answered: boolean };
+export type Brief = {
+  id: string; classId: string; authorId: string; documentId: string | null; hasPastedText: boolean;
+  state: BriefState; failure: "unreadable" | "transient" | null;
+  // per field: what the model read (with its source quote) and what the teacher set; publish uses value ?? suggested
+  fields: Record<BriefField, { suggested: unknown; confidence: number | null; sourceQuote: string | null; value: unknown | null }>;
+  questions: BriefQuestion[]; // open ones block publishing
+  warnings: string[]; // instruction-like text found in the document: shown, never acted on
+  timezone: string; // dueAt is shown and confirmed in this school time zone
+  version: number; assignmentId: string | null; createdAt: string; updatedAt: string;
+};
+// POST /api/briefs { classId, documentId? | text? } -> Brief (reading; the read runs in the background)
+//   documentId from POST /api/classes/:id/documents (PDF, DOCX, photo); text for a pasted brief (max 20,000 chars).
+export type CreateBriefReq = { classId: string; documentId?: string; text?: string };
+// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief
+// POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
+// PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
+export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };
+// POST /api/briefs/:id/approve { version, targets?, audienceHash? } -> { brief, assignment }   publishes once; a repeat
+//   returns the same assignment. 409 if the brief changed since that version, or (audience_changed) if the recipients
+//   moved since the preview; 400 while questions are open.
+export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
+export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
+// POST /api/briefs/:id/reject -> Brief
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

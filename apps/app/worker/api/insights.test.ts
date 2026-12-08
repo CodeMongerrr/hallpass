@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
+import { assignmentInsight as generateInsight, d1InsightCache, fakeClient, insightInputFromEvidence } from "@hallpass/ai";
 import { actors, as, fixture, testDb } from "./test-db";
 
 let env: Awaited<ReturnType<typeof testDb>>;
@@ -60,6 +61,19 @@ describe("assignment evidence and insight", () => {
     expect(fresh).toMatchObject({ stale: false, evidenceCount: ev.items.length, students: { s1: "Riya Sharma", s2: "Aarav Shah" } });
     const d = ev.items.find((i) => i.kind === "doubt")!;
     await as(db, actors.teacher).replyDoubt(d.id, { body: "Try listing multiples." });
+    expect((await as(db, actors.teacher).assignmentInsight(asgId))!.stale).toBe(true);
+  });
+
+  // Regression: the insight batch stores the generator's hash; Backend's "stale" must compute the same one.
+  it("is fresh right after the generator stores an insight, and stale after a new reply", async () => {
+    await db.delete(t.assignmentInsights).where(eq(t.assignmentInsights.assignmentId, asgId));
+    const ev = await as(db, actors.teacher).assignmentEvidence(asgId);
+    const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(eq(t.students.classId, "c7b"));
+    const input = insightInputFromEvidence({ assignmentId: asgId, schoolId: "A", assignmentTitle: "Fractions", students, items: ev.items });
+    await generateInsight(fakeClient(() => ({ summary: "1 student asked about common denominators.", groups: [] })), input, { correlationId: "t", cache: d1InsightCache(db) });
+    expect((await as(db, actors.teacher).assignmentInsight(asgId))!.stale).toBe(false);
+    const d = ev.items.find((i) => i.kind === "doubt")!;
+    await as(db, actors.student).replyDoubt(d.id, { body: "Still stuck on Q3" });
     expect((await as(db, actors.teacher).assignmentInsight(asgId))!.stale).toBe(true);
   });
 });
