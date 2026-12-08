@@ -961,6 +961,25 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       live({ type: "assignment.changed", assignmentId: id, classId: a.classId, state: to });
       return (await summaries([{ ...a, state: to }]))[0]!;
     },
+    // A new due date for a published assignment: guarded on the date it replaces, audited with both. Reminders follow
+    // it on their own: their decisions are keyed by due date, and a queued reminder for the old date is dropped when
+    // it is rechecked before sending (jobs/reminder-check.ts).
+    async rescheduleAssignment(id: string, dueAt: string): Promise<T.AssignmentSummary & { previousDueAt: string }> {
+      const a = await getAssignment(id, "assignment.create");
+      await guard("assignment.create", { classId: a.classId }, ["assignment", id]);
+      if (a.state !== "published") throw new ConflictError(`assignment is ${a.state}`);
+      const d = Date.parse(dueAt);
+      if (Number.isNaN(d) || !/[zZ]|[+-]\d\d:\d\d$/.test(dueAt)) throw new ValidationError("dueAt must be an ISO date with a time zone");
+      if (d <= now().getTime()) throw new ValidationError("dueAt must be in the future");
+      const to = new Date(d);
+      const res = await batch(db, [
+        db.update(t.assignments).set({ dueAt: to }).where(and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id), eq(t.assignments.state, "published"), eq(t.assignments.dueAt, a.dueAt))),
+        insertIfChanged(db, t.auditEvents, auditRow("assignment.reschedule", "assignment", id, "ok", { from: a.dueAt.toISOString(), to: to.toISOString() })),
+      ]);
+      if (!changed(res[0])) throw new ConflictError("assignment changed, reload");
+      live({ type: "assignment.changed", assignmentId: id, classId: a.classId, state: "published" });
+      return { ...(await summaries([{ ...a, dueAt: to }]))[0]!, previousDueAt: a.dueAt.toISOString() };
+    },
     async collisions(classId: string, date: string): Promise<T.Collision> {
       await getClass(classId, "progress.view");
       await guard("progress.view", { classId }, ["class", classId]);
