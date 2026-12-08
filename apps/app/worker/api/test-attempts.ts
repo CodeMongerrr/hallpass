@@ -44,6 +44,9 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
   const find = (paperId: string) => db.query.testAttempts.findFirst({ where: and(eq(t.testAttempts.paperId, paperId), eq(t.testAttempts.studentId, actor.studentId!)) });
   const withEvent = (r: Row, kind: Event["kind"]) => [...(r.events as Event[]), { at: now().toISOString(), kind }].slice(-MAX_EVENTS);
   const open = (r: Row) => r.state === "in_progress" && now().getTime() <= r.deadlineAt.getTime() + GRACE_MS;
+  // finalizedNow in every reply means "hand the work in now": the attempt is final and the work item still isn't handed
+  // in. Keyed on the work item, so a hand-in that failed is tried again on the student's next visit, and never twice.
+  const handIn = (row: Row | undefined, w: { state: string }) => !!row && row.state !== "in_progress" && ["assigned", "in_progress", "blocked"].includes(w.state);
 
   // Write a change on the version read; another device's write in between means read again and redo it.
   async function update(r: Row, set: (cur: Row) => Partial<Row> | null): Promise<Row> {
@@ -76,8 +79,8 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
     // What the student sees before, during and after: the paper (no keys), their attempt if any, and the window.
     async get(paperId: string): Promise<T.TestAttemptRes & { finalizedNow: boolean; workItemId: string }> {
       const { p, w, a } = await paperFor(paperId);
-      const { row, finalizedNow } = await settle(await find(paperId));
-      return { paper: studentPaper(p), attempt: row ? view(row, p) : null, closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow, workItemId: w.id };
+      const { row } = await settle(await find(paperId));
+      return { paper: studentPaper(p), attempt: row ? view(row, p) : null, closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow: handIn(row, w), workItemId: w.id };
     },
     // Start once; every later start (reload, second device) resumes the same attempt and the same clock.
     async start(paperId: string): Promise<T.TestAttemptRes & { finalizedNow: boolean; workItemId: string }> {
@@ -100,8 +103,8 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
       } else if (open(r)) {
         r = await update(r, (cur) => ({ events: withEvent(cur, "resume") }));
       }
-      const { row, finalizedNow } = await settle(r);
-      return { paper: studentPaper(p), attempt: view(row!, p), closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow, workItemId: w.id };
+      const { row } = await settle(r);
+      return { paper: studentPaper(p), attempt: view(row!, p), closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow: handIn(row, w), workItemId: w.id };
     },
     // One answer. rev counts up on the device per question; an older or equal rev than the stored one is stale.
     async save(paperId: string, questionId: string, r: T.SaveAnswerReq): Promise<T.SaveAnswerRes & { finalizedNow: boolean; workItemId: string }> {
@@ -114,7 +117,7 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
       if (!open(row!)) {
         if (row!.state !== "in_progress" || finalizedNow) await update(row!, (x) => ({ events: withEvent(x, "late_save") })).catch(() => null);
         const kept = (row!.answers as Answers)[questionId];
-        return { questionId, accepted: false, reason: "closed", rev: kept?.rev ?? 0, savedAt: kept?.savedAt ?? null, finalizedNow, workItemId: w.id };
+        return { questionId, accepted: false, reason: "closed", rev: kept?.rev ?? 0, savedAt: kept?.savedAt ?? null, finalizedNow: handIn(row, w), workItemId: w.id };
       }
       let stale = false;
       const saved = await update(row!, (x) => {
@@ -132,7 +135,7 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
       const cur = await find(paperId);
       if (!cur) throw new ConflictError("start the test first");
       const ids = new Set((p.questions as PaperQuestion[]).map((q) => q.id));
-      let { row, finalizedNow } = await settle(cur);
+      let { row } = await settle(cur);
       if (row!.state === "in_progress") {
         row = await update(row!, (x) => {
           if (x.state !== "in_progress") return null;
@@ -143,10 +146,9 @@ export function testAttempts(db: DB, actor: Actor, ctx: Ctx) {
           }
           return { answers, state: "submitted", submittedAt: now(), events: withEvent(x, "submit") };
         });
-        finalizedNow = row.state === "submitted";
-        if (finalizedNow) await audit("test_attempt.submit", row.id, { paperId, answered: Object.values(row.answers as Answers).filter((x) => x.value.trim()).length });
+        if (row.state === "submitted" && cur.state === "in_progress") await audit("test_attempt.submit", row.id, { paperId, answered: Object.values(row.answers as Answers).filter((x) => x.value.trim()).length });
       }
-      return { paper: studentPaper(p), attempt: view(row!, p), closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow, workItemId: w.id };
+      return { paper: studentPaper(p), attempt: view(row!, p), closesAt: a.dueAt.toISOString(), now: now().toISOString(), finalizedNow: handIn(row, w), workItemId: w.id };
     },
   };
 }
@@ -157,6 +159,9 @@ export async function attemptsForPaper(db: DB, actor: Actor, paperId: string): P
   if (!p) throw new NotFoundError("test paper");
   if (!can(actor, "assignment.create", { schoolId: actor.schoolId, classId: p.classId }).allow) throw new ForbiddenError("not_your_class");
   const rows = await db.query.testAttempts.findMany({ where: and(eq(t.testAttempts.schoolId, actor.schoolId), eq(t.testAttempts.paperId, paperId)) });
-  return rows.map((r) => ({ id: r.id, studentId: r.studentId, state: r.state, startedAt: r.startedAt.toISOString(), deadlineAt: r.deadlineAt.toISOString(),
-    submittedAt: r.submittedAt?.toISOString() ?? null, answers: r.answers as Answers, events: r.events as Event[] }));
+  // shortcut: an attempt nobody reopens after time is up reads as finished here, but its work item is only handed in on
+  // the student's next visit; add a Ticker sweep (with a student-scoped hand-in) if teachers need it sooner.
+  const late = (r: Row) => r.state === "in_progress" && Date.now() > r.deadlineAt.getTime() + GRACE_MS;
+  return rows.map((r) => ({ id: r.id, studentId: r.studentId, state: late(r) ? "expired" : r.state, startedAt: r.startedAt.toISOString(), deadlineAt: r.deadlineAt.toISOString(),
+    submittedAt: (late(r) ? r.deadlineAt : r.submittedAt)?.toISOString() ?? null, answers: r.answers as Answers, events: r.events as Event[] }));
 }

@@ -62,6 +62,8 @@ const myName = (s: State) => s.me?.name ?? "Someone";
 export const actions = {
   signIn(me: Me) { loadSeq++; if (DEMO) localStorage.setItem("hallpass.me", JSON.stringify(me)); set(() => ({ me, sync: { status: "loading", error: null, at: null } })); },
   async signOut() {
+    // unsent test answers don't stay on a shared phone after sign-out (#83)
+    try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i)!; if (k.startsWith("hallpass.test.")) localStorage.removeItem(k); } } catch { /* storage off */ }
     loadSeq++; // a load still in flight for the previous person must not land
     if (DEMO) localStorage.removeItem("hallpass.me"); else await remoteSignOut();
     set(() => ({ ...(DEMO ? {} : empty), me: null, sync: { status: "loading", error: null, at: null } }));

@@ -585,9 +585,10 @@ api.post("/tests/:id/questions/:qid/redraft", async (c) => {
 // Taking a test (#83): a finished attempt (submitted, or out of time) hands the student's work in, once.
 const attempts = (c: C) => testAttempts(makeDb(c.env.DB), c.var.actor, { correlationId: c.get("correlationId") });
 const handIn = async <R extends { finalizedNow: boolean; workItemId: string; attempt?: T.TestAttempt | null }>(c: C, r: R) => {
-  if (r.finalizedNow && r.attempt) {
-    const n = r.attempt.receipt.filter((x) => x.saved).length;
-    await c.var.repo.submit(r.workItemId, { text: `Test ${r.attempt.state === "expired" ? "finished at the time limit" : "submitted"}: ${n} of ${r.attempt.receipt.length} questions answered.` })
+  if (r.finalizedNow) {
+    const a = r.attempt;
+    const text = a ? `Test ${a.state === "expired" ? "finished at the time limit" : "submitted"}: ${a.receipt.filter((x) => x.saved).length} of ${a.receipt.length} questions answered.` : "Test finished at the time limit.";
+    await c.var.repo.submit(r.workItemId, { text })
       .catch((e) => console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "test_attempt.hand_in", outcome: "failed", error: String((e as Error)?.message ?? e).slice(0, 120) })));
   }
   const { finalizedNow: _f, workItemId: _w, ...rest } = r;

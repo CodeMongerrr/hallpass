@@ -86,6 +86,13 @@ function Runner({ paperId, paper, attempt, skew, storageKey, onFinal, onReload }
   const [submitting, setSubmitting] = useState(false);
   const [problem, setProblem] = useState<ApiProblem | null>(null);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // a reload (after a stale save, or time) brings the server's answers; questions still waiting on this phone keep theirs
+  useEffect(() => {
+    server.current = attempt.answers;
+    const settled = paper.questions.filter((q) => !local.current.pending[q.id]);
+    setValues((v) => ({ ...v, ...Object.fromEntries(settled.map((q) => [q.id, attempt.answers[q.id]?.value ?? ""])) }));
+    setStatus((s) => ({ ...s, ...Object.fromEntries(settled.map((q) => [q.id, attempt.answers[q.id]?.value.trim() ? "saved" : "empty"])) }));
+  }, [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   const persist = () => { try { localStorage.setItem(storageKey, JSON.stringify(local.current)); } catch { /* storage off */ } };
 
   const send = useCallback(async (qid: string) => {
@@ -96,7 +103,12 @@ function Runner({ paperId, paper, attempt, skew, storageKey, onFinal, onReload }
       const r = await take.save(paperId, qid, p);
       if (local.current.pending[qid]?.rev === p.rev) { delete local.current.pending[qid]; persist(); }
       if (r.reason === "closed") { await onReload(); return; }
-      if (r.reason === "stale") { setNotice("An answer was changed on another device. This page now shows the newest one."); await onReload(); return; }
+      if (r.reason === "stale" && r.rev !== p.rev) { // another device saved something newer: show it, and number later edits above it
+        server.current = { ...server.current, [qid]: { value: server.current[qid]?.value ?? "", rev: r.rev, savedAt: r.savedAt ?? "" } };
+        setNotice("An answer was changed on another device. This page now shows the newest one.");
+        await onReload();
+        return;
+      } // stale with our own rev: an earlier send of this same save got through, so it's saved
       server.current = { ...server.current, [qid]: { value: p.value, rev: r.rev, savedAt: r.savedAt ?? "" } };
       setStatus((s) => ({ ...s, [qid]: local.current.pending[qid] ? "waiting" : p.value.trim() ? "saved" : "empty" }));
     } catch {
@@ -118,6 +130,7 @@ function Runner({ paperId, paper, attempt, skew, storageKey, onFinal, onReload }
   useEffect(() => { local.current.index = index; persist(); }, [index]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const change = (qid: string, value: string) => {
+    if (Date.parse(attempt.deadlineAt) - (Date.now() + skew) <= 0) return; // time's up: answers are locked here
     setValues((v) => ({ ...v, [qid]: value }));
     const rev = Math.max(local.current.pending[qid]?.rev ?? 0, server.current[qid]?.rev ?? 0) + 1;
     local.current.pending[qid] = { value, rev };
@@ -167,7 +180,7 @@ function Runner({ paperId, paper, attempt, skew, storageKey, onFinal, onReload }
           <Card as="article" className="space-y-4 p-5">
             <h2 className="text-lg font-bold">Question {index + 1} of {paper.questions.length} <span className="text-sm font-normal text-ink-2">· {q.marks} mark{q.marks === 1 ? "" : "s"}</span></h2>
             <p className="whitespace-pre-wrap text-lg leading-relaxed">{q.prompt}</p>
-            <AnswerInput q={q} value={values[q.id] ?? ""} onChange={(v) => change(q.id, v)} />
+            <AnswerInput q={q} value={values[q.id] ?? ""} disabled={left <= 0} onChange={(v) => change(q.id, v)} />
             <p role="status" className="text-sm">{STATUS[status[q.id] ?? "empty"]}</p>
           </Card>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -192,9 +205,9 @@ function Runner({ paperId, paper, attempt, skew, storageKey, onFinal, onReload }
 const STATUS: Record<Status, string> = { saved: "Saved.", saving: "Saving…", waiting: "Not sent yet: kept on this phone and sent when you're online.", empty: "No answer yet." };
 const LABEL: Record<Status, string> = { saved: "saved", saving: "saving", waiting: "not sent yet", empty: "no answer" };
 
-function AnswerInput({ q, value, onChange }: { q: T.StudentTest["questions"][number]; value: string; onChange: (v: string) => void }) {
+function AnswerInput({ q, value, disabled, onChange }: { q: T.StudentTest["questions"][number]; value: string; disabled: boolean; onChange: (v: string) => void }) {
   const choice = (opts: [string, string][]) => (
-    <fieldset className="space-y-2"><legend className="sr-only">Your answer</legend>
+    <fieldset className="space-y-2" disabled={disabled}><legend className="sr-only">Your answer</legend>
       {opts.map(([v, label]) => (
         <label key={v} className={cx("flex min-h-11 items-center gap-3 rounded-md border-2 p-3", value === v ? "border-ink bg-bus-soft" : "border-ink/30")}>
           <input type="radio" name={q.id} value={v} checked={value === v} onChange={() => onChange(v)} />{label}</label>
@@ -205,8 +218,8 @@ function AnswerInput({ q, value, onChange }: { q: T.StudentTest["questions"][num
   const cls = "w-full rounded-md border-2 border-ink bg-white p-3 text-lg";
   if (q.type === "mcq") return choice((q.options ?? []).map((o) => [o, o]));
   if (q.type === "true_false") return choice([["true", "True"], ["false", "False"]]);
-  if (q.type === "fill") return field(<input className={cls} value={value} maxLength={500} onChange={(e) => onChange(e.target.value)} />);
-  return field(<textarea className={cls} rows={q.type === "long" ? 8 : 4} value={value} maxLength={5000} onChange={(e) => onChange(e.target.value)} />);
+  if (q.type === "fill") return field(<input className={cls} value={value} disabled={disabled} maxLength={500} onChange={(e) => onChange(e.target.value)} />);
+  return field(<textarea className={cls} rows={q.type === "long" ? 8 : 4} value={value} disabled={disabled} maxLength={5000} onChange={(e) => onChange(e.target.value)} />);
 }
 
 function Receipt({ paper, attempt, storageKey }: { paper: T.StudentTest; attempt: T.TestAttempt; storageKey: string }) {

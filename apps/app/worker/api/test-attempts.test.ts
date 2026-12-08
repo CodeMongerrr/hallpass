@@ -63,6 +63,8 @@ describe("taking a test (#83)", () => {
     const r = await st.submit(paperId, { answers: { q2: { value: "The one with the larger numerator.", rev: 1 } } });
     expect(r).toMatchObject({ finalizedNow: true, attempt: { state: "submitted" } });
     expect(r.attempt!.receipt).toEqual([expect.objectContaining({ questionId: "q1", saved: true }), expect.objectContaining({ questionId: "q2", saved: true })]);
+    // the work is handed in by the route; once it is, no reply asks for it again
+    await as(db, actors.student).submit(r.workItemId, { text: "Test submitted" });
     const again = await st.submit(paperId, { answers: { q2: { value: "changed", rev: 9 } } });
     expect(again).toMatchObject({ finalizedNow: false, attempt: { submittedAt: r.attempt!.submittedAt } });
     expect(again.attempt!.answers.q2!.value).toBe("The one with the larger numerator.");
@@ -81,7 +83,7 @@ describe("taking a test (#83)", () => {
     const late = await st.save(paperId, "q1", { value: "3/10", rev: 2 });
     expect(late).toMatchObject({ accepted: false, reason: "closed", rev: 1, finalizedNow: true });
     const r = await st.get(paperId);
-    expect(r).toMatchObject({ finalizedNow: false, attempt: { state: "expired", submittedAt: a.deadlineAt } });
+    expect(r).toMatchObject({ finalizedNow: true, attempt: { state: "expired", submittedAt: a.deadlineAt } }); // still to hand in: asked again until it is
     expect(r.attempt!.receipt.map((x) => x.saved)).toEqual([true, true]);
     await expect(st.start(paperId)).resolves.toMatchObject({ attempt: { id: a.id, state: "expired" } }); // a new device sees the record, no new clock
   });

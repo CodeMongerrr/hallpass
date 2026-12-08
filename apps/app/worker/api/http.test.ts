@@ -727,3 +727,28 @@ describe("a student's day", { timeout: 45_000 }, () => {
     expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
   });
 });
+
+describe("taking a test over HTTP (#83)", SLOW, () => {
+  it("a submitted test hands the student's work in once, and the answers never include the key", async () => {
+    const teacher = await signIn("rao@hallpass.test");
+    let n = 0;
+    const send = (cookie: string, method: string, path: string, body: unknown) => {
+      const text = JSON.stringify(body);
+      return call(path, { method, headers: { cookie, "content-type": "application/json", "idempotency-key": `attempt-key-${++n}`, "content-length": String(text.length) }, body: text });
+    };
+    const p = (await (await send(teacher, "POST", "/tests", { classId: "cls_7b", title: "Fractions check", durationMin: 20, totalMarks: 2 })).json()) as { id: string; version: number };
+    const q = { id: "q1", type: "mcq", prompt: "What is 1/5 + 2/5?", options: ["3/5", "3/10"], answer: "3/5", marks: 2, difficulty: "easy", tests: "Adding fractions", source: null, flags: [] };
+    const saved = (await (await send(teacher, "PUT", `/tests/${p.id}`, { version: p.version, title: "Fractions check", durationMin: 20, totalMarks: 2, questions: [q] })).json()) as { version: number };
+    expect((await send(teacher, "POST", `/tests/${p.id}/publish`, { version: saved.version, dueAt: new Date(Date.now() + 86_400_000).toISOString() })).status).toBe(200);
+
+    const riya = await signIn("riya@hallpass.test");
+    const started = await (await send(riya, "POST", `/tests/${p.id}/attempt/start`, {})).json();
+    expect(JSON.stringify(started)).not.toMatch(/Adding fractions|"answer"/);
+    expect((await (await send(riya, "PUT", `/tests/${p.id}/attempt/answers/q1`, { value: "3/5", rev: 1 })).json())).toMatchObject({ accepted: true });
+    const done = (await (await send(riya, "POST", `/tests/${p.id}/attempt/submit`, {})).json()) as { attempt: { state: string } };
+    expect(done.attempt.state).toBe("submitted");
+    await send(riya, "POST", `/tests/${p.id}/attempt/submit`, {}); // again: same receipt, no second hand-in
+    const subs = await env.d1.prepare("SELECT s.text FROM submissions s JOIN work_items w ON w.id = s.work_item_id WHERE w.assignment_id = ? AND w.student_id = 'stu_riya'").bind(`asg_test_${p.id}`).all<{ text: string }>();
+    expect(subs.results.map((x) => x.text)).toEqual(["Test submitted: 1 of 1 questions answered."]);
+  });
+});
