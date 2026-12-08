@@ -25,7 +25,7 @@ const DRAFT_KEY = "draft:"; // outbox idem key: draft:<briefId>:<version>:<inbou
 // The extractor reads a brief's fields from plain text. Seam so tests run without a model.
 async function readBrief(r: Repo, ctx: IntentCtx, id: string) {
   const tz = (await r.me()).school.timezone;
-  return r.readBrief(id, async () => { throw new ValidationError("no_file"); }, (text) => deps.readBriefText(ctx.env, text, tz, ctx.envelope.correlationId, ctx.actor.schoolId));
+  return r.readBrief(id, async () => { throw new ValidationError("no_file"); }, (input) => deps.readBriefText(ctx.env, input.text, tz, ctx.envelope.correlationId, ctx.actor.schoolId));
 }
 
 async function summary(ctx: IntentCtx, r: Repo, b: Brief, lead = "") {
