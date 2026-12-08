@@ -13,6 +13,7 @@ import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover,
 
 export type RepoCtx = {
   correlationId: string;
+  dropLive?: (userId: string) => Promise<unknown>; // close a person's live sockets so they reconnect with their new scope
   actorKind?: "user" | "agent"; // "agent" when the queue consumer acts on a message
   live?: (e: T.LiveEvent) => unknown; // SchoolLive.broadcast for this school
   files?: R2Bucket;
@@ -111,11 +112,21 @@ export async function registerSchool(db: DB, r: { schoolName: string; timezone?:
 async function claimInvite(db: DB, code: string, now: Date) {
   const codeHash = await sha256Hex(code.trim().toUpperCase());
   const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, codeHash) });
-  if (!inv || inv.usedAt || inv.expiresAt < now) throw new NotFoundError("invalid_code");
-  // Single use: only one caller can flip used_at from null.
-  const r = await db.update(t.invites).set({ usedAt: now }).where(and(eq(t.invites.id, inv.id), isNull(t.invites.usedAt))).run();
+  if (!inv || inv.usedAt || inv.revokedAt || inv.expiresAt < now) throw new NotFoundError("invalid_code");
+  // Single use: only one caller can flip used_at from null, and never once the invite is revoked or expired.
+  const r = await db.update(t.invites).set({ usedAt: now }).where(and(eq(t.invites.id, inv.id), isNull(t.invites.usedAt), isNull(t.invites.revokedAt), gte(t.invites.expiresAt, now))).run();
   if (!changed(r)) throw new NotFoundError("invalid_code");
   return inv;
+}
+
+// What a link is for, shown before sign-in: the school, the role and the class, never a person's name. Any invalid
+// code gets the same answer, so the preview can't be used to learn which codes exist.
+export async function previewInvite(db: DB, code: string, now = new Date()): Promise<T.InvitePreview> {
+  const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, await sha256Hex(code.trim().toUpperCase())) });
+  if (!inv || inv.usedAt || inv.revokedAt || inv.expiresAt < now) return { valid: false, message: "This link no longer works. Ask your school for a new one." };
+  const sch = await db.query.schools.findFirst({ where: eq(t.schools.id, inv.schoolId) });
+  const cls = inv.classId ? await db.query.classes.findFirst({ where: and(eq(t.classes.schoolId, inv.schoolId), eq(t.classes.id, inv.classId)) }) : undefined;
+  return { valid: true, school: sch?.name ?? "", role: inv.role as T.Role, className: cls?.name ?? null, expiresAt: inv.expiresAt.toISOString() };
 }
 
 // Domain rows an invite creates or links for a user, shared by web redeem and Telegram /start.
@@ -597,6 +608,17 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return d;
   }
 
+  // ----- invitations and access changes -----
+  const inviteState = (i: typeof t.invites.$inferSelect): T.InviteState => (i.usedAt ? "accepted" : i.revokedAt ? "revoked" : i.expiresAt < now() ? "expired" : "pending");
+  const dropLive = (userIds: (string | null | undefined)[]) => Promise.all(userIds.filter((x): x is string => !!x).map((u) => ctx.dropLive?.(u).catch(() => undefined)));
+  async function namesOf(ids: string[]) {
+    if (!ids.length) return [];
+    return db.select({ userId: t.users.id, name: t.users.name, role: t.users.role }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, ids)));
+  }
+  const classStaff = async (classId: string) => (await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.classId, classId)))).map((x) => x.t);
+  const classCoordinators = async (classId: string) => (await db.select({ u: t.coordinatorScopes.userId }).from(t.coordinatorScopes)
+    .innerJoin(t.classes, eq(t.classes.gradeId, t.coordinatorScopes.gradeId)).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.classes.id, classId)))).map((x) => x.u);
+
   // ----- briefs -----
   type BriefReadInput = { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string };
   type BriefRead = { fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string;
@@ -726,9 +748,118 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         studentId = s.id; classId = s.classId;
       }
       const code = randomCode(8);
-      const inv = { id: uid(), schoolId: S, role: r.role, codeHash: await sha256Hex(code), studentId: studentId ?? null, classId: classId ?? null, expiresAt: new Date(now().getTime() + 72 * 3600_000) };
-      await batch(db, [db.insert(t.invites).values(inv), audit("invite.create", "invite", inv.id, "ok", { role: r.role, classId, studentId })]);
+      const inv = { id: uid(), schoolId: S, role: r.role, codeHash: await sha256Hex(code), studentId: studentId ?? null, classId: classId ?? null,
+        expiresAt: new Date(now().getTime() + 72 * 3600_000), createdBy: actor.userId, createdAt: now() };
+      // Sending again replaces the earlier pending link for the same person and class.
+      const sameTarget = and(eq(t.invites.schoolId, S), eq(t.invites.role, r.role), isNull(t.invites.usedAt), isNull(t.invites.revokedAt),
+        studentId ? eq(t.invites.studentId, studentId) : isNull(t.invites.studentId), classId ? eq(t.invites.classId, classId) : isNull(t.invites.classId));
+      await batch(db, [
+        db.update(t.invites).set({ revokedAt: now(), expiresAt: now() }).where(sameTarget),
+        db.insert(t.invites).values(inv), audit("invite.create", "invite", inv.id, "ok", { role: r.role, classId, studentId }),
+      ]);
       return { code, expiresAt: inv.expiresAt.toISOString(), telegramLink: botUsername ? `https://t.me/${botUsername}?start=${code}` : null };
+    },
+
+    // ===== setup, invitations and access changes =====
+    async setupStatus(): Promise<T.SetupStatus> {
+      await guard("school.configure", {});
+      const cls = await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S));
+      const staffed = new Set((await db.select({ c: t.teacherClasses.classId }).from(t.teacherClasses).where(eq(t.teacherClasses.schoolId, S))).map((x) => x.c));
+      const students = await db.select({ c: t.students.classId, linked: t.students.userId }).from(t.students).where(eq(t.students.schoolId, S));
+      const accepted = (await db.select({ role: t.invites.role }).from(t.invites).where(and(eq(t.invites.schoolId, S), sql`${t.invites.usedAt} is not null`))).map((x) => x.role);
+      const steps: T.SetupStep[] = [
+        { key: "classes", done: cls.length > 0, count: cls.length, missing: cls.length ? [] : ["Create your first class"] },
+        { key: "staff", done: cls.length > 0 && cls.every((c) => staffed.has(c.id)), count: staffed.size, missing: cls.filter((c) => !staffed.has(c.id)).map((c) => `${c.name} has no teacher`) },
+        { key: "students", done: cls.length > 0 && cls.every((c) => students.some((x) => x.c === c.id)), count: students.length, missing: cls.filter((c) => !students.some((x) => x.c === c.id)).map((c) => `${c.name} has no students`) },
+        { key: "invites", done: accepted.includes("teacher") && students.some((x) => x.linked), count: accepted.length,
+          missing: [...(accepted.includes("teacher") ? [] : ["No teacher has joined yet"]), ...(students.some((x) => x.linked) ? [] : ["No student has joined yet"])] },
+      ];
+      return { steps, complete: steps.every((x) => x.done) };
+    },
+    async listInvites(q: { state?: T.InviteState }): Promise<T.InviteRow[]> {
+      let cond: SQL | undefined;
+      if (actor.role === "admin") await guard("teacher.invite", {});
+      else if (actor.role === "teacher") { if (!actor.classIds?.length) return []; cond = and(inArray(t.invites.classId, actor.classIds), inArray(t.invites.role, ["student", "guardian"])); }
+      else await guard("teacher.invite", {});
+      const rows = await db.select({ i: t.invites, className: t.classes.name, studentName: t.students.name }).from(t.invites)
+        .leftJoin(t.classes, eq(t.classes.id, t.invites.classId)).leftJoin(t.students, eq(t.students.id, t.invites.studentId))
+        .where(and(eq(t.invites.schoolId, S), cond)).orderBy(desc(t.invites.expiresAt)).limit(500);
+      return rows.map(({ i, className, studentName }) => ({ id: i.id, role: i.role as T.Role, state: inviteState(i), classId: i.classId, className, studentId: i.studentId, studentName,
+        createdAt: iso(i.createdAt), expiresAt: i.expiresAt.toISOString(), usedAt: iso(i.usedAt) })).filter((r) => !q.state || r.state === q.state);
+    },
+    async revokeInvite(id: string): Promise<T.InviteRow> {
+      const i = await found(await db.query.invites.findFirst({ where: and(eq(t.invites.schoolId, S), eq(t.invites.id, id)) }), "invite", id, "teacher.invite");
+      if (i.role === "teacher") await guard("teacher.invite", {}, ["invite", id]);
+      else await guard("student.invite", { classId: i.classId ?? undefined }, ["invite", id]);
+      if (inviteState(i) !== "pending") throw new ConflictError(`invite is ${inviteState(i)}`);
+      await batch(db, [db.update(t.invites).set({ revokedAt: now(), expiresAt: now() }).where(and(eq(t.invites.schoolId, S), eq(t.invites.id, id), isNull(t.invites.usedAt))),
+        audit("invite.revoke", "invite", id, "ok", { role: i.role })]);
+      return (await self.listInvites({})).find((r) => r.id === id)!;
+    },
+    // A signed-in person takes up a link: same school and same role as their account, never someone else's record.
+    async acceptInvite(code: string): Promise<T.AcceptInviteRes> {
+      const codeHash = await sha256Hex(code.trim().toUpperCase());
+      const peek = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, codeHash) });
+      if (!peek || peek.schoolId !== S || peek.role !== actor.role) {
+        await audit("invite.accept", "invite", null, "denied", { reason: !peek ? "invalid_code" : peek.schoolId !== S ? "other_school" : "role_mismatch" });
+        throw new ValidationError("This link is for a different account. Ask your school for a new one.");
+      }
+      const inv = await claimInvite(db, code, now());
+      await batch(db, [...inviteLinks(db, inv, actor.userId, now()), audit("invite.accept", "invite", inv.id, "ok", { role: inv.role })] as unknown as Parameters<typeof batch>[1]);
+      await dropLive([actor.userId]);
+      return { role: inv.role as T.Role, classId: inv.classId, studentId: inv.studentId };
+    },
+    async moveStudent(studentId: string, r: T.MoveStudentReq): Promise<T.AccessPreview> {
+      await guard("school.configure", {});
+      const st = await getStudent(studentId, "school.configure");
+      const to = await getClass(r.classId, "school.configure");
+      if (to.id === st.classId) throw new ValidationError("student is already in that class");
+      const [oldStaff, newStaff] = [[...await classStaff(st.classId), ...await classCoordinators(st.classId)], [...await classStaff(to.id), ...await classCoordinators(to.id)]];
+      const preview: T.AccessPreview = { loses: await namesOf(oldStaff.filter((x) => !newStaff.includes(x))), gains: await namesOf(newStaff.filter((x) => !oldStaff.includes(x))), pending: [] };
+      if (r.preview) return preview;
+      await batch(db, [db.update(t.students).set({ classId: to.id }).where(and(eq(t.students.schoolId, S), eq(t.students.id, studentId))),
+        audit("student.move", "student", studentId, "ok", { from: st.classId, to: to.id })]);
+      const guardians = (await db.select({ g: t.studentGuardians.guardianId }).from(t.studentGuardians).where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.studentId, studentId)))).map((x) => x.g);
+      await dropLive([st.userId, ...guardians]);
+      live({ type: "roster.changed", classId: st.classId }); live({ type: "roster.changed", classId: to.id });
+      return preview;
+    },
+    // Drafts and approvals waiting in the class stay with the class: its other teachers, else the admins (class scope).
+    async removeTeacher(classId: string, teacherId: string, r: { preview?: boolean }): Promise<T.AccessPreview> {
+      await guard("school.configure", {});
+      await getClass(classId, "school.configure");
+      await getTeacher(teacherId, "school.configure");
+      const others = (await classStaff(classId)).filter((x) => x !== teacherId);
+      const goesTo = others.length ? `the class's other teachers` : "the school admins";
+      const drafts = await db.select({ id: t.assignments.id, title: t.assignments.title }).from(t.assignments)
+        .where(and(eq(t.assignments.schoolId, S), eq(t.assignments.classId, classId), eq(t.assignments.createdBy, teacherId), inArray(t.assignments.state, ["draft", "pending_approval"])));
+      const preview: T.AccessPreview = { loses: await namesOf([teacherId]), gains: [], pending: drafts.map((d) => ({ kind: "assignment" as const, id: d.id, title: d.title, goesTo })) };
+      if (r.preview) return preview;
+      await batch(db, [db.delete(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.classId, classId), eq(t.teacherClasses.teacherId, teacherId))),
+        audit("class.remove_teacher", "class", classId, "ok", { teacherId, pending: drafts.length })]);
+      await dropLive([teacherId]);
+      return preview;
+    },
+    async setCoordinatorGrades(userId: string, gradeIds: string[]) {
+      await guard("school.configure", {});
+      const u = await found(await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, userId), eq(t.users.role, "coordinator")) }), "coordinator", userId, "school.configure");
+      const grades = gradeIds.length ? await db.select({ id: t.grades.id }).from(t.grades).where(and(eq(t.grades.schoolId, S), inArray(t.grades.id, gradeIds))) : [];
+      if (grades.length !== new Set(gradeIds).size) throw new ValidationError("unknown grade");
+      await batch(db, [db.delete(t.coordinatorScopes).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.coordinatorScopes.userId, u.id))),
+        ...grades.map((g) => db.insert(t.coordinatorScopes).values({ schoolId: S, userId: u.id, gradeId: g.id })),
+        audit("coordinator.grades", "user", u.id, "ok", { grades: grades.length })] as unknown as Parameters<typeof batch>[1]);
+      await dropLive([u.id]);
+    },
+    async setRole(userId: string, role: T.SetRoleReq["role"]) {
+      await guard("school.configure", {});
+      const u = await found(await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, userId)) }), "user", userId, "school.configure");
+      if (!["admin", "coordinator", "teacher"].includes(u.role)) throw new ValidationError("only staff roles can change");
+      if (u.role === "admin" && role !== "admin") {
+        const admins = await db.select({ id: t.users.id }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "admin")));
+        if (admins.length <= 1) throw new ConflictError("the school needs another admin first");
+      }
+      await batch(db, [db.update(t.users).set({ role }).where(and(eq(t.users.schoolId, S), eq(t.users.id, userId))), audit("user.role", "user", userId, "ok", { from: u.role, to: role })]);
+      await dropLive([userId]);
     },
 
     // ===== roster =====
@@ -1156,21 +1287,24 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       };
     },
 
-    async auditTimeline(q: { correlationId?: string; limit?: number }): Promise<T.AuditEvent[]> {
+    async auditTimeline(q: { correlationId?: string; limit?: number; before?: string }): Promise<T.AuditEvent[]> {
       if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") await guard("audit.read", {});
       const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
       // Teachers see chains they took part in; admins see the whole school.
       // Audit rows carry no class, so teachers and coordinators see the chains they took part in.
       const mine = actor.role === "teacher" || actor.role === "coordinator" ? eq(t.auditEvents.actorId, actor.userId) : undefined;
-      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined);
+      let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined,
+        q.before ? lt(t.auditEvents.at, new Date(q.before)) : undefined);
       if (mine) {
         if (q.correlationId) {
           const part = await db.query.auditEvents.findFirst({ where: and(where, mine) });
           if (!part) { await guard("audit.read", {}, ["correlation", q.correlationId]); }
         } else where = and(where, mine);
       }
-      const rows = await db.select().from(t.auditEvents).where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
-      return rows.map((r) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
+      const rows = await db.select({ event: t.auditEvents, actorName: t.users.name }).from(t.auditEvents)
+        .leftJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.id, t.auditEvents.actorId)))
+        .where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
+      return rows.map(({ event: r, actorName }) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorName: actor.role === "admin" || actor.userId === r.actorId ? actorName : undefined, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
     },
     // Lets the channel layer record a denial it decided on (wrong context, unlinked chat) under the same rules.
     async recordDenied(action: string, kind: string | null, id: string | null, reason: string) { await audit(action, kind, id, "denied", { reason }); },

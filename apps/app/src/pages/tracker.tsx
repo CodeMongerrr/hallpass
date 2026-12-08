@@ -250,8 +250,13 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
   const isTeacher = s.me?.role === "teacher";
 
   // The server answers only for times inside the duty window, so ask whenever the chosen time is inside it.
-  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, minute >= DAY_START && minute <= DAY_END);
-  const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now)) : real.positions ?? [];
+  // Outside school hours nobody's live position exists, so the map shows the planned rooms from the timetable
+  // already loaded here, with no server call that could hang or fail.
+  const planned = !DEMO && nowIdx < 0;
+  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, !planned && minute >= DAY_START && minute <= DAY_END);
+  const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now))
+    : planned ? s.teachers.map((t) => positionAt(t.id, minute, -1, [], s.timetable, now)) : real.positions ?? [];
+  const segName = (i: number) => segs[i] ? (segs[i]!.kind === "period" ? segs[i]!.label : segs[i]!.label.toLowerCase()) : "";
   const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
   const floorRooms = s.rooms.filter((r) => r.floor === floor);
   const roomOf = (id?: string) => s.rooms.find((r) => r.id === id);
@@ -278,13 +283,13 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
         {asked >= 0 && nowIdx >= 0 && <Button tone="bus" onClick={() => go(nowIdx)}>Back to now</Button>}
       </div>
       {segs.length > 0 && <DayStrip segs={segs} selIdx={selIdx} nowIdx={nowIdx} onPick={go} />}
-      {!DEMO && asked < 0 && nowIdx < 0 && segs[selIdx] && (
-        <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">{realMin < DAY_START ? `School starts at ${fromMin(DAY_START)}.` : "School has finished for today."} Showing {segs[selIdx]!.kind === "period" ? segs[selIdx]!.label : segs[selIdx]!.label.toLowerCase()}, from the timetable.</p>
+      {planned && segs[selIdx] && (
+        <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">{realMin < DAY_START ? `Positions appear from ${fromMin(DAY_START)}. These are the planned rooms for ${segName(selIdx)}.` : `School has finished for today. These are today's planned rooms for ${segName(selIdx)}.`}</p>
       )}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
-          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{!(minute >= DAY_START && minute <= DAY_END) ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : view === null ? `Showing now, ${fromMin(minute)}.` : `Showing ${fromMin(minute)}${nowIdx < 0 ? " from the timetable" : ""}.`}</p>}
+          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{planned ? `Planned rooms for ${segName(selIdx)}, ${fromMin(minute)}, from the timetable.` : !(minute >= DAY_START && minute <= DAY_END) ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : view === null ? `Showing now, ${fromMin(minute)}.` : `Showing ${fromMin(minute)}${nowIdx < 0 ? " from the timetable" : ""}.`}</p>}
           <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px] lg:min-w-0" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
@@ -346,7 +351,7 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
           )}
           <Card className="p-4" as="div">
             <h2 className="mb-2 font-extrabold">Everyone at {fromMin(minute)}</h2>
-            {!DEMO && !(minute >= DAY_START && minute <= DAY_END) && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
+            {!DEMO && !planned && !(minute >= DAY_START && minute <= DAY_END) && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
             <ul className="divide-y divide-rule">
               {positions.map((p) => {
                 const t = s.teachers.find((x) => x.id === p.teacherId)!, room = roomOf(p.roomId);

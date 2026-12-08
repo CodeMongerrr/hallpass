@@ -16,6 +16,9 @@ HALLPASS_LIVE_EVAL=1 HALLPASS_LIVE_BUDGET_USD=0.25 pnpm eval --real
 ```
 
 Without the flag it exits 2. Once the budget is spent it makes no more calls and the run fails as over budget.
+CI runs this stage as the `live-eval` job in `.github/workflows/check.yml`, only on pull requests from this repository
+that change `packages/ai/` or `evals/`. It fails the job when the eval fails, puts the run's cost in the job summary,
+and keeps the results JSON as the `live-eval-results` artifact. Fork pull requests never run it.
 Every results file in `evals/results/` has a `stage` field: `offline-pipeline-only` proves the pipeline, not model quality.
 Do not cite offline results, or anything from `pnpm check`, as staging or live proof (#90).
 

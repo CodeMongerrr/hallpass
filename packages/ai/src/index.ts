@@ -61,9 +61,10 @@ export function offlineHandler(_req: ModelRequest): unknown {
   throw new ModelNotConfigured("no_model_key");
 }
 
-export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: ModelClient } = {}): Harness {
+// capUsd overrides the cap for every school; otherwise the school's policy cap (read by d1RunSink), AI_DAILY_CAP_USD, or the default.
+export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: ModelClient; capUsd?: number } = {}): Harness {
   const sink = opts.sink ?? (() => {});
-  const client = opts.client ?? (env.OPENROUTER_API_KEY ? openRouterClient(env, sink) : fakeClient(offlineHandler, sink));
+  const client = opts.client ?? (env.OPENROUTER_API_KEY ? openRouterClient(env, sink, { capUsd: opts.capUsd }) : fakeClient(offlineHandler, sink));
   return {
     classify: (e, ctx) => classify(client, e, ctx),
     async classifyVoice(e, audio, ctx) {
