@@ -414,7 +414,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .from(t.teacherClasses).innerJoin(t.users, eq(t.users.id, t.teacherClasses.teacherId)).where(eq(t.teacherClasses.schoolId, S));
       return cls.map((c) => ({
         id: c.id, name: c.name, gradeId: c.gradeId,
-        joinCode: actor.role === "admin" || actor.classIds?.includes(c.id) ? c.joinCode : null,
+        // Staff of the class only; students and guardians never see the code that links a chat group.
+        joinCode: actor.role === "admin" || ((actor.role === "teacher" || actor.role === "coordinator") && actor.classIds?.includes(c.id)) ? c.joinCode : null,
         studentCount: Number(counts.find((x) => x.c === c.id)?.n ?? 0),
         teachers: staff ? tc.filter((x) => x.c === c.id).map(({ id, name, subject }) => ({ id, name, subject })) : [],
       }));
@@ -689,7 +690,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return rows;
     },
     // Work item for (assignment ref, student ref) in the teacher's classes, for chat feedback.
+    // Staff only: a student's classIds name their class, and this search would show classmates' names and work.
     async findWork(assignmentRef: string, studentRef: string) {
+      if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") {
+        await audit("feedback.send", "work_item", null, "denied", { reason: "role_lacks_action" });
+        throw new ForbiddenError("role_lacks_action");
+      }
       const scope = actor.role === "admin" ? null : (actor.classIds ?? []);
       const rows = await db.select({ id: t.workItems.id, assignmentId: t.assignments.id, title: t.assignments.title, name: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))

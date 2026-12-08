@@ -61,7 +61,10 @@ describe("repo scoping", () => {
     const list = await as(db, actors.teacher).listClasses();
     expect(list.find((c) => c.id === "c7b")!.joinCode).toBe("J7B");
     expect(list.find((c) => c.id === "c8a")!.joinCode).toBeNull();
-    expect((await as(db, actors.student).listClasses()).map((c) => c.id)).toEqual(["c7b"]);
+    const mine = await as(db, actors.student).listClasses();
+    expect(mine.map((c) => c.id)).toEqual(["c7b"]);
+    expect(mine[0]!.joinCode).toBeNull(); // a student's own class code stays hidden
+    expect((await as(db, actors.coord7).listClasses()).find((c) => c.id === "c7b")!.joinCode).toBe("J7B");
   });
 
   it("scopes a coordinator to their grades", async () => {
@@ -74,6 +77,12 @@ describe("repo scoping", () => {
     await expect(as(db, actors.coord7).createAssignment({ classId: "c7b", title: "x", instructions: "x", dueAt: due })).rejects.toThrow(ForbiddenError);
     const denied = (await denials()).find((r) => r.actorId === "crd7" && r.resourceId === "c8a")!;
     expect(denied.detail).toMatchObject({ reason: "not_your_class" });
+  });
+
+  it("never lets a student search classmates' work through the feedback lookup", async () => {
+    await expect(as(db, actors.student).findWork("Fractions", "Aarav")).rejects.toThrow(ForbiddenError);
+    await expect(as(db, actors.guardian).findWork("Fractions", "Riya")).rejects.toThrow(ForbiddenError);
+    expect(await as(db, actors.teacher).findWork("no such assignment", "Aarav")).toEqual([]);
   });
 
   it("denies students and guardians staff actions", async () => {
