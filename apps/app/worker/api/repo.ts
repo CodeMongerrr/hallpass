@@ -4,7 +4,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { reminderSettings } from "../jobs/reminders";
+import { previewDelivery, reminderSettings } from "../jobs/reminders";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
@@ -1080,23 +1080,48 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (!rows.length) return [{ version: 0, ...reminderSettings(), createdAt: null }];
       return rows.map((row) => ({ version: row.version,
         ...reminderSettings(row.quietStart, row.quietEnd, row.ladder), createdAt: iso(row.createdAt),
+        restoredFrom: (row.ladder as { restoredFrom?: number } | null)?.restoredFrom ?? null,
       }));
     },
-    async publishReminderPolicy(input: T.ReminderPolicyInput): Promise<T.ReminderPolicy> {
+    // Made-up learners under a draft, in school time, plus whom publishing it would reach. Nothing is written or sent.
+    async simulatePolicy(settings: T.ReminderSettings): Promise<T.PolicySimulation> {
+      await self.authorizePolicyEdit();
+      const tz = (await school()).timezone;
+      const latest = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
+      const n = async (q: SQL) => Number((await db.get<{ n: number }>(q))?.n ?? 0);
+      const open = sql`FROM work_items w JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id WHERE w.school_id = ${S} AND a.state = 'published' AND w.state NOT IN ('submitted', 'completed')`;
+      const impact = {
+        effectiveBy: new Intl.DateTimeFormat("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(new Date(now().getTime() + 15 * 60_000)),
+        openWork: await n(sql`SELECT count(*) AS n ${open}`),
+        students: await n(sql`SELECT count(DISTINCT w.student_id) AS n ${open}`),
+        guardiansOptedIn: await n(sql`SELECT count(DISTINCT g.guardian_id) AS n FROM student_guardians g WHERE g.school_id = ${S} AND g.opted_in_at IS NOT NULL`),
+        queuedReminders: await n(sql`SELECT count(*) AS n FROM outbox WHERE school_id = ${S} AND status = 'pending' AND (idem_key LIKE 'remind:%' OR idem_key LIKE 'digest:%')`),
+      };
+      return { ...previewDelivery(settings, tz, now().getTime()), baseVersion: latest?.version ?? 0, impact };
+    },
+    async restoreReminderPolicy(version: number, baseVersion: number): Promise<T.ReminderPolicy> {
+      await self.authorizePolicyEdit();
+      const row = await found(await db.query.policies.findFirst({ where: and(eq(t.policies.schoolId, S), eq(t.policies.version, version)) }), "policy", String(version), "policy.upload");
+      const old = reminderSettings(row.quietStart, row.quietEnd, row.ladder);
+      return self.publishReminderPolicy({ ...old, baseVersion }, version);
+    },
+    async publishReminderPolicy(input: T.ReminderPolicyInput, restoredFrom?: number): Promise<T.ReminderPolicy> {
       await self.authorizePolicyEdit();
       const latest = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
-      if ((latest?.version ?? 0) !== input.baseVersion) throw new ConflictError("Policy changed. Reload the current version.");
+      const stale = "Someone published a newer version while you were editing. Reload it, check what changed, then publish again.";
+      if ((latest?.version ?? 0) !== input.baseVersion) throw new ConflictError(stale);
       const { baseVersion, telegramReminders, ...settings } = input;
       const ladder = { guardianApproval: reminderSettings(latest?.quietStart, latest?.quietEnd, latest?.ladder).ladder.guardianApproval, ...settings.ladder };
       const policy = { id: uid(), schoolId: S, version: baseVersion + 1, ...settings,
-        ladder: { ...ladder, telegramReminders }, channels: latest?.channels ?? ["telegram"],
+        ladder: { ...ladder, telegramReminders, ...(restoredFrom ? { restoredFrom } : {}) }, channels: latest?.channels ?? ["telegram"],
         approvals: latest?.approvals ?? ["create_assignment", "roster_import", "leave_request"], createdAt: now() };
       const result = await batch(db, [
         db.insert(t.policies).values(policy).onConflictDoNothing({ target: [t.policies.schoolId, t.policies.version] }),
-        insertIfChanged(db, t.auditEvents, auditRow("policy.published", "policy", policy.id, "ok", { version: policy.version })),
+        insertIfChanged(db, t.auditEvents, restoredFrom ? auditRow("policy.restored", "policy", policy.id, "ok", { version: policy.version, fromVersion: restoredFrom })
+          : auditRow("policy.published", "policy", policy.id, "ok", { version: policy.version })),
       ]);
-      if (!changed(result[0])) throw new ConflictError("Policy changed. Reload the current version.");
-      return { ...settings, ladder, telegramReminders, version: policy.version, createdAt: policy.createdAt.toISOString() };
+      if (!changed(result[0])) throw new ConflictError(stale);
+      return { ...settings, ladder, telegramReminders, version: policy.version, createdAt: policy.createdAt.toISOString(), restoredFrom: restoredFrom ?? null };
     },
 
     // ===== assignments =====

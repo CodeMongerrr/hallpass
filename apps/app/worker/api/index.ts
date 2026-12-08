@@ -13,6 +13,7 @@ import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
+import { policyDraft } from "./policy-draft";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
 type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
@@ -336,6 +337,42 @@ api.post("/policies/preview", async (c) => {
   return c.json(valid.data);
 });
 api.post("/policies", async (c) => c.json(await c.var.repo.publishReminderPolicy(await body(c, reminderPolicy)), 201));
+// A policy document (PDF, DOCX, text) -> a reminder settings draft. Nothing is stored; the admin reviews and publishes.
+api.post("/policies/draft", async (c) => {
+  await c.var.repo.authorizePolicyEdit();
+  const { schoolId, userId } = c.get("actor");
+  if (await rateLimited(c.env, `policy-draft:${schoolId}:${userId}`)) throw new RateLimited("rate_limited", 60);
+  const type = c.req.header("content-type")?.split(";")[0];
+  const length = Number(c.req.header("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new ValidationError("Send a policy file or paste its text.");
+  if (length > (type === "multipart/form-data" ? MAX_ROSTER_BYTES + 16_384 : MAX_JSON_BODY)) throw new ValidationError("The policy is too large. Upload the reminder section only.");
+  const meta = { correlationId: c.get("correlationId"), schoolId };
+  const sink = d1RunSink(makeDb(c.env.DB));
+  let text: string;
+  if (type === "multipart/form-data") {
+    const form = await c.req.raw.formData().catch(() => { throw new ValidationError("Could not open the upload. Choose the file and try again."); });
+    const file = form.get("file");
+    if (!(file instanceof File)) throw new ValidationError("Choose one policy file.");
+    const bytes = await file.arrayBuffer();
+    const mime = sniffMime(new Uint8Array(bytes)) ?? (file.type.startsWith("text/") ? "text/plain" : null);
+    if (!mime || !["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"].includes(mime)) throw new ValidationError("Upload a PDF, a Word file or plain text.");
+    text = mime === "text/plain" ? new TextDecoder().decode(bytes) : await toText(c.env.AI as never, { name: "policy", mime, bytes }, { ...meta, sink });
+  } else text = (await body(c, z.object({ text: z.string().min(1).max(60_000) }))).text;
+  if (!text.trim()) throw new ValidationError("There is no text in this policy file.");
+  const current = (await c.var.repo.reminderPolicies())[0]!;
+  const timezone = (await c.var.repo.me()).school.timezone;
+  const h = createHarness(c.env as never, { sink });
+  const x = await h.extract({ name: "policy.md", mime: "text/markdown", bytes: new TextEncoder().encode(text.slice(0, 60_000)).buffer as ArrayBuffer }, "policy", { now: new Date(), timezone, knownClasses: [] }, meta);
+  const rules = x.fields.rules.flatMap((r) => r.value ? [{ topic: r.value.topic, text: r.value.text, quote: r.sourceQuote }] : []);
+  const { version: _v, createdAt: _c, restoredFrom: _r, ...settingsNow } = current;
+  return c.json({ ...policyDraft(rules, settingsNow), baseVersion: current.version });
+});
+api.post("/policies/simulate", async (c) => c.json(await c.var.repo.simulatePolicy((await body(c, z.object({ settings: z.strictObject(settings.shape).refine(validReminderSettings) }))).settings)));
+api.post("/policies/:version/restore", async (c) => {
+  const version = z.coerce.number().int().min(1).parse(param(c, "version"));
+  const { baseVersion } = await body(c, z.object({ baseVersion: z.number().int().nonnegative() }));
+  return c.json(await c.var.repo.restoreReminderPolicy(version, baseVersion), 201);
+});
 
 api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.req.query("classId"))));
 api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({

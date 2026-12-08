@@ -64,7 +64,19 @@ export type ReminderSettings = {
   ladder: { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean; guardianApproval?: boolean };
 };
 export type ReminderPolicyInput = ReminderSettings & { baseVersion: number };
-export type ReminderPolicy = ReminderSettings & { version: number; createdAt: string | null };
+export type ReminderPolicy = ReminderSettings & { version: number; createdAt: string | null; restoredFrom?: number | null };
+// POST /api/policies/simulate { settings } -> PolicySimulation   admin. Made-up learners only; writes and sends nothing.
+//   The same decision function a reminder run uses (jobs/reminders deliveryOutcome).
+export type PolicyPreviewStep = { rule: string; audience: "student" | "teacher" | "guardian" | null; outcome: "queued" | "held_quiet" | "waiting_approval" | "no_destination" | "not_sent" | "reminders_off"; sendsAt: string | null };
+export type PolicySimulation = {
+  preview: true; timezone: string; baseVersion: number;
+  cases: { key: "quiet_hours" | "blocked" | "submitted" | "guardian_opted_out"; at: string; steps: PolicyPreviewStep[] }[];
+  // whom a publish affects: it applies from the next reminder run (at most 15 minutes); queued messages keep their
+  // send time and are rechecked just before sending
+  impact: { effectiveBy: string; openWork: number; students: number; guardiansOptedIn: number; queuedReminders: number };
+};
+// POST /api/policies/:version/restore { baseVersion } -> ReminderPolicy   publishes that version's settings as a new version
+export type RestorePolicyReq = { baseVersion: number };
 
 // ---------- school structure ----------
 export type Grade = { id: string; name: string };
