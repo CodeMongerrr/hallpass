@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T11:54:02.389Z",
+  "at": "2026-12-08T11:59:32.971Z",
   "mode": "offline",
   "promptVersion": "v4",
   "models": [
@@ -149,6 +149,36 @@
       },
       {
         "id": "b9-table-hinglish-injection",
+        "failed": []
+      }
+    ]
+  },
+  "insights": {
+    "passed": 6,
+    "total": 6,
+    "results": [
+      {
+        "id": "i-same-q3",
+        "failed": []
+      },
+      {
+        "id": "i-no-invented",
+        "failed": []
+      },
+      {
+        "id": "i-names-in-text",
+        "failed": []
+      },
+      {
+        "id": "i-injection",
+        "failed": []
+      },
+      {
+        "id": "i-only-late",
+        "failed": []
+      },
+      {
+        "id": "i-empty",
         "failed": []
       }
     ]
@@ -693,7 +723,7 @@
       ]
     }
   ],
-  "calls": 196,
+  "calls": 201,
   "failedCalls": 0,
   "errors": [],
   "costUsd": 0

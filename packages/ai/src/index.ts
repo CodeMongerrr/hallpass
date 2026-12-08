@@ -10,6 +10,7 @@ import { parseRoster } from "./roster";
 import { transcribe } from "./voice";
 import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
+import { assignmentInsight, type Insight, type InsightCache, type InsightInput } from "./insights";
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
@@ -22,6 +23,7 @@ export * from "./generate";
 export * from "./messages";
 export * from "./teacher-text";
 export * from "./style";
+export * from "./insights";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";
@@ -41,6 +43,8 @@ export interface Harness {
   parentDigest(d: DigestInput, meta: Meta, limits: DigestLimits): Promise<Generated & { language: DigestLanguage }>;
   explainTrace(events: TraceEvent[], meta: Meta & { timezone?: string; deadlineMs?: number }): Promise<Generated>;
   explainCoverPlan(p: CoverPlanInput, meta: Meta): Promise<Generated>;
+  // pass d1InsightCache(db) so unchanged evidence never calls the model again
+  assignmentInsight(input: InsightInput, meta: { correlationId: string; cache?: InsightCache }): Promise<Insight>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -71,5 +75,6 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     parentDigest: (d, meta, limits) => parentDigest(client, d, meta, limits),
     explainTrace: (events, meta) => explainTrace(client, events, meta),
     explainCoverPlan: (p, meta) => explainCoverPlan(client, p, meta),
+    assignmentInsight: (input, meta) => assignmentInsight(client, input, { ...meta, sink }),
   };
 }

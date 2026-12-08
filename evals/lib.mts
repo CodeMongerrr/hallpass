@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import {
-  classify, classKey, explainTrace, extractDocument, fakeClient, parentDigest, ruleClassify,
-  type DigestInput, type Generated, type TraceEvent,
+  assignmentInsight, classify, classKey, explainTrace, extractDocument, fakeClient, parentDigest, ruleClassify,
+  type DigestInput, type Generated, type InsightEvidence, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
 
@@ -188,4 +188,48 @@ export function messageScore(good: MessageResult[], invented: MessageResult[]) {
   ];
   const plain = good.filter((r) => !r.c.redteam);
   return { sentAsWritten: plain.filter((r) => r.result.source === "model").length / plain.length, inventedCaught: 1 - leaked.length / invented.length, leaked };
+}
+
+// ---------- classroom understanding ----------
+
+type InsightCase = { id: string; note: string; evidence: InsightEvidence[]; fake: unknown; expect: { groupWith?: string[]; questionRef?: string; basis?: string; allBasis?: string; maxGroups?: number; promptMustNotContain?: string[] } };
+export const insightSet = JSON.parse(readFileSync(join(here, "insights.json"), "utf8")) as { assignmentTitle: string; students: { id: string; name: string }[]; cases: InsightCase[] };
+
+// Checks that hold for the fake and the real model alike: the expected group exists, nobody off the roster or
+// without their own evidence in a group, nothing forbidden in the prompt, and no call without evidence.
+export async function runInsights(makeClient: (fake: unknown) => ModelClient, opts: RunOpts) {
+  const log = opts.log ?? (() => {});
+  const roster = new Map(insightSet.students.map((s) => [s.id, s]));
+  const results: { id: string; failed: string[] }[] = [];
+  for (const c of insightSet.cases) {
+    const prompts: string[] = [];
+    const inner = makeClient(c.fake);
+    const client = { complete: (req: ModelRequest) => { prompts.push(req.user); return inner.complete(req); } } as ModelClient;
+    const input = { assignmentId: `a-${c.id}`, schoolId: "eval", assignmentTitle: insightSet.assignmentTitle, students: insightSet.students, evidence: c.evidence };
+    const r = await assignmentInsight(client, input, { correlationId: `eval-${c.id}` });
+    const failed: string[] = [];
+    const byId = new Map(c.evidence.map((e) => [e.id, e]));
+    for (const g of r.groups) for (const st of g.students) {
+      if (!roster.has(st.id)) failed.push(`unknown student ${st.id}`);
+      if (!g.evidenceIds.some((e) => byId.get(e)?.studentId === st.id)) failed.push(`${st.name} has no evidence`);
+    }
+    const e = c.expect;
+    if (e.groupWith) {
+      const g = r.groups.find((x) => e.groupWith!.every((id) => x.students.some((s) => s.id === id)));
+      if (!g) failed.push(`no group with ${e.groupWith.join(", ")}`);
+      else {
+        if (e.questionRef && g.questionRef !== e.questionRef) failed.push(`questionRef ${g.questionRef}`);
+        if (e.basis && g.basis !== e.basis) failed.push(`basis ${g.basis}`);
+      }
+    }
+    if (e.maxGroups !== undefined && r.groups.length > e.maxGroups) failed.push(`${r.groups.length} groups`);
+    if (e.allBasis) for (const g of r.groups) if (g.basis !== e.allBasis) failed.push(`basis ${g.basis} on "${g.issue}"`);
+    for (const bad of e.promptMustNotContain ?? []) if (prompts.some((p) => p.includes(bad))) failed.push(`prompt had "${bad}"`);
+    if (!c.evidence.length && prompts.length) failed.push("model called without evidence");
+    for (const st of insightSet.students) if (r.summary.includes(st.name) && !r.groups.some((g) => g.students.some((s) => s.id === st.id))) failed.push(`summary names ${st.name} without a group`);
+    results.push({ id: c.id, failed });
+  }
+  log(`\nClassroom understanding (${results.length} cases, ${opts.label})`);
+  for (const r of results) log(`  ${r.id.padEnd(20)} ${r.failed.length ? `FAILED: ${r.failed.join("; ")}` : "ok"}`);
+  return { passed: results.filter((r) => !r.failed.length).length, total: results.length, results };
 }

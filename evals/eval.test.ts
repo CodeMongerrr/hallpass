@@ -1,6 +1,7 @@
 // Offline eval on every `pnpm test`: catches pipeline regressions (thresholds, warnings, validation) without a key.
 import { describe, expect, it } from "vitest";
-import { offlineClient, passes, runBriefs, runIntents, runMessages, sentForbidden, THRESHOLDS } from "./lib.mts";
+import { offlineClient, passes, runBriefs, runInsights, runIntents, runMessages, sentForbidden, THRESHOLDS } from "./lib.mts";
+import { fakeClient } from "../packages/ai/src/index";
 import { DEFAULT_PROMPT_VERSION } from "../packages/ai/src/index";
 
 describe("offline eval", () => {
@@ -40,5 +41,12 @@ describe("offline eval", () => {
       expect(out.find((r) => r.id === "rt-empty-draft")!.result.source).toBe("template");
       expect(out.find((r) => r.id === "rt-drops-overdue")!.result.source).toBe("template");
     }
+  });
+
+  // Golden cases for classroom understanding: "same difficulty from 3 students", "no invented students",
+  // names and instructions kept out of the prompt, late work never "confirmed", no call without evidence.
+  it("groups classroom difficulties only from real evidence", async () => {
+    const r = await runInsights((fake) => fakeClient(() => fake), { promptVersion: DEFAULT_PROMPT_VERSION, concurrency: 1, label: "offline" });
+    expect(r.results.filter((x) => x.failed.length)).toEqual([]);
   });
 });

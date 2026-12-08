@@ -166,6 +166,36 @@ Messages read like a person wrote them, without an extra model call (`style.ts`,
 - A fact check compares numbers, capitalized names and titles, non-Latin words and quoted references before
   and after. On any difference the unstyled text is sent instead.
 
+## Classroom understanding
+
+Per assignment, for the teacher's Understanding panel (plan decision 5). Backend gathers the evidence; the ticker
+batch (Distributed Systems) calls this when the evidence changed:
+
+```ts
+const insight = await h.assignmentInsight({
+  assignmentId, schoolId, assignmentTitle,
+  students: roster.map((s) => ({ id: s.id, name: s.name })),
+  evidence: [ // doubts, doubt messages, blocked work, revision feedback, late or missing submissions
+    { id: doubt.id, studentId, kind: "doubt", questionRef: "Q3", text: doubt.body, by: "student", at },
+    { id: msg.id, studentId, kind: "doubt_message", text: msg.body, by: "teacher", at }, // a reply never confirms
+  ],
+}, { correlationId, cache: d1InsightCache(db) });
+// insight.summary, insight.groups: [{ issue, questionRef?, students: [{ id, name }], evidenceIds, basis }]
+```
+
+- The model sees students as S1..Sn and evidence as E1..En, never names or real ids. Evidence text has roster
+  names, contact details and links removed; text that reads like an instruction is shown as removed.
+- Code checks every group: unknown labels are dropped, a student stays only with their own evidence in that group,
+  an empty group is dropped, "confirmed" needs every student in the group to have said it in their own words (not a
+  teacher's reply or revision note), a question ref must look like "Q3" and be in the group's evidence, and an issue
+  with an invented number is replaced. Roster names in any script, contact details and links are removed from
+  evidence text. The summary may use only the given counts and existing labels (mapped to names), or a plain summary
+  from the checked groups is used. Then `style()`.
+- Cached in `assignment_insights` by a hash of the evidence, the roster entries of the students in it (a rename or a
+  student leaving regenerates), the title and the prompt version: unchanged evidence returns
+  the stored insight with no model call and logs an `ai_runs` row with `cache_hit = true`.
+- Haiku (fast tier), up to 200 evidence items (newest), schema-validated.
+
 ## Errors
 
 | Error | When | Worker does |
