@@ -19,7 +19,6 @@ export type Missing = keyof typeof MISSING;
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : Date.now());
 const initials = (name: string) => name.replace(/^(Ms|Mr|Mrs|Dr)\.?\s+/i, "").split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
-const weekday = () => ((new Date().getDay() + 6) % 7) + 1; // 1 = Monday
 
 export function toMe(m: T.Me): Me {
   return { userId: m.user.id, schoolId: m.school.id, role: m.user.role, name: m.user.name, locale: m.user.locale, email: m.user.email ?? undefined, schoolName: m.school.name, timezone: m.school.timezone, dutyStart: m.school.dutyStart, dutyEnd: m.school.dutyEnd, classIds: m.classIds, studentId: m.studentId, childIds: m.childIds };
@@ -39,6 +38,7 @@ const subjectOf = (s: string | null) => s ?? "Other";
 
 /** Everything the signed-in person may see, in store shape. */
 export async function loadSchool(me: Me) {
+  const weekday = () => new Date(`${schoolDate(me.timezone ?? "Asia/Kolkata")}T12:00:00Z`).getUTCDay() || 7;
   const staff = me.role === "admin" || me.role === "coordinator" || me.role === "teacher";
   const assignments: Assignment[] = [], workItems: WorkItem[] = [], submissions: Submission[] = [], feedback: Feedback[] = [];
   let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [], audit: AuditEvent[] = [];
@@ -66,15 +66,9 @@ export async function loadSchool(me: Me) {
       id: t.id, name: t.name, initials: initials(t.name), buildingId: "",
       subjects: [...new Set(cls.flatMap((c) => c.teachers.filter((x) => x.id === t.id && x.subject).map((x) => x.subject!)))], coverThisWeek: 0,
     }));
-    // shortcut: the API has no createdBy yet; a teacher owns everything in their own classes, otherwise guess by subject.
-    const teacherFor = (a: T.AssignmentSummary) => {
-      if (me.role === "teacher" && (me.classIds ?? []).includes(a.classId)) return me.userId;
-      const c = cls.find((x) => x.id === a.classId);
-      return (c?.teachers.find((t) => t.subject === a.subject) ?? c?.teachers[0])?.id ?? "";
-    };
     for (const a of summaries) {
       const d = details.find((x) => x.id === a.id);
-      assignments.push({ id: a.id, classId: a.classId, subject: subjectOf(a.subject), title: a.title, instructions: d?.instructions ?? "", dueAt: ms(a.dueAt), state: a.state, createdBy: teacherFor(a) });
+      assignments.push({ id: a.id, classId: a.classId, subject: subjectOf(a.subject), title: a.title, instructions: d?.instructions ?? "", dueAt: ms(a.dueAt), state: a.state, createdBy: a.createdBy.id });
       for (const w of d?.work ?? []) {
         workItems.push({ id: w.id, assignmentId: a.id, studentId: w.studentId, state: w.state, blockedReason: w.blockedReason ?? undefined, lastActivityAt: ms(w.lastActivityAt) });
         if (!students.some((s) => s.id === w.studentId)) students.push({ id: w.studentId, classId: a.classId, name: w.studentName, linked: true, guardianIds: [] });
