@@ -29,6 +29,17 @@ export type RegisterSchoolRes = { schoolId: string; userId: string };
 export type RedeemReq = { code: string; name: string; email: string; password: string; turnstileToken: string };
 export type RedeemRes = { userId: string; role: Role };
 
+// PATCH /api/me { locale } -> 204   any signed-in user; one of the school's parent languages (policy), else 400
+export type UpdateMeReq = { locale: string };
+
+// POST /api/translations  guardians only, rate limited. Each ref names a value on their own child's page; the
+// server looks the text up, so nothing else can be translated. Today only "assignment" (the title) resolves:
+// guardians never see feedback text or the notes list, and digests have no stored id. Refs the guardian may
+// not see are left out of the answer. Over the school's daily AI cap, or for English, the original text comes back.
+export type TranslationRef = { kind: "assignment" | "feedback" | "note" | "digest"; id: string };
+export type TranslationsReq = { locale: string; refs: TranslationRef[] };
+export type TranslationsRes = Record<string, string>; // "kind:id" -> text
+
 // GET /api/me
 export type Me = {
   user: { id: string; name: string; email: string | null; role: Role; locale: string; locationOptIn: boolean };
@@ -272,6 +283,25 @@ export type CompleteLessonReq = { status: Exclude<LessonStatus, "planned">; topi
 // GET  /api/classes/:id/notes -> ClassNote[]  students of the class, its teachers, coordinator and admins.
 //   Download a note with GET /api/files/:fileKey.
 export type ClassNote = { lessonId: string; date: string; subject: string | null; topic: string | null; documentId: string; fileKey: string; mime: string };
+
+// ---------- classroom understanding ----------
+// GET /api/assignments/:id/evidence -> AssignmentEvidence   teacher of the class, its coordinator, admins
+//   Every item names its record id and student id; text is what the student or teacher wrote (no names added).
+// by: whose words or action it is. Only "student" items carry students' own words (doubts), which is what lets the
+// generator mark a group confirmed; teacher items (revision feedback) are the teacher's view.
+export type EvidenceItem =
+  | { kind: "doubt"; by: "student"; id: string; studentId: string; state: DoubtState; questionRef: string | null; text: string; messageIds: string[] }
+  | { kind: "blocked"; by: "student"; id: string; studentId: string; doubtId: string | null }
+  | { kind: "revision"; by: "teacher"; id: string; studentId: string; submissionId: string; text: string }
+  | { kind: "late"; by: "student"; id: string; studentId: string; workItemId: string; minutesLate: number }
+  | { kind: "missing"; by: "student"; id: string; studentId: string };
+export type AssignmentEvidence = { assignmentId: string; classId: string; evidenceHash: string; items: EvidenceItem[] };
+// GET /api/assignments/:id/insight -> AssignmentInsight | null   same access. stale: evidence changed since it was made.
+export type AssignmentInsight = {
+  assignmentId: string; evidenceHash: string; evidenceCount: number; payload: unknown; model: string; promptVersion: string;
+  generatedAt: string; stale: boolean;
+  students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
+};
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

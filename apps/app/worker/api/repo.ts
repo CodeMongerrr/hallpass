@@ -520,6 +520,32 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     });
   }
 
+  // ----- classroom understanding -----
+  // Everything that shows how a class is getting on with one assignment, by record id. Sorted, so the hash only
+  // changes when the evidence does.
+  async function evidenceFor(a: typeof t.assignments.$inferSelect): Promise<T.AssignmentEvidence> {
+    const ds = await db.select().from(t.doubts).where(and(eq(t.doubts.schoolId, S), eq(t.doubts.assignmentId, a.id)));
+    const msgs = ds.length ? await db.select().from(t.doubtMessages).where(and(eq(t.doubtMessages.schoolId, S), inArray(t.doubtMessages.doubtId, ds.map((d) => d.id)), eq(t.doubtMessages.internal, false))).orderBy(asc(t.doubtMessages.createdAt)) : [];
+    const work = await db.select().from(t.workItems).where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, a.id)));
+    const subs = work.length ? await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), inArray(t.submissions.workItemId, work.map((w) => w.id)))) : [];
+    const revs = subs.length ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((x) => x.id)), eq(t.feedback.decision, "revision"))) : [];
+    const studentOf = new Map(work.map((w) => [w.id, w.studentId]));
+    const subOf = new Map(subs.map((x) => [x.id, x]));
+    const items: T.EvidenceItem[] = [
+      ...ds.map((d) => {
+        const mine = msgs.filter((m) => m.doubtId === d.id);
+        return { kind: "doubt" as const, by: "student" as const, id: d.id, studentId: d.studentId, state: d.state, questionRef: d.questionRef, text: mine[0]?.body ?? "", messageIds: mine.map((m) => m.id) };
+      }),
+      ...work.filter((w) => w.state === "blocked").map((w) => ({ kind: "blocked" as const, by: "student" as const, id: w.id, studentId: w.studentId, doubtId: w.blockedDoubtId })),
+      ...revs.map((f) => ({ kind: "revision" as const, by: "teacher" as const, id: f.id, studentId: studentOf.get(subOf.get(f.submissionId)!.workItemId) ?? "", submissionId: f.submissionId, text: f.body })),
+      ...subs.filter((x) => x.attempt === 1 && x.createdAt > a.dueAt)
+        .map((x) => ({ kind: "late" as const, by: "student" as const, id: x.id, studentId: studentOf.get(x.workItemId) ?? "", workItemId: x.workItemId, minutesLate: Math.round((x.createdAt.getTime() - a.dueAt.getTime()) / 60_000) })),
+      ...work.filter((w) => a.dueAt < now() && !subs.some((x) => x.workItemId === w.id)).map((w) => ({ kind: "missing" as const, by: "student" as const, id: w.id, studentId: w.studentId })),
+    ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
+    const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
+    return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
+  }
+
   const self = {
     actor,
 
@@ -731,6 +757,41 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return { view: "guardian", id: w.w.id, assignmentId: a.id, studentId: w.w.studentId, childFirstName: w.studentName.split(" ")[0] ?? w.studentName,
         title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: w.w.state, overdue: isOverdue(a.dueAt, w.w.state, now()) };
     },
+    // ===== language and translations =====
+    async setLocale(locale: string) {
+      const p = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
+      const allowed = (p?.parentLanguages as string[] | undefined) ?? ["en", "hi"];
+      if (!allowed.includes(locale)) throw new ValidationError("locale not offered by this school", { allowed });
+      await batch(db, [db.update(t.users).set({ locale }).where(and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId))), audit("me.locale", "user", actor.userId, "ok", { locale })]);
+    },
+    // The texts a guardian may have translated, looked up server-side from refs on their own child's page, plus the
+    // names to keep out of the model (children, teachers) and what is left of the school's AI budget today.
+    async translationSources(refs: T.TranslationRef[]) {
+      if (actor.role !== "guardian") { await audit("translations.read", "user", actor.userId, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      const kids = actor.childIds ?? [];
+      const ids = [...new Set(refs.filter((r) => r.kind === "assignment").map((r) => r.id))];
+      const rows = kids.length && ids.length ? await db.select({ id: t.assignments.id, title: t.assignments.title }).from(t.assignments)
+        .innerJoin(t.workItems, eq(t.workItems.assignmentId, t.assignments.id))
+        .where(and(eq(t.assignments.schoolId, S), inArray(t.assignments.id, ids), eq(t.assignments.state, "published"), inArray(t.workItems.studentId, kids))) : [];
+      const texts = new Map(rows.map((r) => [`assignment:${r.id}`, r.title]));
+      const skipped = refs.length - texts.size;
+      if (skipped) await audit("translations.read", "user", actor.userId, "skipped", { reason: "not_visible_to_guardian", count: skipped });
+      // Every name the page can show: the children, their classmates and the teachers.
+      const kidClasses = kids.length ? (await db.select({ c: t.students.classId }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, kids)))).map((x) => x.c) : [];
+      const names = kidClasses.length ? await db.select({ n: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.classId, kidClasses))) : [];
+      const teachers = await db.select({ n: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher")));
+      const p = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
+      const tz = (await school()).timezone;
+      const [h, m] = localParts(now(), tz).hhmm.split(":").map(Number) as [number, number];
+      const dayStart = new Date(Math.floor(now().getTime() / 60_000) * 60_000 - (h * 60 + m) * 60_000); // school midnight
+      const spent = await db.select({ usd: sql<number>`coalesce(sum(${t.aiRuns.costUsd}), 0)` }).from(t.aiRuns).where(and(eq(t.aiRuns.schoolId, S), gte(t.aiRuns.at, dayStart)));
+      return {
+        texts, keep: [...names, ...teachers].flatMap((x) => [x.n, ...x.n.split(" ")]).filter((x) => x.length > 2),
+        allowed: (p?.parentLanguages as string[] | undefined) ?? ["en", "hi"],
+        budgetLeft: (p?.aiDailyCapUsd ?? 1) - Number(spent[0]?.usd ?? 0),
+      };
+    },
+
     async guardianChildren(): Promise<T.GuardianChild[]> {
       if (actor.role !== "guardian") { await audit("progress.view", "guardian_children", null, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
       if (!actor.childIds?.length) return [];
@@ -1050,6 +1111,23 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async freeNow(at: Date) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");
+    },
+
+    // ===== classroom understanding =====
+    async assignmentEvidence(id: string): Promise<T.AssignmentEvidence> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      return evidenceFor(a);
+    },
+    async assignmentInsight(id: string): Promise<T.AssignmentInsight | null> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      const row = await db.query.assignmentInsights.findFirst({ where: and(eq(t.assignmentInsights.schoolId, S), eq(t.assignmentInsights.assignmentId, id)) });
+      if (!row) return null;
+      const current = await evidenceFor(a);
+      const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+      return { assignmentId: id, evidenceHash: row.evidenceHash, evidenceCount: row.evidenceCount, payload: row.payload, model: row.model, promptVersion: row.promptVersion,
+        generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
     },
 
     // ===== lessons and class notes =====
