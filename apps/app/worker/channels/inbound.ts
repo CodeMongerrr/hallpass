@@ -137,6 +137,10 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
 
   const actor = await loadActor(env, who);
   const ctx: IntentCtx = { env, envelope: e, actor, reply };
+  if (cc && e.chat.topicId) {
+    const a = await env.DB.prepare(`SELECT id FROM assignments WHERE school_id = ? AND class_id = ? AND telegram_topic_id = ?`).bind(cc.schoolId, cc.classId, e.chat.topicId).first<{ id: string }>();
+    if (a) ctx.topicAssignmentId = a.id;
+  }
   if (e.kind === "button") { await onButton(env, ctx); return true; }
 
   // Private work does not belong in the class group: take it out, receipt in DM, then handle it there.

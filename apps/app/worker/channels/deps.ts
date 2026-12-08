@@ -14,6 +14,9 @@ export type IntentCtx = {
   envelope: Envelope; // schoolId, userId and classId are resolved from links, never from text
   actor: Actor;
   reply: Reply; // goes through the outbox; dm: true sends to the person's private chat
+  // The assignment whose forum topic the message was sent in (a Telegram topic in a linked class group), when there is
+  // one. Resolved from stored links, never from text: handlers use it when the classifier names no assignment.
+  topicAssignmentId?: string;
 };
 
 export type Session = { userId: string; schoolId: string; role: Actor["role"] };
