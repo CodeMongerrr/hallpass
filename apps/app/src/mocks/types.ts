@@ -4,9 +4,9 @@ import type { Role, WorkState } from "@hallpass/core";
 
 export type { Role, WorkState };
 
-export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string; email?: string; schoolName?: string; timezone?: string; classIds?: string[]; studentId?: string; childIds?: string[] };
+export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string; email?: string; schoolName?: string; timezone?: string; dutyStart?: string; dutyEnd?: string; classIds?: string[]; studentId?: string; childIds?: string[] };
 
-export type School = { id: string; name: string; timezone: string; agentPaused: boolean };
+export type School = { id: string; name: string; timezone: string; agentPaused: boolean; dutyStart?: string; dutyEnd?: string }; // duty "HH:MM", school time
 export type ClassRow = { id: string; name: string; grade: string; joinCode: string; studentCount: number; linkedCount: number; telegramLinked?: boolean /* unknown from the API today */; teacherIds: string[] };
 export type Teacher = { id: string; name: string; initials: string; subjects: string[]; coverThisWeek: number; buildingId: string };
 export type Student = { id: string; classId: string; name: string; linked: boolean; guardianIds: string[] };
