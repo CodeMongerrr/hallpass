@@ -2,6 +2,7 @@
 // Contract: apps/app/worker/api/types.ts (Backend). Anything with no endpoint yet is listed in MISSING.
 import type * as T from "../../worker/api/types";
 import { api } from "./api";
+import { schoolDate } from "./tracker";
 import type { Assignment, AuditEvent, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
 
 /** Screens whose data has no endpoint yet. They show a "not connected yet" state outside demo mode. */
@@ -84,17 +85,20 @@ export async function loadSchool(me: Me) {
       detail: e.detail == null ? undefined : typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail),
     }));
     rooms = rm; buildings = bl;
-    coverRequests = await remote.cover(today()).catch(() => []);
+    coverRequests = await remote.cover(today(me.timezone)).catch(() => []);
     timetable = tt.map((s) => ({ ...s, classId: s.classId ?? undefined, subject: s.subject ?? undefined }));
   } else {
     // Students see their own work; guardians each opted-in child's (no feedback text for guardians).
-    const ids = me.role === "student" ? (me.studentId ? [me.studentId] : []) : (me.childIds ?? []);
+    // Parents get names and classes from their own parent-safe endpoint, never from staff views.
+    const children = me.role === "guardian" ? await api<T.GuardianChild[]>("/api/guardian/children") : [];
+    const ids = me.role === "student" ? (me.studentId ? [me.studentId] : []) : children.map((c) => c.studentId);
+    for (const c of children) if (!classes.some((x) => x.id === c.classId)) classes.push({ id: c.classId, name: c.className, grade: "", joinCode: "", studentCount: 0, linkedCount: 0, teacherIds: [] });
     const lists = await Promise.all(ids.map((sid) => api<T.StudentWork[]>(`/api/students/${sid}/work`)));
     for (const [i, list] of lists.entries()) {
       const sid = ids[i]!;
-      // The student's name comes with any one of their work items.
-      const name = me.role === "student" ? me.name : list[0] ? (await api<T.WorkItem>(`/api/work/${list[0].workItemId}`).catch(() => null))?.studentName ?? "Your child" : "Your child";
-      students.push({ id: sid, classId: "", name, linked: true, guardianIds: me.role === "guardian" ? [me.userId] : [] });
+      const child = children[i];
+      const name = me.role === "student" ? me.name : child?.firstName ?? "Your child";
+      students.push({ id: sid, classId: child?.classId ?? "", name, linked: true, guardianIds: me.role === "guardian" ? [me.userId] : [] });
       for (const w of list) {
         if (!assignments.some((a) => a.id === w.assignmentId)) assignments.push({ id: w.assignmentId, classId: "", subject: subjectOf(w.subject), title: w.title, instructions: "", dueAt: ms(w.dueAt), state: "published", createdBy: "" });
         workItems.push({ id: w.workItemId, assignmentId: w.assignmentId, studentId: sid, state: w.state, lastActivityAt: Date.now() });
@@ -154,4 +158,5 @@ export const remote = {
   cover: (date: string) => api<T.CoverRequest[]>(`/api/cover?date=${date}`),
 };
 
-export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local
+/** Today at the school (YYYY-MM-DD); falls back to the browser's date when the timezone is unknown. */
+export const today = (tz?: string) => (tz ? schoolDate(tz) : new Date().toLocaleDateString("en-CA"));

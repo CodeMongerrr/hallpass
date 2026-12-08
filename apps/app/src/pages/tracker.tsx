@@ -1,11 +1,12 @@
 // Teacher tracker (PLAN section 5): the school's own floor plan, drawn from rooms (x, y, w, h, floor).
-import { useEffect, useState } from "react";
-import { actions, useStore, type State } from "../lib/store";
-import { mockWrite, useMutation } from "../lib/api";
-
+import { useEffect, useRef, useState } from "react";
+import { actions, useStore, write, type State } from "../lib/store";
+import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
+import { remote, today } from "../lib/remote";
+import type * as T from "../../worker/api/types";
 import { PERIODS } from "../mocks/data";
 import type { Room, TeacherStatus } from "../mocks/types";
-import { DAY_END, DAY_START, ago, fromMin, minuteOf, positionAt, rankCovers, toMin, type Position } from "../lib/tracker";
+import { DAY_END, DAY_START, ago, atSchoolMinute, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
 import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../ui/kit";
 
 type Status = TeacherStatus | "unknown";
@@ -32,7 +33,8 @@ function Marker({ status, x, y, r }: { status: Status; x: number; y: number; r: 
 }
 
 function sourceText(p: Position, now: number) {
-  if (p.source === "checkin") return `checked in ${ago(p.since!, now)}`;
+  if (p.source === "leave") return "reported leave today";
+  if (p.source === "checkin") return p.since ? `checked in ${ago(p.since, now)}` : "checked in";
   if (p.source === "timetable") return p.until ? `per timetable, until ${p.until}` : "per timetable";
   return "no check-in or timetable";
 }
@@ -41,6 +43,100 @@ function useClock() {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
   return now;
+}
+
+/** Real mode: GET /api/tracker for the viewed minute, refetched on every school reload (live events, reconnect). */
+function useWhereabouts(minute: number, isNow: boolean, tz: string, syncAt: number | null, onDuty: boolean) {
+  const [data, setData] = useState<{ positions: Position[] | null; error: ApiProblem | null }>({ positions: null, error: null });
+  useEffect(() => {
+    if (DEMO) return;
+    // Privacy: no positions at all outside the school's duty hours. Clears what was shown; refetches when duty starts.
+    if (!onDuty) { setData({ positions: [], error: null }); return; }
+    let live = true;
+    // "Now" asks for this instant, so a check-in made a moment ago counts; other times use the viewed minute.
+    const at = isNow ? new Date() : atSchoolMinute(tz, minute);
+    const t = setTimeout(() => remote.tracker(at).then((list) => {
+      if (!live) return;
+      setData({ error: null, positions: list.map((w) => ({
+        teacherId: w.teacherId, roomId: w.roomId ?? undefined,
+        status: w.status === "in_class" ? "in_room" : w.status,
+        source: w.source,
+        // Age is relative to the instant asked about, not to the wall clock.
+        since: w.ageMinutes == null ? undefined : at.getTime() - w.ageMinutes * 60_000, until: w.until ?? undefined,
+      })) });
+    }, (e) => live && setData((d) => ({ ...d, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load where teachers are.", 0, "internal") }))), 200); // debounce the scrubber
+    return () => { live = false; clearTimeout(t); };
+  }, [minute, isNow, tz, syncAt, onDuty]);
+  return data;
+}
+
+/** Real mode cover desk: GET /api/cover for today, ranked candidates from the server, one-tap assign. */
+function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
+  const [list, setList] = useState<T.CoverRequest[] | null>(null);
+  const [error, setError] = useState<ApiProblem | null>(null);
+  const [away, setAway] = useState("");
+  const seq = useRef(0); // a slow older reload must not overwrite a newer one
+  const reload = () => { const n = ++seq.current; return remote.cover(today(s.school.timezone)).then((x) => { if (n === seq.current) { setList(x); setError(null); } }, (e) => { if (n === seq.current) setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load cover.", 0, "internal")); }); };
+  const [done, setDone] = useState("");
+  useEffect(() => { void reload(); }, [s.sync.at]);
+  // A failed assign (say, someone else assigned it first) still reloads, so a stale Approve doesn't linger.
+  const assign = useMutation(async (k: string, id: string, teacherId: string) => {
+    try { await remote.assignCover(k, id, teacherId); setDone(`${s.teachers.find((t) => t.id === teacherId)?.name ?? "The teacher"} is covering. They and the class group will be told.`); }
+    finally { await reload(); }
+  });
+  const leave = useMutation(async (k: string, teacherId?: string) => {
+    const r = await remote.reportLeave(k, today(s.school.timezone), teacherId);
+    setDone(`${r.length} period${r.length === 1 ? "" : "s"} need cover today.`);
+    await actions.load();
+  });
+  const name = (id: string) => s.teachers.find((t) => t.id === id)?.name ?? "a teacher";
+  const byTeacher = new Map<string, T.CoverRequest[]>();
+  for (const r of (list ?? []).filter((x) => x.state !== "declined" && x.state !== "cancelled")) byTeacher.set(r.absentTeacherId, [...(byTeacher.get(r.absentTeacherId) ?? []), r]);
+  return (
+    <Card className="p-5" as="section">
+      <h2 id="cover" className="scroll-mt-20 text-xl font-black">Cover desk</h2>
+      {error && <div className="mt-3"><ProblemNotice compact problem={error} onRetry={() => void reload()} /></div>}
+      {!list && !error && <p className="mt-2 text-ink-2" role="status">Loading today's cover…</p>}
+      {list?.length === 0 && <p className="mt-2 text-ink-2">Nobody is away today.</p>}
+      {[...byTeacher].map(([tid, reqs]) => (
+        <div key={tid} className="mt-3">
+          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} periods covered</span></p>
+          <ol className="mt-3 space-y-3">
+            {reqs.sort((a, b) => a.slot.start.localeCompare(b.slot.start)).map((r) => (
+              <li key={r.id} className={cx("rounded-md border-2 p-3", r.coverTeacherId ? "border-go bg-go-soft" : "border-pen bg-white")}>
+                <p className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-semibold tabular-nums">{r.slot.start}–{r.slot.end} · {s.classes.find((x) => x.id === r.slot.classId)?.name} {r.slot.subject}</span>
+                  <span className="text-sm text-ink-2">{s.rooms.find((x) => x.id === r.slot.roomId)?.name}</span>
+                </p>
+                {r.coverTeacherId ? <p className="mt-1 text-sm font-semibold text-go">✓ {name(r.coverTeacherId)} is covering.</p> : (
+                  <ul className="mt-2 space-y-1.5">
+                    {r.candidates.length === 0 && <li className="text-sm text-pen">Nobody is free this period. Merge with a parallel class or use a supervised study hall.</li>}
+                    {r.candidates.slice(0, 3).map((c, i) => (
+                      <li key={c.teacherId} className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm"><strong>{i + 1}. {c.name}</strong> <span className="text-ink-2">· {[c.sameSubject && "same subject", c.sameBuilding && "same block", c.coversThisWeek === 0 ? "no cover this week" : `${c.coversThisWeek} cover this week`].filter(Boolean).join(", ")}</span></span>
+                        {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="min-h-11 px-3 py-1 text-sm" disabled={assign.pending} aria-label={`Approve ${c.name} to cover ${r.slot.start}`} onClick={() => void assign.run(r.id, c.teacherId)}>Approve</Button>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+      <p role="status" className="mt-3 text-sm font-semibold text-go empty:hidden">{done}</p>
+      {(assign.error || leave.error) && <div className="mt-3"><ProblemNotice compact problem={(assign.error ?? leave.error)!} /></div>}
+      <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-rule pt-4">
+        {canApprove ? (
+          <>
+            <Field label="Mark a teacher away today"><Select value={away} onChange={(e) => setAway(e.target.value)}><option value="">Choose a teacher</option>{s.teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></Field>
+            <Button tone="ghost" disabled={!away || leave.pending} onClick={() => void leave.run(away)}>Plan cover</Button>
+          </>
+        ) : <Button tone="ghost" disabled={leave.pending} onClick={() => { if (confirm("Report that you're away today? Every period you teach today will need cover.")) void leave.run(undefined); }}>I'm away today</Button>}
+      </div>
+      {!canApprove && <p className="mt-3 text-sm text-ink-2">A coordinator approves cover plans.</p>}
+    </Card>
+  );
 }
 
 function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
@@ -98,20 +194,23 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
 
 export function Tracker() {
   const s = useStore(), now = useClock();
-  const realMin = minuteOf(now);
+  const realMin = DEMO ? minuteOf(now) : schoolMinute(s.school.timezone, new Date(now));
   const inDay = realMin >= DAY_START && realMin <= DAY_END;
-  // Outside school hours check-ins are off (privacy), so "now" for the demo is late morning.
-  const nowMin = inDay ? realMin : toMin("10:40");
+  // Demo: outside school hours, "now" is late morning so the map has people on it. Real mode shows the real clock.
+  const nowMin = inDay || !DEMO ? realMin : toMin("10:40");
   const [view, setView] = useState<number | null>(null); // null = now
   const minute = view ?? nowMin;
   const [floor, setFloor] = useState(0);
   const [selected, setSelected] = useState<string>();
   const isTeacher = s.me?.role === "teacher";
 
-  const positions = s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now));
+  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, inDay);
+  const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now)) : real.positions ?? [];
   const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
   const floorRooms = s.rooms.filter((r) => r.floor === floor);
-  const nextPeriod = PERIODS.find((p) => toMin(p.start) > minute);
+  // Period starts come from today's timetable when there is one.
+  const starts = DEMO || !s.timetable.length ? PERIODS.map((p) => p.start) : [...new Set(s.timetable.map((x) => x.start))].sort();
+  const nextStart = starts.find((t) => toMin(t) > minute);
   const roomOf = (id?: string) => s.rooms.find((r) => r.id === id);
   const sel = selected ? positions.find((p) => p.teacherId === selected) : undefined;
   const selT = s.teachers.find((t) => t.id === selected);
@@ -126,7 +225,8 @@ export function Tracker() {
   return (
     <>
       <PageHeader kicker={`${s.school.name} · staff only`} title="Where is everyone" />
-      {!inDay && view === null && <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">School is closed now, so live tracking is off. Showing {fromMin(nowMin)} with this morning's check-ins.</p>}
+      {!DEMO && real.error && <div className="mb-3"><ProblemNotice compact problem={real.error} /></div>}
+      {DEMO && !inDay && view === null && <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">School is closed now, so live tracking is off. Showing {fromMin(nowMin)} with this morning's check-ins.</p>}
 
       <div className="mb-4 flex flex-wrap items-end gap-4">
         <div role="tablist" aria-label="Floor" className="flex gap-1">
@@ -134,20 +234,21 @@ export function Tracker() {
         </div>
         <div className="flex flex-wrap gap-1">
           <Button tone={view === null ? "bus" : "ghost"} onClick={() => setView(null)}>Now</Button>
-          {nextPeriod && <Button tone="ghost" onClick={() => setView(toMin(nextPeriod.start) + 1)}>Next period ({nextPeriod.start})</Button>}
+          {nextStart && <Button tone="ghost" onClick={() => setView(toMin(nextStart) + 1)}>Next period ({nextStart})</Button>}
         </div>
         <label className="min-w-64 flex-1">
           <span className="mb-1 flex justify-between text-sm font-semibold"><span>Time</span><span className="font-mono tabular-nums">{fromMin(minute)}{view === null && " · now"}</span></span>
           <input type="range" min={DAY_START} max={DAY_END} step={5} value={minute} onChange={(e) => setView(Number(e.target.value))} className="w-full accent-ink" aria-valuetext={fromMin(minute)} />
           <span className="relative block h-4 text-[10px] text-ink-2" aria-hidden>
-            {PERIODS.map((p) => <span key={p.n} className="absolute -translate-x-1/2" style={{ left: `${((toMin(p.start) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{p.n}</span>)}
+            {starts.map((t, i) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${((toMin(t) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{i + 1}</span>)}
           </span>
         </label>
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
-          <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px]" role="img" aria-labelledby="map-title">
+          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{!inDay ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
+          <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px] lg:min-w-0" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
             <rect width="1000" height="600" fill="url(#grid)" />
@@ -167,7 +268,7 @@ export function Tracker() {
                   {here.map((p, i) => {
                     const t = s.teachers.find((x) => x.id === p.teacherId)!;
                     const cx_ = r.x + 34 + (i % cols) * 56, cy_ = r.y + 60 + Math.floor(i / cols) * 56;
-                    const fresh = p.source === "checkin" && p.since && now - p.since < 10 * 60_000;
+                    const fresh = view === null && p.source === "checkin" && p.since && now - p.since < 10 * 60_000; // only pulse when viewing now
                     return (
                       <g key={p.teacherId} role="button" tabIndex={0} aria-label={`${t.name}, ${STATUS[p.status].label}, ${r.name}, ${sourceText(p, now)}`}
                         onClick={() => setSelected(p.teacherId)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setSelected(p.teacherId)} className="cursor-pointer outline-none [&:focus-visible>circle:last-of-type]:stroke-sky">
@@ -208,6 +309,7 @@ export function Tracker() {
           )}
           <Card className="p-4" as="div">
             <h2 className="mb-2 font-extrabold">Everyone at {fromMin(minute)}</h2>
+            {!DEMO && !inDay && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
             <ul className="divide-y divide-rule">
               {positions.map((p) => {
                 const t = s.teachers.find((x) => x.id === p.teacherId)!, room = roomOf(p.roomId);
@@ -225,22 +327,22 @@ export function Tracker() {
           {isTeacher && <CheckIn s={s} />}
         </div>
       </div>
-      <div className="mt-6"><CoverDesk s={s} canApprove={s.me?.role === "admin"} /></div>
+      <div className="mt-6">{DEMO ? <CoverDesk s={s} canApprove={s.me?.role === "admin"} /> : <CoverDeskLive s={s} canApprove={s.me?.role === "admin"} />}</div>
     </>
   );
 }
 
 function CheckIn({ s }: { s: State }) {
   const me = s.me!.userId;
-  const [roomId, setRoomId] = useState("r_staff");
+  const [roomId, setRoomId] = useState(s.rooms.find((r) => r.kind === "staff")?.id ?? s.rooms[0]?.id ?? "");
   const [status, setStatus] = useState<TeacherStatus>("free");
-  const m = useMutation(mockWrite("POST /api/checkins", actions.checkin));
+  const m = useMutation(write((k, c: Parameters<typeof actions.checkin>[0]) => remote.checkin(k, { roomId: c.roomId, status: c.status }), actions.checkin));
   return (
     <Card className="p-4" as="div">
       <h2 className="font-extrabold">I'm here</h2>
       <p className="text-sm text-ink-2">Same as /here in Telegram. Only staff see this, and only during school hours.</p>
-      <form className="mt-2 grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); void m.run({ teacherId: me, roomId: status === "off_campus" || status === "on_leave" ? undefined : roomId, status, via: "web" }); }}>
-        <Field label="Room"><Select value={roomId} onChange={(e) => setRoomId(e.target.value)}>{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
+      <form className="mt-2 grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); void m.run({ teacherId: me, roomId: status === "off_campus" || status === "on_leave" || !roomId ? undefined : roomId, status, via: "web" }); }}>
+        <Field label="Room"><Select value={roomId} disabled={!s.rooms.length} onChange={(e) => setRoomId(e.target.value)}>{!s.rooms.length && <option value="">No rooms set up yet</option>}{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
         <Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value as TeacherStatus)}>{(["in_room", "free", "on_duty", "off_campus"] as const).map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}</Select></Field>
         {m.error && <div className="col-span-2"><ProblemNotice compact problem={m.error} /></div>}
         <Button tone="bus" className="col-span-2" disabled={m.pending}>{m.pending ? "Checking in…" : "Check in"}</Button>

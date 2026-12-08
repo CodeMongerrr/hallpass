@@ -37,7 +37,7 @@ function BookDemo() {
   const ts = useTurnstile();
   const m = useMutation(async (idemKey: string, body: Record<string, string>) => {
     if (DEMO) await mockRequest(() => undefined);
-    else await api("/api/demo-requests", { method: "POST", idemKey, body: { ...body, turnstileToken: ts.token } });
+    else await api("/api/demo-requests", { method: "POST", idemKey, body: { ...body, turnstileToken: ts.token } }).catch((e) => { ts.reset(); throw e; });
   });
   if (done) return (
     <div role="status" className="rounded-lg border-2 border-ink bg-white p-6 shadow-slip">
@@ -153,7 +153,7 @@ export function Register() {
   const ts = useTurnstile();
   const create = useMutation(async (idemKey: string, f: Record<string, string>) => {
     if (DEMO) { await mockRequest(() => undefined); setMe({ ...demoAccounts.admin, schoolId: "sch_greenfield", locale: "en" }); return; }
-    await api("/api/register", { method: "POST", idemKey, body: { schoolName: f.schoolName, timezone: f.timezone, adminName: f.adminName, email: f.email, password: f.password, turnstileToken: ts.token } });
+    await api("/api/register", { method: "POST", idemKey, body: { schoolName: f.schoolName, timezone: f.timezone, adminName: f.adminName, email: f.email, password: f.password, turnstileToken: ts.token } }).catch((e) => { ts.reset(); throw e; });
     setMe(await whoAmI()); // the response set the session cookie
   });
   const addClass = useMutation(async (idemKey: string, grade: string, name: string) => {
@@ -223,7 +223,7 @@ function RedeemForm({ clean }: { clean: string }) {
   const ts = useTurnstile();
   const m = useMutation(async (idemKey: string, f: Record<string, string>) => {
     if (DEMO) { const role = ({ S: "student", G: "guardian", T: "teacher" } as Record<string, Role>)[clean[0]!] ?? "student"; return enter({ ...demoAccounts[role], schoolId: "sch_greenfield", locale: "en" }); }
-    await api("/api/redeem", { method: "POST", idemKey, body: { code: clean, name: f.name, email: f.email, password: f.password, turnstileToken: ts.token } });
+    await api("/api/redeem", { method: "POST", idemKey, body: { code: clean, name: f.name, email: f.email, password: f.password, turnstileToken: ts.token } }).catch((e) => { ts.reset(); throw e; });
     const me = await whoAmI();
     if (me) enter(me);
   });
