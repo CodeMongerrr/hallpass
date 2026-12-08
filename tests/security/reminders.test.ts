@@ -113,3 +113,44 @@ describe("sweep", () => {
     expect(h.sql(`SELECT chat_id FROM outbox`)).toEqual([{ chat_id: "502" }]);
   });
 });
+
+describe("missed cron ticks", () => {
+  let h2: ReturnType<typeof makeEnv>;
+  beforeEach(() => { h2 = makeEnv(); seed(h2.sql); });
+  const IST = (hh: number, mm: number) => Date.UTC(2026, 11, 8, hh - 5, mm - 30);
+
+  it("the 07:30 tick was skipped: 07:45 still sends the briefing, once", async () => {
+    expect((await morningBriefing(h2.env, IST(7, 29), false, "schA")).sent).toBe(0);
+    expect((await morningBriefing(h2.env, IST(7, 45), false, "schA")).sent).toBe(1);
+    expect((await morningBriefing(h2.env, IST(7, 58), false, "schA")).sent).toBe(0);
+    expect((await morningBriefing(h2.env, IST(8, 0), false, "schA")).sent).toBe(0);
+    expect(h2.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(1);
+  });
+
+  it("stale check-ins are found across a skipped tick", async () => {
+    const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
+    const t0 = Date.now();
+    await expireCheckins(h2.env, t0);
+    h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('k1', 'schA', 'tchA', NULL, 'in_room', 'web', ?, ?)`, t0, t0 + 20 * 60_000);
+    // next run comes 30 minutes later (one tick missed); the check-in expired 10 minutes before it
+    expect(await expireCheckins(h2.env, t0 + 30 * 60_000)).toEqual({ expired: 1 });
+    expect(await expireCheckins(h2.env, t0 + 45 * 60_000)).toEqual({ expired: 0 }); // not reported twice
+    expect(h2.broadcasts).toHaveLength(1);
+  });
+
+  it("the check-in look-back is capped at one day, and the last-run time never moves back", async () => {
+    const { expireCheckins } = await import("../../apps/app/worker/jobs/reminders");
+    const t0 = Date.now();
+    h2.sql(`INSERT INTO job_runs (name, last_run_at) VALUES ('expire_checkins', ?)`, t0 - 10 * 24 * 3_600_000);
+    h2.sql(`INSERT INTO teacher_checkins (id, school_id, teacher_id, room_id, status, source, at, expires_at) VALUES ('old', 'schA', 'tchA', NULL, 'in_room', 'web', 0, ?)`, t0 - 5 * 24 * 3_600_000);
+    expect(await expireCheckins(h2.env, t0)).toEqual({ expired: 0 }); // five days old: outside the one-day cap
+    await expireCheckins(h2.env, t0 - 60_000); // an older run finishing late
+    expect(h2.sql(`SELECT last_run_at AS t FROM job_runs`)[0].t).toBe(t0);
+  });
+
+  it("a forced briefing from /ops/run after the morning's one sends nothing new", async () => {
+    await morningBriefing(h2.env, IST(7, 30), false, "schA");
+    expect((await morningBriefing(h2.env, IST(10, 0), true, "schA")).sent).toBe(0);
+    expect(h2.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(1);
+  });
+});

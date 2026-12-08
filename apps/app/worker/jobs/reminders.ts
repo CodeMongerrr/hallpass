@@ -173,16 +173,18 @@ function message(rule: string, it: Item, when: string) {
   }
 }
 
-// 07:30 school time, once per teacher per day (idem key), on the 15-minute tick that lands in 07:30-07:44.
+// From 07:30 to 07:59 school time, once per teacher per day (idem key). Any tick in that window sends it, so a skipped
+// cron tick does not lose the day's briefing; a briefing already queued today is skipped before any work.
 export async function morningBriefing(env: Env, now = Date.now(), force = false, onlySchool?: string) {
   let sent = 0;
   const schools = (await env.DB.prepare(`SELECT id, timezone FROM schools ${onlySchool ? "WHERE id = ?" : ""}`).bind(...(onlySchool ? [onlySchool] : [])).all<School>()).results;
   for (const s of schools) try {
     const c = localClock(now, s.timezone);
-    if (!force && (c.minutes < 450 || c.minutes >= 465)) continue;
+    if (!force && (c.minutes < 450 || c.minutes >= 480)) continue;
     const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel_user_id AS chatId FROM users u JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.channel = 'telegram'
       WHERE u.school_id = ? AND u.role = 'teacher'`).bind(s.id).all<{ id: string; name: string; chatId: string }>()).results;
     for (const t of teachers) {
+      if (await env.DB.prepare(`SELECT 1 AS x FROM outbox WHERE idem_key = ?`).bind(`brief:${t.id}:${c.date}`).first()) continue;
       const slots = (await env.DB.prepare(`SELECT ts.start, ts."end", r.name AS room, c.name AS class, ts.subject FROM timetable_slots ts JOIN rooms r ON r.id = ts.room_id
         LEFT JOIN classes c ON c.id = ts.class_id WHERE ts.teacher_id = ? AND ts.school_id = ? AND ts.weekday = ? ORDER BY ts.start`).bind(t.id, s.id, c.weekday)
         .all<{ start: string; end: string; room: string; class: string | null; subject: string | null }>()).results;
@@ -205,12 +207,16 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
   return { sent };
 }
 
-// Check-ins that went stale since the last tick: tell the live map so avatars fall back to the timetable.
+// Check-ins that went stale since the last run: tell the live map so avatars fall back to the timetable. The window
+// starts where the last run ended (job_runs), so a skipped tick widens the next window instead of losing check-ins.
 export async function expireCheckins(env: Env, now = Date.now()) {
-  const r = (await env.DB.prepare(`SELECT school_id AS schoolId, teacher_id AS teacherId FROM teacher_checkins WHERE expires_at > ? AND expires_at <= ?`).bind(now - 15 * 60_000, now)
+  const last = await env.DB.prepare(`SELECT last_run_at AS at FROM job_runs WHERE name = 'expire_checkins'`).first<{ at: number }>();
+  const from = Math.max(last?.at ?? now - 15 * 60_000, now - 24 * 3_600_000); // a long outage looks back one day at most
+  const r = (await env.DB.prepare(`SELECT school_id AS schoolId, teacher_id AS teacherId FROM teacher_checkins WHERE expires_at > ? AND expires_at <= ?`).bind(from, now)
     .all<{ schoolId: string; teacherId: string }>()).results;
   for (const x of r) {
     await env.SCHOOL_LIVE.get(env.SCHOOL_LIVE.idFromName(x.schoolId)).broadcast({ type: "tracker.stale", teacherId: x.teacherId }).catch(() => undefined);
   }
+  await env.DB.prepare(`INSERT INTO job_runs (name, last_run_at) VALUES ('expire_checkins', ?) ON CONFLICT(name) DO UPDATE SET last_run_at = max(last_run_at, excluded.last_run_at)`).bind(now).run();
   return { expired: r.length };
 }
