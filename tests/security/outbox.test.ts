@@ -25,6 +25,20 @@ describe("outbox", () => {
     await put(); expect(h.outbox).toHaveLength(2); // a sent row is not queued again
   });
 
+  it("Activity: a send the chat app took is 'accepted'; a send with no answer at all is 'uncertain', under the message's reference", async () => {
+    fakeTelegram();
+    const id = await put();
+    await deliver(h.env, queueMsg({ outboxId: id }) as any);
+    expect(h.sql(`SELECT action, outcome, correlation_id FROM audit_events`)).toEqual([{ action: "delivery.accepted", outcome: "ok", correlation_id: "c1" }]);
+    expect(JSON.stringify(h.sql(`SELECT detail FROM audit_events`))).not.toMatch(/501|hi/); // never the chat id or the text
+    h.sql(`DELETE FROM audit_events`);
+    vi.stubGlobal("fetch", async () => { throw new TypeError("network down"); });
+    const id2 = await put("k2");
+    const m = queueMsg({ outboxId: id2 }); await deliver(h.env, m as any);
+    expect(m.retried).toBeTruthy();
+    expect(h.sql(`SELECT action, outcome FROM audit_events`)).toEqual([{ action: "delivery.uncertain", outcome: "skipped" }]);
+  });
+
   it("a concurrent delivery holding the lease is not doubled", async () => {
     const api = fakeTelegram();
     const id = await put();

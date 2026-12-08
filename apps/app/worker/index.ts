@@ -11,6 +11,7 @@ import { db as makeDb } from "@hallpass/db";
 import { dropLiveUser, type LiveScope } from "./live/school-live";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
+import { channelStatus, channelTest } from "./channels/status";
 import { health } from "./jobs/health";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import { MINUTE, QUARTER, runTick } from "./jobs/tick";
@@ -145,6 +146,18 @@ app.post("/ops/ticker", async (c) => {
   if (!bearer || !c.env.OPS_TOKEN || !(await safeEqual(bearer, c.env.OPS_TOKEN))) throw new AuthError("ops_token_required");
   const t = ticker(c.env), action = c.req.query("action") ?? "status";
   return c.json(action === "stop" ? await t.stop() : action === "start" ? await t.start() : await t.status());
+});
+
+// Settings -> Channels (channels/status.ts): GET /ops/channels; POST /ops/channels/:channel/test sends to the admin's own account.
+app.get("/ops/channels", async (c) => {
+  const { userId, schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  return c.json({ channels: await channelStatus(c.env, schoolId, userId) });
+});
+app.post("/ops/channels/:channel/test", async (c) => {
+  const { userId, schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  return c.json(await channelTest(c.env, schoolId, userId, c.req.param("channel"), c.get("correlationId")));
 });
 
 // Health for the admin's Operations page (jobs/health.ts): GET /ops/health -> clock, sends, impact, jobs, budgets.

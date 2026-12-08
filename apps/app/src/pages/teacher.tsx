@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { BriefList, BriefReview, BriefStart } from "./briefs";
+import { WhatChangedToday, useDayChanges } from "./day-changes";
 import { actions, getState, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
@@ -463,7 +464,9 @@ export function TeacherOverview() {
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
   const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
+  const changes = useDayChanges(date);
   const room = (id?: string) => s.rooms.find((r) => r.id === id)?.name;
+  const roomOf = (slot: { id: string; roomId?: string }) => changes.movedRoom(slot.id) ?? room(slot.roomId);
   const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
   // Oldest hand-in first: it has waited longest for feedback.
   const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).sort((a, b) => a.lastActivityAt - b.lastActivityAt);
@@ -483,7 +486,7 @@ export function TeacherOverview() {
       <Card className={cx("p-5", tag === "Now" && "bg-bus-soft")} as="div">
         <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {slot.start}–{slot.end}</p>
         <p className="mt-1 text-2xl font-black">{cls(slot.classId) ?? "Duty"} {slot.subject}</p>
-        <p className="text-sm text-ink-2">{room(slot.roomId) ?? "Room not set"}</p>
+        <p className="text-sm text-ink-2">{roomOf(slot) ?? "Room not set"}</p>
         {action && <LinkButton to={action.to} tone={tag === "Now" ? "bus" : "ghost"} className="mt-3">{action.label}</LinkButton>}
       </Card>
     );
@@ -495,9 +498,10 @@ export function TeacherOverview() {
         <Button tone="ghost" onClick={() => setBriefing(true)}>Morning briefing</Button>
         <LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton>
       </PageHeader>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <PeriodCard tag="Now" slot={day.now} />
         <PeriodCard tag="Next" slot={day.next} />
+        <WhatChangedToday changes={changes} />
       </div>
 
       <Card className="mt-6 p-5">
@@ -517,7 +521,7 @@ export function TeacherOverview() {
                     <strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
                     {why.length > 0 && first && <span className="block text-sm text-ink-2">Why this is here: {why.join(", ")}.</span>}
                   </span>
-                  <span className="text-sm text-ink-2">{room(x.roomId)}</span>
+                  <span className="text-sm text-ink-2">{roomOf(x)}</span>
                 </li>
               );
             }); })()}

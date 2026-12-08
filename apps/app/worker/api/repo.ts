@@ -470,11 +470,20 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     for (const c of reqs) live({ type: "cover.changed", coverRequestId: c.id, state: c.state });
     return slots.length;
   }
+  // A corrected absence takes its cover back: open requests always, assigned cover only for lessons not started yet,
+  // so the record of who covered what already stays.
   async function cancelCover(teacherId: string, date: string) {
+    const { date: today, hhmm } = localParts(now(), (await school()).timezone);
+    const reqs = await db.select({ id: t.coverRequests.id, state: t.coverRequests.state, start: t.timetableSlots.start }).from(t.coverRequests)
+      .innerJoin(t.timetableSlots, eq(t.timetableSlots.id, t.coverRequests.slotId))
+      .where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.absentTeacherId, teacherId), eq(t.coverRequests.date, date), inArray(t.coverRequests.state, ["open", "proposed", "assigned"])));
+    const future = (start: string) => date > today || (date === today && start > hhmm);
+    const ids = reqs.filter((r) => r.state !== "assigned" || future(r.start)).map((r) => r.id);
     await batch(db, [
-      db.update(t.coverRequests).set({ state: "cancelled" }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.absentTeacherId, teacherId), eq(t.coverRequests.date, date), inArray(t.coverRequests.state, ["open", "proposed"]))),
-      audit("cover.cancel", "teacher", teacherId, "ok", { date, reason: "attendance_corrected" }),
+      ...(ids.length ? [db.update(t.coverRequests).set({ state: "cancelled" }).where(and(eq(t.coverRequests.schoolId, S), inArray(t.coverRequests.id, ids)))] : []),
+      audit("cover.cancel", "teacher", teacherId, "ok", { date, reason: "attendance_corrected", cancelled: ids.length, kept: reqs.length - ids.length }),
     ]);
+    for (const id of ids) live({ type: "cover.changed", coverRequestId: id, state: "cancelled" });
   }
   async function subjectNames(kind: "student" | "teacher", ids: string[]) {
     if (!ids.length) return new Map<string, string>();
@@ -1700,10 +1709,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const parsed = { fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model, ...(x.text ? { text: x.text.slice(0, 20_000) } : {}) };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
       const state = nextState(merged);
+      // Recovered: an earlier read of this brief failed (model or network) and this one worked.
+      const recovered = !!(await db.query.auditEvents.findFirst({ where: and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.resourceKind, "brief"), eq(t.auditEvents.resourceId, id), eq(t.auditEvents.action, "brief.read"), eq(t.auditEvents.outcome, "failed")) }));
       const res = await batch(db, [
         db.update(t.briefs).set({ parsed, ambiguities: merged.ambiguities, state, version: sql`${t.briefs.version} + 1`, updatedAt: now() })
           .where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "reading"))),
-        insertIfChanged(db, t.auditEvents, auditRow("brief.read", "brief", id, "ok", { state, questions: briefQuestions(merged).length, injection: x.injection.length })),
+        insertIfChanged(db, t.auditEvents, auditRow("brief.read", "brief", id, "ok", { state, questions: briefQuestions(merged).length, injection: x.injection.length, ...(recovered ? { recovered: true } : {}) })),
       ]);
       if (!changed(res[0])) throw new ConflictError("brief changed while reading");
       return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
@@ -2079,6 +2090,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const reqs = await db.select().from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.date, date)));
       if (!reqs.length) return [];
       const slots = await slotsFor();
+      // A coordinator sees cover for their grades' classes only; candidates still come from the whole staff below.
+      const mine = actor.role === "coordinator" ? new Set(actor.classIds ?? []) : null;
+      const visible = (r: (typeof reqs)[number]) => { const cls = slots.find((x) => x.id === r.slotId)?.classId; return !mine || (!!cls && mine.has(cls)); };
       const teachers = await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher")));
       const classNames = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((x) => [x.id, x.name]));
       const roomNames = new Map((await db.select({ id: t.rooms.id, name: t.rooms.name }).from(t.rooms).where(eq(t.rooms.schoolId, S))).map((x) => [x.id, x.name]));
@@ -2092,7 +2106,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const bOf = await roomBuildings();
       const wd = weekdayOf(date);
       const overlaps = (a: Slot, b: Slot) => a.start < b.end && b.start < a.end;
-      return reqs.flatMap((r) => {
+      return reqs.filter(visible).flatMap((r) => {
         const slot = slots.find((s) => s.id === r.slotId);
         if (!slot) return [];
         const busy = new Set<string>(absent);
@@ -2111,6 +2125,68 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         return [{ id: r.id, absentTeacherId: r.absentTeacherId, slot: sl, date: r.date, coverTeacherId: r.coverTeacherId, state: r.state, candidates, explanation }];
       }).sort((a, b) => a.slot.start.localeCompare(b.slot.start));
     },
+    async missingMarks(date: string): Promise<T.MissingMarks[]> {
+      checkDate(date);
+      if (actor.role !== "admin" && actor.role !== "coordinator" && actor.role !== "teacher") await guard("attendance.student.view", {});
+      const scope = actor.role === "admin" ? undefined : inArray(t.classes.id, actor.classIds?.length ? actor.classIds : ["-"]);
+      const classes = await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(and(eq(t.classes.schoolId, S), scope)).orderBy(asc(t.classes.name));
+      if (!classes.length) return [];
+      const ids = classes.map((c) => c.id);
+      const roster = await db.select({ c: t.students.classId, n: sql<number>`count(*)` }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.classId, ids))).groupBy(t.students.classId);
+      const marked = await db.select({ c: t.attendance.classId, n: sql<number>`count(DISTINCT ${t.attendance.subjectId})` }).from(t.attendance)
+        .where(and(eq(t.attendance.schoolId, S), eq(t.attendance.subjectKind, "student"), eq(t.attendance.date, date), inArray(t.attendance.classId, ids))).groupBy(t.attendance.classId);
+      return classes.map((c) => ({ classId: c.id, className: c.name, students: Number(roster.find((r) => r.c === c.id)?.n ?? 0), marked: Number(marked.find((m) => m.c === c.id)?.n ?? 0) }))
+        .filter((c) => c.students > c.marked);
+    },
+    async changeRoom(r: T.RoomChangeReq): Promise<T.RoomChange> {
+      checkDate(r.date);
+      const slot = await found(await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.id, r.slotId)) }), "slot", r.slotId, "cover.assign");
+      await guard("cover.assign", { classId: slot.classId ?? undefined }, ["slot", slot.id]);
+      if (slot.weekday !== weekdayOf(r.date)) throw new ValidationError("That lesson isn't on this date.");
+      const room = await found(await db.query.rooms.findFirst({ where: and(eq(t.rooms.schoolId, S), eq(t.rooms.id, r.roomId)) }), "room", r.roomId, "cover.assign");
+      // The room must be free then: no lesson usually there (unless moved away that day) and nothing else moved in.
+      const day = (await slotsFor()).filter((x) => x.weekday === slot.weekday && x.id !== slot.id && x.start < slot.end && slot.start < x.end);
+      const moves = new Map((await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, r.date)))).map((m) => [m.slotId, m.roomId]));
+      if (day.some((x) => (moves.get(x.id) ?? x.roomId) === room.id)) throw new ConflictError(`${room.name} is in use then. Choose another room.`);
+      const at = now();
+      await batch(db, [
+        db.insert(t.roomChanges).values({ id: uid(), schoolId: S, slotId: slot.id, date: r.date, roomId: room.id, createdBy: actor.userId, createdAt: at })
+          .onConflictDoUpdate({ target: [t.roomChanges.slotId, t.roomChanges.date], set: { roomId: room.id, createdBy: actor.userId, createdAt: at } }),
+        audit("room.change", "slot", slot.id, "ok", { date: r.date, roomId: room.id }),
+      ]);
+      return { slotId: slot.id, date: r.date, roomId: room.id, roomName: room.name, createdAt: at.toISOString() };
+    },
+    async myDay(date: string): Promise<T.DayChanges> {
+      checkDate(date);
+      if (actor.role !== "teacher" && actor.role !== "coordinator" && actor.role !== "admin") await guard("cover.request", {});
+      const me = actor.userId, wd = weekdayOf(date);
+      const slots = await slotsFor();
+      const covers = await db.select().from(t.coverRequests).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.date, date),
+        inArray(t.coverRequests.state, ["open", "proposed", "assigned"]), or(eq(t.coverRequests.absentTeacherId, me), eq(t.coverRequests.coverTeacherId, me))));
+      const mySlots = new Set([...slots.filter((x) => x.teacherId === me && x.weekday === wd).map((x) => x.id), ...covers.map((c) => c.slotId)]);
+      const moves = (await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, date)))).filter((m) => mySlots.has(m.slotId));
+      const names = new Map((await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(eq(t.users.schoolId, S))).map((u) => [u.id, u.name]));
+      const classNames = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+      const roomNames = new Map((await db.select({ id: t.rooms.id, name: t.rooms.name }).from(t.rooms).where(eq(t.rooms.schoolId, S))).map((x) => [x.id, x.name]));
+      // When each change was published: its audit row (cover.assign / cover.request / room.change).
+      const when = async (action: string, kind: string, id: string) => (await db.select({ at: t.auditEvents.at }).from(t.auditEvents)
+        .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, action), eq(t.auditEvents.resourceKind, kind), eq(t.auditEvents.resourceId, id), eq(t.auditEvents.outcome, "ok")))
+        .orderBy(desc(t.auditEvents.at)).limit(1))[0]?.at.toISOString() ?? null;
+      const base = (slotId: string) => { const x = slots.find((s) => s.id === slotId)!; const moved = moves.find((m) => m.slotId === slotId);
+        return { slotId, start: x.start, end: x.end, className: x.classId ? classNames.get(x.classId) ?? null : null, subject: x.subject, roomName: roomNames.get(moved?.roomId ?? x.roomId) ?? null }; };
+      const changes: T.DayChange[] = [];
+      for (const c of covers) {
+        if (!slots.some((s) => s.id === c.slotId)) continue;
+        if (c.coverTeacherId === me && c.state === "assigned") changes.push({ ...base(c.slotId), kind: "covering", otherTeacher: names.get(c.absentTeacherId) ?? null, publishedAt: await when("cover.assign", "cover_request", c.id) });
+        else if (c.absentTeacherId === me) changes.push({ ...base(c.slotId), kind: c.state === "assigned" ? "covered" : "not_covered",
+          otherTeacher: c.coverTeacherId ? names.get(c.coverTeacherId) ?? null : null, publishedAt: c.state === "assigned" ? await when("cover.assign", "cover_request", c.id) : await when("cover.request", "teacher", me) });
+      }
+      for (const m of moves) if (!changes.some((c) => c.slotId === m.slotId && c.kind === "not_covered")) changes.push({ ...base(m.slotId), kind: "room", otherTeacher: null, publishedAt: m.createdAt.toISOString() });
+      const weekAgo = new Date(Date.parse(`${date}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10);
+      const notes = await db.select({ n: sql<number>`count(*)` }).from(t.lessons).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.teacherId, me),
+        inArray(t.lessons.status, ["completed", "partial"]), isNull(t.lessons.notesDocumentId), gte(t.lessons.date, weekAgo), lte(t.lessons.date, date)));
+      return { date, changes: changes.sort((a, b) => a.start.localeCompare(b.start)), notesToShare: Number(notes[0]?.n ?? 0) };
+    },
     async assignCover(id: string, coverTeacherId: string): Promise<T.CoverRequest> {
       const req = await found(await db.query.coverRequests.findFirst({ where: and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id)) }), "cover_request", id, "cover.assign");
       const slotClass = (await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.id, req.slotId)) }))?.classId ?? undefined;
@@ -2120,11 +2196,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (!current) throw new NotFoundError("cover_request");
       if (current.state === "assigned") throw new ConflictError("already assigned");
       if (!current.candidates.some((c) => c.teacherId === coverTeacherId)) throw new ConflictError("teacher is not free for that slot");
+      // Rechecked in the same statement: another coordinator may have just given this teacher an overlapping lesson.
+      const slot = current.slot;
+      const clash = sql`NOT EXISTS (SELECT 1 FROM ${t.coverRequests} c JOIN ${t.timetableSlots} s ON s.id = c.slot_id
+        WHERE c.school_id = ${S} AND c.date = ${req.date} AND c.cover_teacher_id = ${coverTeacherId} AND c.state = 'assigned' AND s.start < ${slot.end} AND ${slot.start} < s.end)`;
       const res = await batch(db, [
-        db.update(t.coverRequests).set({ coverTeacherId, state: "assigned" }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id), inArray(t.coverRequests.state, ["open", "proposed"]))),
+        db.update(t.coverRequests).set({ coverTeacherId, state: "assigned" }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id), inArray(t.coverRequests.state, ["open", "proposed"]), clash)),
         insertIfChanged(db, t.auditEvents, auditRow("cover.assign", "cover_request", id, "ok", { coverTeacherId })),
       ]);
-      if (!changed(res[0])) throw new ConflictError("cover request changed, reload");
+      if (!changed(res[0])) throw new ConflictError("Someone changed this cover a moment ago. Refresh to see who is free now.");
       live({ type: "cover.changed", coverRequestId: id, state: "assigned" });
       return { ...current, coverTeacherId, state: "assigned", candidates: [], explanation: "" };
     },

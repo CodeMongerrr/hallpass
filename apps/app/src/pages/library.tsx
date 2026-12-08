@@ -7,6 +7,7 @@ import { ApiProblem, DEMO, api, mockRequest, useMutation } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, Select, Tabs, Tag } from "../ui/kit";
 import { ACCEPT } from "./briefs";
+import { SettingsTabs } from "./channels";
 import type * as T from "../../worker/api/types";
 
 const MAX_MB = 20;
@@ -54,7 +55,7 @@ export const LIBRARY_BASE = { admin: "/admin/settings/library", teacher: "/teach
 type Base = (typeof LIBRARY_BASE)[keyof typeof LIBRARY_BASE];
 function Header({ base }: { base: Base }) {
   return base === LIBRARY_BASE.admin
-    ? <><PageHeader title="Settings" /><Tabs items={[["/admin/settings", "Policy"], [LIBRARY_BASE.admin, "Library"]]} label="Settings sections" /></>
+    ? <><PageHeader title="Settings" /><SettingsTabs /></>
     : <><PageHeader title="Academic work"><LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton></PageHeader><Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review"], [LIBRARY_BASE.teacher, "Library"]]} /></>;
 }
 const sourceLabel = (s: T.LibrarySource) => `${s.title} · version ${s.version} · ${s.heading}`;
