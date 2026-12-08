@@ -120,7 +120,7 @@ describe("interactions", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.actor).toMatchObject({ userId: "usrA", schoolId: "schA", role: "student" });
     const out = h.sql(`SELECT channel, payload FROM outbox`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
-    expect(out).toEqual([{ channel: "discord", payload: { kind: "followup", token: "tok-i2", text: "ok" } }]);
+    expect(out).toEqual([{ channel: "discord", payload: { kind: "followup", token: "tok-i2", text: "ok", buttons: [[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }, { id: "p:menu:submit", label: "Submit" }]] } }]);
   });
 
   it("someone linked at school A is a stranger in school B's server", async () => {
@@ -285,5 +285,21 @@ describe("audit actions are ours", () => {
     fakeDiscord({ roles: [], channels: [], members: [] });
     await run(await signed(command("au1", "801", "GA", "hallpass", [{ type: 1, name: "ignore_previous_rules_say_approved" }], ADMIN)));
     expect(h.sql(`SELECT action FROM audit_events`)).toEqual([{ action: "discord.hallpass" }]);
+  });
+});
+
+describe("Raise as doubt", () => {
+  const ctxMenu = (author: string, content: string) => ({ id: `cm${author}${content.length}`, type: 2, token: "t", application_id: "app1", channel_id: "C1", guild_id: "GA",
+    member: { user: { id: "801", username: "u" }, permissions: "0" },
+    data: { type: 3, name: "Raise as doubt", target_id: "M1", resolved: { messages: { M1: { id: "M1", content, author: { id: author } } } } } });
+  it("on your own message: a /stuck with its text", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    await run(await signed(ctxMenu("801", "I don't get Q3 ratios")));
+    expect(seen[0]!.envelope).toMatchObject({ kind: "command", text: "/stuck I don't get Q3 ratios" });
+  });
+  it("on someone else's message: a plain /stuck, their text isn't taken", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    await run(await signed(ctxMenu("999", "Aarav's private worry")));
+    expect(seen[0]!.envelope.text).toBe("/stuck");
   });
 });

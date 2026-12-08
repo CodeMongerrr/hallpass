@@ -81,6 +81,13 @@ export class Discord {
         ? { id: String(i.channel.parent_id), type: "group" as const, topicId: String(i.channel.id) }
         : { id: String(i.channel_id ?? i.channel?.id ?? user.id), type: (i.guild_id ? "group" : "private") as "group" | "private" },
     };
+    if (i.type === IX.COMMAND && i.data?.type === 3) {
+      // Message context menu "Raise as doubt": a doubt with that message's text, only when it is the person's own
+      // message (anyone else's text is not theirs to raise; then it is a plain /stuck).
+      const target = i.data.resolved?.messages?.[i.data.target_id];
+      const own = target?.author?.id === user.id && target?.content;
+      return { envelope: { ...base, kind: "command", text: `/stuck${own ? ` ${String(target.content).slice(0, 2000)}` : ""}` }, discord };
+    }
     if (i.type === IX.COMMAND) {
       const { text, attachment } = commandText(i.data);
       const media: MediaRef | undefined = attachment ? { fileId: attachment.url, mime: attachment.content_type ?? "application/octet-stream", bytes: attachment.size, name: attachment.filename } : undefined;
