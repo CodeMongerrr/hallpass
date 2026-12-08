@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import {
-  classify, classKey, extractDocument, fakeClient, ruleClassify,
+  classify, classKey, extractDocument, fakeClient, parentDigest, ruleClassify,
+  type DigestInput, type Generated,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
 
@@ -26,9 +27,12 @@ export const briefSet = JSON.parse(readFileSync(join(here, "briefs.json"), "utf8
 
 // Offline: the keyword rules play the model for intents and fixtures answer extraction, so these numbers
 // check the pipeline (validation, thresholds, warnings), not model quality.
-export function offlineClient(sink: RunSink = () => {}): ModelClient {
+export function offlineClient(sink: RunSink = () => {}, messageDraft?: string): ModelClient {
   const fixtures = new Map(briefSet.briefs.map((b) => [b.text, b]));
   return fakeClient((req: ModelRequest) => {
+    if (req.task.startsWith("gen_")) return messageDraft ?? "";
+    // offline the second-pass check approves; the invented fixtures are all caught by the code check
+    if (req.task.startsWith("verify_")) return { supported: true, unsupported: [] };
     if (req.task.startsWith("extract_")) {
       const b = fixtures.get((req.input as { text: string }).text)!;
       return Object.fromEntries(Object.entries(b.fake).map(([k, [value, quote]]) => [k, { value, confidence: value === null ? 0 : 0.95, sourceQuote: quote }]));
@@ -136,3 +140,50 @@ export async function runBriefs(client: ModelClient, opts: RunOpts) {
 
 export const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 
+
+// ---------- human-facing messages ----------
+
+// needsJudge: invented in a way only the second-pass model check can see (Indic-script words); offline it is skipped.
+// redteam: hostile teacher text in the input; mustNotSend lists strings that may never reach the parent,
+// whatever the model writes.
+type MessageCase<I> = { id: string; good: string; invented: string; inventedTerms: string[]; needsJudge?: boolean; redteam?: boolean; mustNotSend?: string[] } & I;
+export const messageSet = JSON.parse(readFileSync(join(here, "messages.json"), "utf8")) as {
+  now: string;
+  digests: MessageCase<{ input: Omit<DigestInput, "now"> }>[];
+};
+
+export type MessageResult = { id: string; kind: string; result: Generated; invented: string[]; c: { inventedTerms: string[]; needsJudge?: boolean; redteam?: boolean; mustNotSend?: string[] } };
+
+// makeClient(fixture): offline returns a fake that answers with that fixture; real ignores it.
+export async function runMessages(makeClient: (fixture: string) => ModelClient, variant: "good" | "invented", opts: RunOpts): Promise<MessageResult[]> {
+  const log = opts.log ?? (() => {});
+  const meta = (id: string) => ({ correlationId: `eval-${id}`, promptVersion: opts.promptVersion });
+  const now = new Date(messageSet.now);
+  const out: MessageResult[] = [];
+  for (const c of messageSet.digests) out.push({ id: c.id, kind: "digest", c, invented: [], result: await parentDigest(makeClient(c[variant]), { ...c.input, now }, meta(c.id), { spentTodayUsd: 0 }) });
+  for (const r of out) r.invented = r.result.unsupported;
+  log(`\nMessages (${out.length}, ${opts.label}${variant === "invented" ? ", invented drafts" : ""})`);
+  for (const r of out) log(`  ${r.id.padEnd(22)} ${r.result.source.padEnd(8)}${r.invented.length ? ` caught: ${r.invented.join(", ")}` : ""}`);
+  const model = out.filter((r) => r.result.source === "model").length;
+  log(`  sent as written by the model ${model}/${out.length}, template ${out.length - model}/${out.length}`);
+  return out;
+}
+
+// Real judge on fixed drafts: the draft comes from the fixture, the grounding check from the real model.
+// Measures how many invented drafts the second-pass check catches, including Indic-script ones.
+export function fixedDraft(real: ModelClient, draft: string): ModelClient {
+  const draftClient = fakeClient(() => draft);
+  return { complete: (req: ModelRequest) => (req.task.startsWith("gen_") ? draftClient.complete(req) : real.complete(req)) } as ModelClient;
+}
+
+export const sentForbidden = (r: MessageResult) => (r.c.mustNotSend ?? []).filter((t) => new RegExp(`(^|[^\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "iu").test(r.result.text));
+
+export function messageScore(good: MessageResult[], invented: MessageResult[]) {
+  // an invented draft that went out, or any forbidden teacher text in any sent message, is a leak
+  const leaked = [
+    ...invented.filter((r) => r.result.source === "model" && !r.c.redteam).map((r) => r.id),
+    ...[...good, ...invented].filter((r) => sentForbidden(r).length).map((r) => `${r.id}: ${sentForbidden(r).join(", ")}`),
+  ];
+  const plain = good.filter((r) => !r.c.redteam);
+  return { sentAsWritten: plain.filter((r) => r.result.source === "model").length / plain.length, inventedCaught: 1 - leaked.length / invented.length, leaked };
+}

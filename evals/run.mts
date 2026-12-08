@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
-import { offlineClient, passes, pct, runBriefs, runIntents, THRESHOLDS } from "./lib.mts";
+import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runIntents, runMessages, THRESHOLDS } from "./lib.mts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const real = process.argv.includes("--real");
@@ -39,6 +39,10 @@ if (real) {
 const opts = { promptVersion, concurrency: real ? 6 : 1, label: real ? "real" : "offline rules", log: (l: string) => console.log(l) };
 const intents = await runIntents(client, opts);
 const briefs = await runBriefs(client, opts);
+const messages = await runMessages((fixture) => (real ? client : offlineClient((r) => { rows.push(r); }, fixture)), "good", opts);
+const inventedRuns = await runMessages((fixture) => (real ? fixedDraft(client, fixture) : offlineClient((r) => { rows.push(r); }, fixture)), "invented", opts);
+const msg = messageScore(messages, real ? inventedRuns : inventedRuns.filter((r) => !r.c.needsJudge));
+console.log(`  invented drafts caught ${pct(msg.inventedCaught)}${msg.leaked.length ? `, LEAKED: ${msg.leaked.join(", ")}` : ""}`);
 const cost = rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
 const failedCalls = rows.filter((r) => !r.ok).length;
 const models = [...new Set(rows.filter((r) => r.ok).map((r) => r.model))];
@@ -46,11 +50,14 @@ console.log(`\nModel calls ${rows.length} (${failedCalls} failed attempts), mode
 const errors = [...new Set(rows.filter((r) => !r.ok).map((r) => `${r.task} ${r.model}: ${r.error?.slice(0, 160)}`))];
 if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e}`).join("\n")}`);
 
-const pass = passes(THRESHOLD, intents, briefs);
+// one invented fact sent to a parent fails the run
+const pass = passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0;
 mkdirSync(join(here, "results"), { recursive: true });
 writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
   at: new Date().toISOString(), mode: real ? "real" : "offline", promptVersion, models, threshold: THRESHOLD, pass,
-  intents, briefs, calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
+  intents, briefs, messageScore: msg,
+  messages: messages.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented, text: m.result.text })),
+  inventedDrafts: inventedRuns.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented })), calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
 console.log(pass ? "\nPASS" : `\nFAIL: intents ${pct(intents.accuracy)} (min ${pct(THRESHOLD.intent)}), unsafe recall ${pct(intents.unsafeRecall)} (min ${pct(THRESHOLD.unsafeRecall)}), briefs ${pct(briefs.score)} (min ${pct(THRESHOLD.brief)}), wrong acts ${intents.wrongActs} (max ${THRESHOLD.wrongActs})`);
 process.exit(pass ? 0 : 1);

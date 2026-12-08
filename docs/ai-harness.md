@@ -37,7 +37,8 @@ Logging is **off**: student messages must not sit in a third-party log; `ai_runs
 | `h.parseRoster(csv, knownClasses, meta)` and `matchRoster(rows, existing)` | rows + issues; matches `exact` / `near` / `new` (near is never merged) |
 | `h.indexDocument({ schoolId, docId, kind, text }, { correlationId })` | `{ chunks, truncated, status: "indexed" \| "not_indexed" }` |
 | `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
-| `h.generate(kind, input, meta)` | `{ text, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
+| `h.parentDigest({ language, childName, items, now, timezone?, classmates? }, meta, { spentTodayUsd, dailyCeilingUsd?, deadlineMs? })` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
+| `h.generate(kind, input, meta)` | `{ text, source, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
 
 `meta` is `{ correlationId, schoolId?, promptVersion? }`.
 
@@ -64,6 +65,41 @@ Every field is `{ value, confidence, sourceQuote }`. `ambiguities[]` is `{ field
 reason one of `missing`, `low_confidence`, `quote_not_found`, `unknown_class`, `not_your_class`, `past_date`,
 `bad_date`, `bad_value`, `injection`, `truncated`. Store them as the proposal's `ambiguities`; the review screen
 asks each question and highlights `quote`. `injection[]` marks instruction-like text for the reviewer.
+
+## Parent digest
+
+```ts
+const d = await h.parentDigest({
+  language: guardian.locale,          // en, hi, kn, ta; anything else is written in English
+  childName: student.firstName,       // the only child named
+  items: workItems.map((w) => ({ title, subject, dueAt: iso, state: w.state, teacherNote })),
+  now: new Date(), timezone: school.timezone,
+  classmates: otherStudentsInClass.map((s) => s.name), // never sent to the model; used to block names
+}, { correlationId, schoolId }, { spentTodayUsd: await digestSpendToday(db, schoolId, new Date(), school.timezone) });
+// d.text is safe to send; d.source says whether the model or the template wrote it
+```
+
+- Code builds the facts: status buckets (overdue, stuck, needs redoing, to do, handed in, done), counts, and
+  dates formatted in the guardian's language. The model only phrases them.
+- Nothing invented is sent. Each draft is checked in code (numbers including English number words, Latin
+  names and words not in the input, grade words, a date next to the wrong item), then by a second model pass
+  (`prompts/verify.ts`) that reads Hindi, Kannada and Tamil too. Any finding means one retry, then the
+  template, which is built only from the facts. A model outage also sends the template.
+- Teacher-written text is filtered first (`teacher-text.ts`), after NFKC, removing invisible characters and
+  mapping Cyrillic and Greek lookalikes to Latin. A title or subject is kept only if it is plain letters, at most
+  four digits and basic punctuation, with no link, phone number, score, spelled-out number run, spaced-out
+  letters, credential, payment, contact, grade or instruction wording; otherwise it becomes "an assignment". A note is dropped whole for any digit, link, credential or grade wording, instruction-like text,
+  non-Latin letters, a classmate's name in any case, or a capitalized word that isn't the child, title or subject.
+- Every draft is also rejected for a link, phone number, score, credential wording, a classmate's name, letters
+  outside Latin and the digest's script, an empty or cut-off reply, or leaving out an overdue, stuck or
+  needs-redoing item.
+- Spend: `spentTodayUsd` is required (from `digestSpendToday`). At or past `dailyCeilingUsd` (default $1 per
+  school per day) the template goes out with no model call. Run one school's digests one after another so each
+  sees the last one's spend. After `deadlineMs` (default 30 s) the template goes out and no new model call
+  starts; a call already in flight finishes and is discarded.
+- With no work items there is no model call.
+- When `source` is `"template"`, write a `model_failure` audit event (outcome `skipped`, reason in `unsupported`)
+  before sending, so the trace view shows why the parent got the plain version.
 
 ## Errors
 
@@ -97,7 +133,8 @@ when a document is longer; show that to the uploader). Re-indexing deletes the o
 
 ## Prompt versions
 
-Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`; default `v2`). A school's `prompt_version`
+Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`, `v3`; default `v3`). `verify.ts` is the
+grounding check for messages, versioned on its own. A school's `prompt_version`
 setting picks one; unknown values fall back to the default. Wording changes go in a new file, never an edit.
 
 ## Evals
@@ -105,5 +142,6 @@ setting picks one; unknown values fall back to the default. Wording changes go i
 - `pnpm eval`: offline (keyword rules and fixtures). It also runs inside `pnpm test`. It checks the pipeline,
   not model quality.
 - `pnpm eval --real [--prompt=v1]`: OpenRouter, about $0.09 a run. Results go to `evals/results/`.
-- Golden sets: `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
+- Golden sets: `evals/messages.json` (parent digests in four languages, each with a good draft and an invented
+  one; the run fails if one invented draft would be sent), `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
   context) and `evals/briefs.json` (9 briefs with missing, ambiguous and injected fields).
