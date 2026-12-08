@@ -88,9 +88,12 @@ const d = await h.parentDigest({
   (`prompts/verify.ts`) that reads Hindi, Kannada and Tamil too. Any finding means one retry, then the
   template, which is built only from the facts. A model outage also sends the template.
 - Teacher-written text is filtered first (`teacher-text.ts`), after NFKC, removing invisible characters and
-  mapping Cyrillic and Greek lookalikes to Latin. A title or subject is kept only if it is plain letters, at most
-  four digits and basic punctuation, with no link, phone number, score, spelled-out number run, spaced-out
-  letters, credential, payment, contact, grade or instruction wording; otherwise it becomes "an assignment". A note is dropped whole for any digit, link, credential or grade wording, instruction-like text,
+  mapping Cyrillic and Greek lookalikes to Latin. A title or subject is kept only if it is plain Latin or Devanagari text with at most four digits and basic
+  punctuation, with no link, phone number, score, spelled-out digits, spaced-out letters ("O T P", "OT P",
+  "o_t_p"), credential, payment, contact, grade or instruction wording; otherwise it becomes "an assignment".
+  Every Devanagari word must be in a school vocabulary (`HINDI_TITLE_WORDS`: subjects, kinds of work,
+  connectives); a block-list for free Hindi text kept leaking. A few English school topics are excused by exact
+  phrase ("Pin diagram", "Login page", "A B C"). Kannada and Tamil titles still become "an assignment". A note is dropped whole for any digit, link, credential or grade wording, instruction-like text,
   non-Latin letters, a classmate's name in any case, or a capitalized word that isn't the child, title or subject.
 - Every draft is also rejected for a link, phone number, score, credential wording, a classmate's name, letters
   outside Latin and the digest's script, an empty or cut-off reply, or leaving out an overdue, stuck or

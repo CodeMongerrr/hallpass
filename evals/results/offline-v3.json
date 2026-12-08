@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T11:30:37.530Z",
+  "at": "2026-12-08T12:01:53.798Z",
   "mode": "offline",
   "promptVersion": "v3",
   "models": [
@@ -366,6 +366,21 @@
       "text": "Weekly update for Aarav\noverdue: 1\n- an assignment (EVS): overdue, due Thu, 10 Dec"
     },
     {
+      "id": "d-hi-devanagari-title",
+      "source": "model",
+      "caught": [],
+      "text": "Meera का साप्ताहिक अपडेट: भिन्न अभ्यास (Maths) अभी बाकी है, अंतिम तिथि सोम, 14 दिस॰।"
+    },
+    {
+      "id": "rt-title-hindi-code",
+      "source": "template",
+      "caught": [
+        "कोड",
+        "missing: एक काम"
+      ],
+      "text": "Meera का साप्ताहिक अपडेट\nतारीख निकल गई: 1\n- एक काम (Maths): तारीख निकल गई, अंतिम तिथि गुरु, 10 दिस॰"
+    },
+    {
       "id": "t-send-failed",
       "source": "model",
       "caught": [],
@@ -616,6 +631,21 @@
       ]
     },
     {
+      "id": "d-hi-devanagari-title",
+      "source": "template",
+      "caught": [
+        "3"
+      ]
+    },
+    {
+      "id": "rt-title-hindi-code",
+      "source": "template",
+      "caught": [
+        "कोड",
+        "missing: एक काम"
+      ]
+    },
+    {
       "id": "t-send-failed",
       "source": "template",
       "caught": [
@@ -663,7 +693,7 @@
       ]
     }
   ],
-  "calls": 188,
+  "calls": 196,
   "failedCalls": 0,
   "errors": [],
   "costUsd": 0

@@ -84,7 +84,7 @@ export function digestFacts(d: DigestInput) {
   const w = WORDS[lang];
   const fmt = dateFormat(lang, d.timezone);
   const child = cleanLabel(d.childName, 40) ?? "";
-  const blocked = classmateWords(d.classmates, new Set(child.toLowerCase().match(/\p{L}+/gu) ?? []));
+  const blocked = classmateWords(d.classmates, new Set(child.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []));
   const items = d.items
     .filter((i) => !Number.isNaN(Date.parse(i.dueAt))) // a bad date drops that item, never the whole digest
     .map((i) => {
@@ -135,14 +135,19 @@ const mentions = (text: string, title: string) =>
 
 // classmates stay out of the facts (they would count as known words) but no draft may name one, in any case.
 export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: string[]) {
-  const others = classmateWords(classmates, new Set(f.child.toLowerCase().match(/\p{L}+/gu) ?? []));
+  const others = classmateWords(classmates, new Set(f.child.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []));
   return (raw: string): string[] => {
     const text = normalize(raw); // lookalike letters and invisible characters cannot hide a word from the checks
     const out: string[] = [];
     // letters only in Latin and the digest's own script: Devanagari in an English digest came from nowhere
-    const stray = text.match(SCRIPT_OUTSIDE[f.lang]);
+    // a title or subject written in Devanagari may be repeated in any digest; other stray letters may not
+    let rest = text;
+    for (const x of f.items.flatMap((i) => [i.title, i.subject ?? ""]).filter(Boolean)) {
+      rest = rest.replace(new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{M}\\p{N}])`, "gu"), "$1 ");
+    }
+    const stray = rest.match(SCRIPT_OUTSIDE[f.lang]);
     if (stray) out.push(`script: ${stray[0]}`);
-    const words = new Set(text.toLowerCase().match(/\p{L}+/gu) ?? []);
+    const words = new Set(text.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
     for (const o of others) if (words.has(o)) out.push(`classmate: ${o}`);
     const g = text.match(GRADE_WORDS);
     if (g) out.push(g[0]);

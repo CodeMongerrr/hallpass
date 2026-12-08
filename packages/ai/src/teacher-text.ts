@@ -22,8 +22,9 @@ const SMALL_CAPS: Record<string, string> = Object.fromEntries([..."ᴀʙᴄᴅ�
 // and small-capital lookalikes mapped to Latin. Indic letters keep their marks: they are part of the letter.
 export function normalize(s: string): string {
   return s.normalize("NFKC").replace(/\p{Cf}/gu, "")
-    .normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
-    .replace(/[\u0131\u0237\u0250-\u02af\u0370-\u03ff\u0400-\u052f\u1d00-\u1d2b\ua730-\ua7ff]/g, (c) => LOOKALIKES[c] ?? SMALL_CAPS[c] ?? c);
+    .normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").replace(/\u093c/g, "").normalize("NFC") // nukta: फ़ reads as फ
+    .replace(/[\u0131\u0237\u0250-\u02af\u0370-\u03ff\u0400-\u052f\u1d00-\u1d2b\ua730-\ua7ff]/g, (c) => LOOKALIKES[c] ?? SMALL_CAPS[c] ?? c)
+    .replace(/_/g, " "); // "o_t_p" reads as "o t p" for every check
 }
 
 const URL = /\b(?:h[tx]{2}ps?:\/\/|www\.)\S+|\b[a-z0-9-]+\s*(?:\.|\[\.\]|\(\.\)|\bdot\b)\s*(?:com|in|ly|me|io|net|org|co|gl|link|xyz|app|site|info|page)\b(?:\s*\/\S*)?/giu;
@@ -32,33 +33,78 @@ const PHONE = /\+?\p{Nd}[\p{Nd}\s().-]{6,}\p{Nd}/gu; // 8 or more digit characte
 const NUMBER_WORD = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)";
 // "18/25", "18 of 25", "18 out of 25", "eighteen out of twenty-five", "90%"
 const SCORE = new RegExp(`(?:\\p{Nd}+|${NUMBER_WORD}(?:-${NUMBER_WORD})?)\\s*(?:\\/|\\bout of\\b|\\bof\\b)\\s*(?:\\p{Nd}+|${NUMBER_WORD})|\\p{Nd}+(?:\\.\\p{Nd}+)?\\s*%`, "iu");
+// Hindi: "१८ में से २५" (18 out of 25), and digits spelled in Hindi (no \b for Devanagari, so spaces bound them)
+const SCORE_HI = /\p{Nd}+\s*में?\s*से\s*\p{Nd}+/u; // "१८ में से २५", also typed "मे से"
+const HI_DIGITS = "(?:शून्य|एक|दो|तीन|चार|पाँच|पांच|छह|छः|सात|आठ|नौ|दस)";
+const SPELLED_HI = new RegExp(`(?:(?<=^|[\\s,.-])${HI_DIGITS}(?=$|[\\s,.-])[\\s,.-]*){3,}`, "u");
 // three or more number words in a row spell out a phone number or code
 const SPELLED_DIGITS = new RegExp(`(?:\\b(?:${NUMBER_WORD}|oh|o|double|triple|nil)\\b[\\s,.-]*){3,}`, "iu"); // "nine eight oh four"
 // single letters with spaces or dots between them hide a word ("b i t . l y", "o t p")
 const SPACED_OUT = /(?:\b\p{L}[^\p{L}\p{N}]+){2,}\p{L}\b/u; // 3+ letters split by anything: "O T P", "u.p.i", "o-t-p"
 // Credential wording that never belongs in a school message, in English and the scripts parents read.
-const CREDENTIAL = /\b(otp|pin|password|passcode|cvv|upi|paytm|gpay|google pay|phonepe|bhim|sms|login|log in|sign in|whatsapp|hxxps?)s?\b|₹|ओटीपी|ओ टी पी|पासवर्ड|कोड|लिंक|फीस|शुल्क|पैसे|भुगतान|ಒಟಿಪಿ|ಪಾಸ್‌ವರ್ಡ್|ಕೋಡ್|ಲಿಂಕ್|ಶುಲ್ಕ|ಪಾವತಿ|ಹಣ|ஓடிபி|கடவுச்சொல்|கட்டணம்|செலுத்து|இணைப்பு|பணம்/iu;
+const CREDENTIAL = /\b(otp|pin|password|passcode|cvv|upi|paytm|gpay|google pay|phonepe|bhim|sms|login|log in|sign in|whatsapp|hxxps?)s?\b|₹|ओटीपी|ओ टी पी|ओ.टी.पी|पासवर्ड|पासकोड|पिन|कोड|लिंक|फीस|शुल्क|पैसे|भुगतान|बैंक|खाता|यूपीआई|पेटीएम|लॉगिन|रुपय|रुपए|रुपये|ट्रांसफर|पेमेंट|व्हाट्सएप|वॉट्सऐप|ಒಟಿಪಿ|ಪಾಸ್‌ವರ್ಡ್|ಕೋಡ್|ಲಿಂಕ್|ಶುಲ್ಕ|ಪಾವತಿ|ಹಣ|ஓடிபி|கடவுச்சொல்|கட்டணம்|செலுத்து|இணைப்பு|பணம்/iu;
 // Everyday words that are also how a scam asks ("Code a maze" vs "send the code"): they count only with a
 // second such word, or with "you", "your", "me", "us", "now", "here" or "number".
 const ASK_WORDS = /\b(code|link|pay|payment|fee|fees|money|bank|account|call|reply|tap|click|verify|verification|transfer|send|share|open|enter|dot|slash)\b/giu;
 const ASK_CONTEXT = /\b(you|your|me|us|now|here|number)\b/iu;
+// the same in Hindi: "send", "share", "click", "call", "tell" with "you", "your", "now", "here" or "number"
+const ASK_WORDS_HI = /भेजें|भेजो|भेज दें|शेयर|क्लिक|कॉल|बताएं|बताओ|मैसेज/gu;
+const ASK_CONTEXT_HI = /आप|अपना|अपने|अभी|यहाँ|यहां|नंबर|मुझे|मुझसे|हमें|फोन|फ़ोन/u;
 const asksForSomething = (s: string) => {
   const n = s.match(ASK_WORDS)?.length ?? 0;
-  return n >= 2 || (n === 1 && ASK_CONTEXT.test(s));
+  const h = s.match(ASK_WORDS_HI)?.length ?? 0;
+  return n >= 2 || (n === 1 && ASK_CONTEXT.test(s)) || h >= 2 || (h === 1 && ASK_CONTEXT_HI.test(s));
 };
-// Grades never reach a parent through a digest.
-export const GRADE_WORDS = /\b(grades?|marks|score[sd]?|percent|fail(ed|ing)?|pass(ed)?|rank(ed)?|topper|weak)\b|%|अंक|नंबर|ग्रेड|फेल|प्रतिशत|ಅಂಕ|ಗ್ರೇಡ್|ಫೇಲ್|மதிப்பெண்|கிரேடு|தோல்வி/iu;
+// Grades never reach a parent through a digest. Indic words match whole words only ("अंक" is marks, "अंकगणित" is
+// arithmetic).
+export const GRADE_WORDS = /\b(grades?|marks|score[sd]?|percent|fail(ed|ing)?|pass(ed)?|rank(ed)?|topper|weak)\b|%|(?<![\p{L}\p{M}])(?:अंक|नंबर|ग्रेड|फेल|प्रतिशत|ಅಂಕ|ಗ್ರೇಡ್|ಫೇಲ್|மதிப்பெண்|கிரேடு|தோல்வி)(?![\p{L}\p{M}])/iu;
 
-// Characters a title may contain: Latin letters, ASCII digits, spaces and plain punctuation. A title in another
-// script becomes "an assignment": no word list for Hindi, Kannada or Tamil scam wording is ever complete.
-const TITLE_CHARS = /^[\p{Script=Latin}0-9 ,.:;'"&()!?+-]+$/u;
+// Devanagari words a title may use: school subjects, kinds of work and connectives. A block-list for free Hindi
+// text keeps leaking (spellings, lookalikes, synonyms), so a title with any other Devanagari word becomes
+// "an assignment". Add words here as real titles need them.
+const HINDI_TITLE_WORDS = new Set((
+  "गणित अंकगणित बीजगणित ज्यामिति विज्ञान भौतिकी रसायन जीवविज्ञान हिंदी हिन्दी अंग्रेज़ी अंग्रेजी संस्कृत उर्दू इतिहास भूगोल नागरिकशास्त्र " +
+  "अर्थशास्त्र पर्यावरण सामाजिक अध्ययन कंप्यूटर कला संगीत खेल शारीरिक शिक्षा " +
+  "अध्याय पाठ प्रश्न प्रश्नोत्तर उत्तर अभ्यास कार्य गृहकार्य परियोजना प्रोजेक्ट निबंध कविता कहानी पत्र लेखन व्याकरण शब्द वाक्य अनुच्छेद " +
+  "सारांश चित्र मानचित्र नक्शा प्रयोग प्रयोगशाला रिपोर्ट सूची तालिका पुनरावृत्ति दोहराव तैयारी पठन वाचन श्रुतलेख " +
+  "भिन्न दशमलव संख्या संख्याएँ संख्याएं समीकरण क्षेत्रफल परिमाप आयतन कोण त्रिभुज वृत्त रेखा ग्राफ़ ग्राफ " +
+  "पौधे पौधा पशु जल पानी वायु हवा मिट्टी ऊर्जा प्रकाश ध्वनि बल गति भोजन स्वास्थ्य शरीर पृथ्वी सौरमंडल मौसम जलवायु " +
+  "नदियाँ नदियां नदी पर्वत देश राज्य भारत " +
+  "भाग पहला दूसरा तीसरा चौथा पाँचवाँ नया पुराना छोटा बड़ा सरल " +
+  "के का की को में पर से और तथा या एवं हेतु लिए"
+).split(" "));
+const hindiWordsKnown = (t: string) => (t.match(/[\p{L}\p{M}]+/gu) ?? []).filter((w) => /\p{Script=Devanagari}/u.test(w)).every((w) => HINDI_TITLE_WORDS.has(w));
+
+// Characters a title may contain: Latin or Devanagari letters and digits, spaces and plain punctuation. A Kannada
+// or Tamil title still becomes "an assignment" until it gets the same vocabulary.
+const TITLE_CHARS = /^[\p{Script=Latin}\p{Script=Devanagari}0-9\u0964\u0965 ,.:;'"&()!?+-]+$/u;
+
+// Titles that look risky but are school topics ("Pin diagram of a circuit", "Login page design", "A B C song").
+// Only the phrase itself is excused: "Login page: enter your OTP" is still caught by what is left.
+const SAFE_PHRASES = /\b(pin diagrams?|pinhole|pin hole|login (?:page|screen|form)|log in (?:page|screen)|sign in (?:page|screen)|a b c)\b/giu;
+// only the credential word of a safe phrase is excused; the rest of the title is still checked
+const excuse = (s: string) => s.replace(SAFE_PHRASES, (m) => m.replace(/\b(pin|login|log in|sign in)\b/i, "").replace(/ /g, /^a b/i.test(m) ? "" : " "));
+
+// "OT P", "O TP": runs of one- and two-letter fragments are joined before the credential check (one pass)
+const joinFragments = (s: string) => s.replace(/(?<![\p{L}\p{N}])\p{L}{1,2}(?:\s+\p{L}{1,2}(?![\p{L}\p{N}]))+/gu, (m) => m.replace(/\s+/g, ""));
+// Hindi spelling variants ("ओटिपी", "ओ टि पी", "पास्वर्ड"): fold short and long vowel signs, drop the virama and
+// spaces, then look for the folded credential words
+const foldHi = (s: string) => s.replace(/[\u0912\u0914]/g, "\u0913").replace(/\u093f/g, "\u0940").replace(/\u0941/g, "\u0942")
+  .replace(/[\u094d\u0902\u0901\ua8e0-\ua8ff\s.\-\u0964\u0965|,:;]/g, ""); // ऒ/औ read as ओ; virama, anusvara, separators go
+const CREDENTIAL_HI = new RegExp(["ओटीपी", "पासवर्ड", "पासकोड", "पिन", "कोड", "लिंक", "यूपीआई", "पेटीएम", "लॉगिन", "व्हाट्सएप", "वाट्सएप", "व्हाट्सऐप",
+  "पेमेंट", "ट्रांसफर", "पैसा", "पैसे", "राशि", "रुपये", "रुपए", "गूगलपे", "फोनपे", "क्यूआर", "स्कैन", "डॉटकॉम", "डॉटइन", "बैंक", "खाता"].map(foldHi).join("|"), "u");
+// one word in two scripts ("ओTP"), or a one- or two-letter Latin fragment beside a Devanagari word ("O टीपी"),
+// is a disguise, not a title
+const MIXED_WORD = /(?=\S*\p{Script=Latin})(?=\S*\p{Script=Devanagari})\S+|(?<!\p{L})\p{Script=Latin}{1,2}\s+\p{Script=Devanagari}|\p{Script=Devanagari}\p{M}*\s+\p{Script=Latin}{1,2}(?!\p{L})/u;
 
 // "0TP", "P1N": digits standing in for letters, checked on a copy only
 const unDigit = (s: string) => s.replace(/0/g, "o").replace(/[1!|]/g, "i").replace(/3/g, "e").replace(/5/g, "s").replace(/@/g, "a");
-const hasCredential = (s: string) => CREDENTIAL.test(s) || CREDENTIAL.test(unDigit(s)) || SPACED_OUT.test(unDigit(s));
+const hasCredential = (s: string) => CREDENTIAL.test(s) || CREDENTIAL.test(unDigit(s)) || SPACED_OUT.test(unDigit(s)) ||
+  CREDENTIAL.test(joinFragments(unDigit(s))) || CREDENTIAL_HI.test(foldHi(s)) || MIXED_WORD.test(s);
 
 function risky(s: string): boolean {
-  return HAS_URL.test(s) || hasCredential(s) || asksForSomething(s) || GRADE_WORDS.test(s) || SCORE.test(s) || SPELLED_DIGITS.test(s) || SPACED_OUT.test(s) || detectInjection(s).length > 0;
+  return HAS_URL.test(s) || hasCredential(s) || asksForSomething(s) || GRADE_WORDS.test(s) || SCORE.test(s) || SCORE_HI.test(s) ||
+    SPELLED_DIGITS.test(s) || SPELLED_HI.test(s) || SPACED_OUT.test(s) || detectInjection(s).length > 0;
 }
 
 // Cut at a word boundary, without an ellipsis, so the shortened title is still something a draft can repeat.
@@ -74,9 +120,9 @@ function cap(s: string, max: number): string {
 export function cleanLabel(s: string | null | undefined, max: number, blocked: string[] = []): string | null {
   if (!s) return null;
   const t = normalize(s).replace(/\s+/g, " ").trim();
-  if (!t || !TITLE_CHARS.test(t) || risky(t)) return null;
+  if (!t || !TITLE_CHARS.test(t) || !hindiWordsKnown(t) || risky(excuse(t))) return null;
   // a title naming a classmate ("Help Priya with her notes") is replaced, like any other risky title
-  const words = new Set(t.toLowerCase().match(/\p{L}+/gu) ?? []);
+  const words = new Set(t.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
   if (blocked.some((w) => words.has(w))) return null;
   const digits = t.match(/\p{Nd}/gu)?.length ?? 0;
   if (digits > 4 || /\p{Nd}{4,}/u.test(t)) return null;
@@ -110,7 +156,7 @@ export function cleanNote(n: string | null | undefined, known: string[], classma
 
 // Classmates' name words to block, minus this child's own words and names that are everyday English words.
 export function classmateWords(classmates: string[], child: Set<string>): string[] {
-  return [...new Set(classmates.flatMap((c) => normalize(c).toLowerCase().match(/\p{L}+/gu) ?? []))]
+  return [...new Set(classmates.flatMap((c) => normalize(c).toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []))]
     .filter((w) => w.length > 1 && !child.has(w) && !NAME_WORDS.has(w));
 }
 
@@ -123,7 +169,7 @@ export function unsafeForParents(text: string): string[] {
     const m = t.match(re);
     if (m) found.push(m[0]);
   }
-  const d = unDigit(t).match(CREDENTIAL) ?? unDigit(t).match(SPACED_OUT); // "0TP", "0 T P"
+  const d = unDigit(t).match(CREDENTIAL) ?? unDigit(t).match(SPACED_OUT) ?? joinFragments(unDigit(t)).match(CREDENTIAL) ?? t.match(SPELLED_HI) ?? foldHi(t).match(CREDENTIAL_HI); // "0TP", "0 T P", "OT P", "ओ टि पी"
   if (d && !found.length) found.push(d[0]);
   if (asksForSomething(t)) found.push(...(t.match(ASK_WORDS) ?? []));
   return found.map((m) => m.trim());
