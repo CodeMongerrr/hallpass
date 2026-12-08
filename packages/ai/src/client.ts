@@ -59,6 +59,8 @@ export function openRouterClient(env: ClientEnv, sink: RunSink, opts: { timeoutM
       temperature: 0,
       usage: { include: true },
     };
+    // Fast-tier calls are routing and short text: reasoning tokens ate the whole budget and returned no JSON.
+    if (req.tier === "fast") body.reasoning = { enabled: false };
     if (req.schema) {
       body.response_format = { type: "json_schema", json_schema: { name: req.task, schema: z.toJSONSchema(req.schema, { io: "input", unrepresentable: "any" }) } };
     }
@@ -69,8 +71,10 @@ export function openRouterClient(env: ClientEnv, sink: RunSink, opts: { timeoutM
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) throw new ModelError(`http_${res.status}: ${(await res.text()).slice(0, 200)}`, res.status === 429 || res.status >= 500);
-    const json = (await res.json()) as { choices?: { message?: { content?: string } }[]; usage?: Usage };
-    const text = json.choices?.[0]?.message?.content ?? "";
+    const json = (await res.json()) as { choices?: { message?: { content?: string }; finish_reason?: string }[]; usage?: Usage };
+    const choice = json.choices?.[0];
+    const text = choice?.message?.content ?? "";
+    if (choice?.finish_reason === "length" && req.schema) throw new ModelError("truncated: hit max_tokens", true);
     return { text, usage: json.usage ?? {} };
   }
 

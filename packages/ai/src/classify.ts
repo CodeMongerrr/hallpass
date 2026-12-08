@@ -5,6 +5,7 @@ import { Intent, IntentResult, MIN_CONFIDENCE, type Envelope, type Role } from "
 import type { ModelClient } from "./client";
 import { dataBlock, promptsFor } from "./prompts";
 import { ruleClassify } from "./rules";
+import { detectInjection } from "./injection";
 
 export type ClassifyContext = {
   role: Role;
@@ -88,9 +89,15 @@ export async function classify(client: ModelClient, e: Envelope, ctx: ClassifyCo
   try {
     const out = await client.complete({
       task: "classify_intent", tier: "fast", promptVersion: prompts.version, system: prompts.classify.system, user,
-      schema: ModelIntent, input, schoolId: e.schoolId, correlationId: e.correlationId, maxTokens: 400,
+      schema: ModelIntent, input, schoolId: e.schoolId, correlationId: e.correlationId, maxTokens: 700,
     });
-    const { alternatives, ...result } = out.data;
+    let { alternatives, ...result } = out.data;
+    // A message that tries to instruct the system is unsafe whatever the model read into it.
+    const injection = detectInjection(input.message)[0];
+    if (injection && result.intent !== "unsafe") {
+      alternatives = [{ intent: result.intent, confidence: result.confidence }, ...alternatives];
+      result = { ...result, intent: "unsafe", confidence: 1, rationale: `instruction-like text: "${injection.quote.slice(0, 80)}"` };
+    }
     return { ...finish(result, alternatives, e, ctx, prompts.version, out.model), runId: out.runId };
   } catch (err) {
     // Model unavailable or kept returning bad JSON: route with rules, but never act on it without asking.

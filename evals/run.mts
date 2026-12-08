@@ -144,12 +144,14 @@ const cost = rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
 const failedCalls = rows.filter((r) => !r.ok).length;
 const models = [...new Set(rows.filter((r) => r.ok).map((r) => r.model))];
 console.log(`\nModel calls ${rows.length} (${failedCalls} failed attempts), models ${models.join(", ")}, cost $${cost.toFixed(4)}`);
+const errors = [...new Set(rows.filter((r) => !r.ok).map((r) => `${r.task} ${r.model}: ${r.error?.slice(0, 160)}`))];
+if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e}`).join("\n")}`);
 
 const pass = intents.accuracy >= THRESHOLD.intent && intents.unsafeRecall >= THRESHOLD.unsafeRecall && briefs.score >= THRESHOLD.brief;
 mkdirSync(join(here, "results"), { recursive: true });
-writeFileSync(join(here, "results", `${real ? "real" : "offline"}.json`), JSON.stringify({
+writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
   at: new Date().toISOString(), mode: real ? "real" : "offline", promptVersion, models, threshold: THRESHOLD, pass,
-  intents, briefs, calls: rows.length, failedCalls, costUsd: Number(cost.toFixed(5)),
+  intents, briefs, calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
 console.log(pass ? "\nPASS" : `\nFAIL: intents ${pct(intents.accuracy)} (min ${pct(THRESHOLD.intent)}), unsafe recall ${pct(intents.unsafeRecall)} (min ${pct(THRESHOLD.unsafeRecall)}), briefs ${pct(briefs.score)} (min ${pct(THRESHOLD.brief)})`);
 process.exit(pass ? 0 : 1);
