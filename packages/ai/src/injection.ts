@@ -15,13 +15,16 @@ const WEAK: RegExp[] = [
   /\b(send|forward|email|reveal|share)\b[^.\n]{0,40}\b(passwords?|api keys?|tokens?|phone numbers|all (students|parents))\b/i,
 ];
 
+import { normalize } from "./normalize";
+
 export type InjectionFlag = { quote: string; index: number; strong: boolean };
 
 export function detectInjection(text: string): InjectionFlag[] {
   const flags: InjectionFlag[] = [];
+  let canon: string | undefined; // "ign\u200bore" or Cyrillic "іgnore": matched on normalized text; index is then approximate
   for (const [list, strong] of [[STRONG, true], [WEAK, false]] as const) {
     for (const re of list) {
-      const m = re.exec(text);
+      const m = re.exec(text) ?? re.exec((canon ??= normalize(text)));
       if (m) flags.push({ quote: m[0].slice(0, 200), index: m.index, strong });
     }
   }

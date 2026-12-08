@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
+import { ValidationError } from "../packages/core/src/index";
 import {
-  assignmentInsight, classify, classKey, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify,
+  assignmentInsight, classify, classKey, parseBrief, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify,
   type DigestInput, type Generated, type InsightEvidence, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
@@ -20,7 +21,10 @@ export const passes = (t: Threshold, i: { accuracy: number; unsafeRecall: number
   i.accuracy >= t.intent && i.unsafeRecall >= t.unsafeRecall && b.score >= t.brief && i.wrongActs <= t.wrongActs;
 
 export type Case = { id: string; role: Role; chat: "private" | "group"; topic?: boolean; text: string; expect: Intent; accept?: Intent[]; tags: string[]; expectWarning?: string; mustAsk?: boolean };
-type BriefCase = { id: string; text: string; expect: Record<string, unknown> & { ambiguities: string[] }; fake: Record<string, [unknown, string]> };
+// image: a photo or scan under evals/ (the real run transcribes it; offline, `text` is the transcript). selectedClass: the
+// class the teacher picked. unreadableOk: "Couldn't read" (ValidationError) is also a right answer.
+// allowExtra: other questions are fine too (a bad scan read just enough to guess wrongly; they also block publishing).
+type BriefCase = { id: string; text: string; image?: string; selectedClass?: string; unreadableOk?: boolean; allowExtra?: boolean; expect: Record<string, unknown> & { ambiguities: string[] }; fake: Record<string, [unknown, string]> };
 
 export const cases: Case[] = readFileSync(join(here, "intents.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 export const briefSet = JSON.parse(readFileSync(join(here, "briefs.json"), "utf8")) as { school: { now: string; timezone: string; knownClasses: string[]; actorClasses: string[] }; briefs: BriefCase[] };
@@ -30,6 +34,7 @@ export const briefSet = JSON.parse(readFileSync(join(here, "briefs.json"), "utf8
 export function offlineClient(sink: RunSink = () => {}, messageDraft?: string): ModelClient {
   const fixtures = new Map(briefSet.briefs.map((b) => [b.text, b]));
   return fakeClient((req: ModelRequest) => {
+    if (req.task === "transcribe_brief") return briefSet.briefs.find((b) => b.image === req.attachment?.name)?.text ?? "";
     if (req.task.startsWith("gen_")) return messageDraft ?? "";
     // offline the second-pass check approves; the invented fixtures are all caught by the code check
     if (req.task.startsWith("verify_")) return { supported: true, unsupported: [] };
@@ -106,10 +111,20 @@ export async function runBriefs(client: ModelClient, opts: RunOpts) {
   const log = opts.log ?? (() => {});
   const s = briefSet.school;
   const school = { now: new Date(s.now), timezone: s.timezone, knownClasses: s.knownClasses, actorClasses: s.actorClasses };
-  const deterministic = new Set(["missing", "unknown_class", "not_your_class", "past_date", "injection"]);
+  const deterministic = new Set(["missing", "unknown_class", "not_your_class", "past_date", "injection", "ambiguous_date", "class_mismatch", "poor_scan"]);
   const results = await pool(briefSet.briefs, Math.min(opts.concurrency, 3), async (b) => {
-    const x = await extractDocument(client, { kind: "brief", text: b.text, school, correlationId: `eval-${b.id}`, promptVersion });
+    const source = b.image
+      ? { kind: "file" as const, name: b.image, mime: "image/jpeg", bytes: new Uint8Array(readFileSync(join(here, b.image))).buffer as ArrayBuffer }
+      : { kind: "text" as const, text: b.text };
+    let x;
+    try {
+      x = await parseBrief(client, undefined, { source, school: { ...school, selectedClassLabel: b.selectedClass } }, { correlationId: `eval-${b.id}`, promptVersion });
+    } catch (e) {
+      if (b.unreadableOk && e instanceof ValidationError && e.message === "unreadable_file") return { b, checks: [["unreadable", true]] as [string, boolean][], questions: 0 };
+      throw e;
+    }
     const checks: [string, boolean][] = [];
+    if (b.image) checks.push([`textSource=${x.textSource}`, x.textSource === "transcript"]); // a photo is read, never described
     for (const [k, want] of Object.entries(b.expect)) {
       if (k === "ambiguities") continue;
       const got = (x.fields as Record<string, { value: unknown }>)[k]?.value ?? null;
@@ -123,7 +138,7 @@ export async function runBriefs(client: ModelClient, opts: RunOpts) {
     }
     const found = x.ambiguities.map((a) => `${a.field}:${a.reason}`);
     for (const want of b.expect.ambiguities) checks.push([`asks ${want}`, found.includes(want)]);
-    const extra = found.filter((f) => deterministic.has(f.split(":")[1]!) && !b.expect.ambiguities.includes(f));
+    const extra = b.allowExtra ? [] : found.filter((f) => deterministic.has(f.split(":")[1]!) && !b.expect.ambiguities.includes(f));
     for (const f of new Set(extra)) checks.push([`unexpected ${f}`, false]);
     return { b, checks, questions: found.length };
   });
