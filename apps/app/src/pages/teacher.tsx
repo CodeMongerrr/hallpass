@@ -4,11 +4,12 @@ import { BriefList, BriefReview, BriefStart } from "./briefs";
 import { actions, getState, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { AssignmentReminders } from "./reminders";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago, schoolDate } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
-import { DoubtList } from "./doubts";
+import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
 import { resolve, targets, type Audience } from "../lib/audience";
@@ -37,7 +38,7 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 }
 
 /** One assignment's board: who is where, live. Reached from Academic work or a class. */
-export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" }) {
+export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" | "reminders" }) {
   const s = useStore();
   const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
@@ -56,9 +57,10 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
-      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
+      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length], [`/teacher/work/${a.id}/reminders`, "Reminders"]]} />}
+      {a && tab === "reminders" && <AssignmentReminders assignmentId={a.id} />}
       {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
-      {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {tab !== "submissions" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);
@@ -651,8 +653,7 @@ export function TeacherInbox() {
   return (
     <>
       <PageHeader title="Inbox" />
-      <h2 className="mb-3 text-xl font-black">Doubts</h2>
-      <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" />
+      <TriageInbox doubts={s.doubts.filter((d) => classIds.has(d.classId))} classes={myClasses(s)} />
       <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">
