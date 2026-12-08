@@ -251,7 +251,7 @@ const policyTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
 const policyHours = z.number().int().min(1).max(720);
 const settings = z.object({
   quietStart: policyTime, quietEnd: policyTime, telegramReminders: z.boolean(),
-  ladder: z.strictObject({ firstNudgeH: policyHours, secondNudgeH: policyHours, guardianOverdueH: policyHours, guardianBlockedH: policyHours, guardian: z.boolean() }),
+  ladder: z.strictObject({ firstNudgeH: policyHours, secondNudgeH: policyHours, guardianOverdueH: policyHours, guardianBlockedH: policyHours, guardian: z.boolean(), guardianApproval: z.boolean().optional() }),
 });
 const validReminderSettings = (policy: T.ReminderSettings) => policy.quietStart !== policy.quietEnd && policy.ladder.firstNudgeH > policy.ladder.secondNudgeH;
 const reminderPolicy = z.strictObject({ ...settings.shape, baseVersion: z.number().int().nonnegative() }).refine(validReminderSettings);

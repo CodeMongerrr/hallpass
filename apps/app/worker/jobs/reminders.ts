@@ -65,14 +65,14 @@ type Item = { id: string; studentId: string; state: WorkState; lastActivityAt: n
 export function reminderSettings(quietStart = "21:00", quietEnd = "07:00", stored: unknown = {}): ReminderSettings {
   const row = stored && typeof stored === "object" && !Array.isArray(stored)
     ? stored as Partial<Ladder> & { telegramReminders?: boolean } : {};
-  const hours = (key: Exclude<keyof Ladder, "guardian">) => {
+  const hours = (key: Exclude<keyof Ladder, "guardian" | "guardianApproval">) => {
     const value = row[key];
     return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 720 ? value : DEFAULT_LADDER[key];
   };
   return { quietStart, quietEnd, telegramReminders: row.telegramReminders !== false,
     ladder: {
       firstNudgeH: hours("firstNudgeH"), secondNudgeH: hours("secondNudgeH"),
-      guardianOverdueH: hours("guardianOverdueH"), guardianBlockedH: hours("guardianBlockedH"), guardian: row.guardian !== false,
+      guardianOverdueH: hours("guardianOverdueH"), guardianBlockedH: hours("guardianBlockedH"), guardian: row.guardian !== false, guardianApproval: row.guardianApproval !== false,
     },
   };
 }

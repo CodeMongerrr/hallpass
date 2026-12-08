@@ -868,15 +868,16 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const latest = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
       if ((latest?.version ?? 0) !== input.baseVersion) throw new ConflictError("Policy changed. Reload the current version.");
       const { baseVersion, telegramReminders, ...settings } = input;
+      const ladder = { guardianApproval: reminderSettings(latest?.quietStart, latest?.quietEnd, latest?.ladder).ladder.guardianApproval, ...settings.ladder };
       const policy = { id: uid(), schoolId: S, version: baseVersion + 1, ...settings,
-        ladder: { ...settings.ladder, telegramReminders }, channels: latest?.channels ?? ["telegram"],
+        ladder: { ...ladder, telegramReminders }, channels: latest?.channels ?? ["telegram"],
         approvals: latest?.approvals ?? ["create_assignment", "roster_import", "leave_request"], createdAt: now() };
       const result = await batch(db, [
         db.insert(t.policies).values(policy).onConflictDoNothing({ target: [t.policies.schoolId, t.policies.version] }),
         insertIfChanged(db, t.auditEvents, auditRow("policy.published", "policy", policy.id, "ok", { version: policy.version })),
       ]);
       if (!changed(result[0])) throw new ConflictError("Policy changed. Reload the current version.");
-      return { ...settings, telegramReminders, version: policy.version, createdAt: policy.createdAt.toISOString() };
+      return { ...settings, ladder, telegramReminders, version: policy.version, createdAt: policy.createdAt.toISOString() };
     },
 
     // ===== assignments =====

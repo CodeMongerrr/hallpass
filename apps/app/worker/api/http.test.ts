@@ -107,7 +107,13 @@ describe("Published reminder policy", () => {
     expect(await env.d1.prepare("SELECT json_extract(ladder, '$.secondNudgeH') AS step, json_extract(ladder, '$.telegramReminders') AS telegram FROM policies WHERE school_id = 'sch_demo' ORDER BY version DESC LIMIT 1").first()).toEqual({ step: 12, telegram: 0 });
     const runtime = { DB: env.d1 } as unknown as Env;
     expect(await policyFor(runtime, "sch_demo")).toMatchObject({ quietStart: "20:30", telegramReminders: false, ladder: { secondNudgeH: 12 } });
-    expect(await reminderSweep(runtime, Date.now(), "sch_demo")).toEqual({ decisions: 0, sent: 0, skipped: 0 });
+    // Family approval: turned off explicitly, then kept when a later publish leaves it out.
+    const off = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 1, ladder: { ...policy.ladder, guardianApproval: false } }));
+    expect(await off.json()).toMatchObject({ ladder: { guardianApproval: false } });
+    const kept = await call("/policies", post(cookie, { ...policy, baseVersion: policy.baseVersion + 2 }));
+    expect(await kept.json()).toMatchObject({ version: policy.baseVersion + 3, ladder: { guardianApproval: false } });
+    expect((await policyFor(runtime, "sch_demo")).ladder.guardianApproval).toBe(false);
+    expect(await reminderSweep(runtime, Date.now(), "sch_demo")).toEqual({ decisions: 0, sent: 0, skipped: 0, byOutcome: { queued: {}, held_quiet: {}, waiting_approval: {}, no_destination: {} } });
     const student = await signIn("riya@hallpass.test");
     expect((await call("/policies", { headers: { cookie: student } })).status).toBe(403);
     expect((await call("/policies/preview", post(student, { document: JSON.stringify(settings) }))).status).toBe(403);

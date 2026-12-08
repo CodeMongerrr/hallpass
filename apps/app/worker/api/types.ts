@@ -60,7 +60,8 @@ export type CreateInviteRes = { code: string; expiresAt: string; telegramLink: s
 
 export type ReminderSettings = {
   quietStart: string; quietEnd: string; telegramReminders: boolean;
-  ladder: { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean };
+  // guardianApproval: a family message waits for a teacher (default on). Left out of a publish, the current value is kept.
+  ladder: { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean; guardianApproval?: boolean };
 };
 export type ReminderPolicyInput = ReminderSettings & { baseVersion: number };
 export type ReminderPolicy = ReminderSettings & { version: number; createdAt: string | null };
