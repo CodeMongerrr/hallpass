@@ -26,6 +26,11 @@ describe("loadActor", () => {
     expect(await loadActor(db, "tA")).toMatchObject({ role: "teacher", schoolId: "A", classIds: ["c7b"] });
     expect(await loadActor(db, "u1")).toMatchObject({ role: "student", studentId: "s1" });
     expect(await loadActor(db, "gA")).toMatchObject({ role: "guardian", childIds: ["s1"] });
+    expect(await loadActor(db, "u1")).toMatchObject({ classIds: ["c7b"] });
+    expect(await loadActor(db, "crd7")).toMatchObject({ role: "coordinator", classIds: ["c7b"], teacherIds: ["tA"] });
+    const c8 = (await loadActor(db, "crd8"))!;
+    expect(c8.classIds).toEqual(["c8a"]);
+    expect(c8.teacherIds!.sort()).toEqual(["tA2", "tA3"]);
   });
 });
 
@@ -57,6 +62,18 @@ describe("repo scoping", () => {
     expect(list.find((c) => c.id === "c7b")!.joinCode).toBe("J7B");
     expect(list.find((c) => c.id === "c8a")!.joinCode).toBeNull();
     expect((await as(db, actors.student).listClasses()).map((c) => c.id)).toEqual(["c7b"]);
+  });
+
+  it("scopes a coordinator to their grades", async () => {
+    expect((await as(db, actors.coord7).listStudents("c7b")).length).toBeGreaterThan(0);
+    await expect(as(db, actors.coord7).listStudents("c8a")).rejects.toThrow(ForbiddenError);
+    await as(db, actors.teacher8a).createAssignment({ classId: "c8a", title: "Grade 8 only", instructions: "x", dueAt: due });
+    const mine = await as(db, actors.coord7).listAssignments();
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.every((a) => a.classId === "c7b")).toBe(true);
+    await expect(as(db, actors.coord7).createAssignment({ classId: "c7b", title: "x", instructions: "x", dueAt: due })).rejects.toThrow(ForbiddenError);
+    const denied = (await denials()).find((r) => r.actorId === "crd7" && r.resourceId === "c8a")!;
+    expect(denied.detail).toMatchObject({ reason: "not_your_class" });
   });
 
   it("denies students and guardians staff actions", async () => {

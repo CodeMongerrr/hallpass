@@ -46,6 +46,13 @@ describe("HTTP API on the seed", SLOW, () => {
     expect(t.find((w) => w.teacherId === "usr_rao")).toMatchObject({ status: "in_class", roomId: "rm_7b", source: "timetable" });
   });
 
+  it("signs the seeded coordinator in with Grades 7 and 8", async () => {
+    const me = (await (await call("/me", { headers: { cookie: await signIn("coord@hallpass.test") } })).json()) as Me;
+    expect(me.user.role).toBe("coordinator");
+    expect(me.classIds.sort()).toEqual(["cls_7b", "cls_8a"]);
+    expect(me.teacherIds.sort()).toEqual(["usr_das", "usr_khan", "usr_rao"]);
+  });
+
   it("denies a student the tracker and blocks cross-site writes", async () => {
     const cookie = await signIn("riya@hallpass.test");
     expect((await call("/tracker", { headers: { cookie } })).status).toBe(403);
