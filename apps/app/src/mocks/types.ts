@@ -74,7 +74,8 @@ export type StoreEvent =
   | { type: "audit"; event: AuditEvent };
 
 // GET /ops/dead item (Distributed Systems): messages that used up their retries.
-export type DeadItem = { kind: "inbound" | "outbox"; id: string; status: "failed" | "dead"; attempts: number; error: string; correlationId: string; at: string };
+export type DeadItem = { kind: "inbound" | "outbox"; id: string; status: "failed" | "dead"; attempts: number; error: string; correlationId: string; at: string;
+  workflow?: string; audience?: string; retry?: { ok: boolean; note: string } }; // from /ops/dead (#88)
 
 // Attendance: Backend's types from be/attendance (apps/app/worker/api/types.ts), copied until that merges;
 // then import them from there. One append-only record per change; reads return the current row per day.

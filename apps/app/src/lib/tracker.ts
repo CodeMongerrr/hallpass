@@ -101,3 +101,11 @@ export function atSchoolMinute(tz: string, minute: number, now = new Date()) {
   const first = wall - offsetAt(now.getTime());
   return new Date(wall - offsetAt(first));
 }
+
+/** A teacher's day around a minute: the period running now, the next one, and the rest in order. */
+export function dayAround<S extends { start: string; end: string }>(slots: S[], minute: number) {
+  const sorted = [...slots].sort((a, b) => a.start.localeCompare(b.start));
+  const now = sorted.find((x) => toMin(x.start) <= minute && minute < toMin(x.end));
+  const next = sorted.find((x) => toMin(x.start) > minute);
+  return { now, next, all: sorted, done: sorted.length > 0 && !now && !next };
+}
