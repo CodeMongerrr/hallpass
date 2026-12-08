@@ -174,11 +174,13 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
   return (
     <dialog ref={ref} onClose={onClose} onClick={(e) => e.target === ref.current && onClose()} aria-label={title}
       className="m-0 ml-auto h-dvh max-h-dvh w-full max-w-lg border-l-2 border-ink bg-paper p-0 text-ink backdrop:bg-ink/40">
+      <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-3 border-b-2 border-ink bg-bus px-5 py-3">
         <h2 className="font-display text-lg font-extrabold">{title}</h2>
         <Button tone="ghost" className="px-3" onClick={onClose} aria-label="Close">Close</Button>
       </div>
-      <div className="overflow-y-auto p-5">{children}</div>
+      <div className="flex-1 overflow-y-auto p-5">{open && children}</div>
+      </div>
     </dialog>
   );
 }

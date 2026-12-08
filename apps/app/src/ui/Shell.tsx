@@ -154,14 +154,14 @@ export function Shell() {
           <button className="tight text-sm underline" onClick={() => void actions.signOut()}>Sign out</button>
         </div>
       </aside>
-      <div className="min-w-0 pb-20 lg:pb-0">
+      <div className="min-w-0 pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
         <TestingAs />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-paper/90 px-4 py-2 backdrop-blur sm:px-8">
           <div className="hidden lg:block"><LiveDot /></div>
           {s.school.agentPaused && <p className="rounded bg-pen px-2 py-0.5 text-xs font-bold text-white">Agent paused: nothing is sent until a coordinator resumes it</p>}
           <div className="ml-auto flex items-center gap-3">
             {DEMO ? <><Tag tone="bus">demo data</Tag><RoleSwitch /></> : null}
-            <button className="tight text-sm underline lg:hidden" onClick={() => void actions.signOut()}>Sign out</button>
+            <button className="text-sm underline lg:hidden" onClick={() => void actions.signOut()}>Sign out</button>
           </div>
         </div>
         <main id="main" className="mx-auto max-w-7xl px-4 py-6 sm:px-8 sm:py-8">

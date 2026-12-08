@@ -49,14 +49,17 @@ const router = createBrowserRouter([
       ...only(["teacher"], [
         ["/teacher", <TeacherOverview />], ["/teacher/classes", <TeacherClasses />], ["/teacher/classes/:classId", <TeacherClass tab="roster" />],
         ["/teacher/classes/:classId/progress", <TeacherClass tab="progress" />], ["/teacher/work", <TeacherWork />], ["/teacher/work/briefs", <TeacherReviewList />],
-        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment />], ["/teacher/review/:id", <TeacherReview />],
-        ["/teacher/submissions/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
+        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment />], ["/teacher/work/review/:id", <TeacherReview />],
+        ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
       ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubts />], ["/student/submit/:workId", <StudentSubmit />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },
+  // Old addresses from before the navigation change.
+  ...([["/admin/audit", "/admin/operations/audit"], ["/admin/roster", "/admin/people/roster"], ["/admin/classes", "/admin/people"], ["/admin/policy", "/admin/settings"],
+    ["/teacher/new", "/teacher/work/new"], ["/teacher/review", "/teacher/work/briefs"], ["/teacher/briefing", "/teacher"]] as const).map(([from, to]) => ({ path: from, loader: () => redirect(to) })),
   { path: "*", element: <NotFound /> },
 ]);
 

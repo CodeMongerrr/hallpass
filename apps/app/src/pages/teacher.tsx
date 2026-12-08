@@ -37,7 +37,7 @@ export function TeacherAssignment() {
   useDemoActivity(s.liveStatus === "mock", assignmentId, onMove);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); }, [toast]);
 
-  const a = s.assignments.find((x) => x.id === assignmentId);
+  const a = mine(s).find((x) => x.id === assignmentId); // only the teacher's own classes
   const items = s.workItems.filter((w) => w.assignmentId === assignmentId);
   const toMark = items.filter((w) => w.state === "submitted").length;
   const cls = s.classes.find((c) => c.id === a?.classId)?.name;
@@ -67,7 +67,7 @@ export function TeacherAssignment() {
                     return (
                       <li key={w.id}>
                         {col === "submitted" || col === "revision_requested" || col === "completed"
-                          ? <Link to={`/teacher/submissions/${w.id}`} className="block rounded-md border-2 border-ink bg-white p-2.5 shadow-slip-sm hover:bg-bus-soft">{body}{col === "submitted" && <span className="mt-1 inline-block text-sm font-semibold underline">Mark it</span>}</Link>
+                          ? <Link to={`/teacher/work/submission/${w.id}`} className="block rounded-md border-2 border-ink bg-white p-2.5 shadow-slip-sm hover:bg-bus-soft">{body}{col === "submitted" && <span className="mt-1 inline-block text-sm font-semibold underline">Mark it</span>}</Link>
                           : <div className="rounded-md border-2 border-ink bg-white p-2.5">{body}</div>}
                       </li>
                     );
@@ -93,7 +93,7 @@ export function TeacherReviewList() {
       {mine.length === 0 ? <Empty title="Nothing to review">Forward a brief to @hallpass_aibot and it shows up here.</Empty> : (
         <ul className="space-y-3">
           {mine.map((p) => (
-            <li key={p.id}><Link to={`/teacher/review/${p.id}`} className="flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+            <li key={p.id}><Link to={`/teacher/work/review/${p.id}`} className="flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
               <span><span className="block font-semibold">{p.documentName}</span><span className="text-sm text-ink-2">{ago(p.createdAt)} · {p.fields.length} fields</span></span>
               <Tag tone={p.state === "committed" ? "go" : p.state === "rejected" ? "plain" : "pen"}>{p.state === "needs_clarification" ? "questions" : p.state === "committed" ? "published" : p.state}</Tag>
             </Link></li>
@@ -335,7 +335,7 @@ export function TeacherSubmission() {
 /** The 07:30 DM, previewed in a drawer on the overview. */
 function BriefingPreview() {
   const s = useStore(), me = meId(s);
-  const t = s.teachers.find((x) => x.id === me)!;
+  const t = s.teachers.find((x) => x.id === me);
   const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
   const myAssignments = s.assignments.filter((a) => a.createdBy === me).map((a) => a.id);
   const blocked = s.workItems.filter((w) => w.state === "blocked" && myAssignments.includes(w.assignmentId));
@@ -351,7 +351,7 @@ function BriefingPreview() {
         <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip">
           <div className="rounded-xl border-2 border-ink bg-white p-4 text-[15px] leading-relaxed">
             <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · 07:30</p>
-            <p className="mt-1">Good morning, {t.name.split(" ")[0]}. Here's {new Date().toLocaleDateString([], { weekday: "long" })}.</p>
+            <p className="mt-1">Good morning{t ? `, ${t.name}` : ""}. Here's {new Date().toLocaleDateString([], { weekday: "long" })}.</p>
             <p className="mt-3 font-bold">Your periods</p>
             <ul>{slots.map((x) => <li key={x.id} className="tabular-nums">{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul>
             {covers.length > 0 && <><p className="mt-3 font-bold text-pen">Cover today</p><ul>{covers.map((x) => <li key={x.id}>{x.start} {cls(x.classId)} {x.subject}, {room(x.roomId)}</li>)}</ul></>}
@@ -413,7 +413,7 @@ export function TeacherOverview() {
         <LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton>
       </PageHeader>
       {waiting.length > 0 && (
-        <Link to={`/teacher/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
+        <Link to={`/teacher/work/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
           <span>{waiting[0]!.documentName}: {waiting[0]!.questions.filter((q) => !q.answer).length} questions before it can go out</span><span aria-hidden>→</span>
         </Link>
       )}
@@ -472,7 +472,7 @@ export function TeacherClasses() {
 export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
   const s = useStore();
   const { classId = "" } = useParams();
-  const c = s.classes.find((x) => x.id === classId);
+  const c = myClasses(s).find((x) => x.id === classId);
   if (!c) return <Empty title="Not one of your classes" />;
   const students = s.students.filter((x) => x.classId === classId);
   const live = s.assignments.filter((a) => a.classId === classId && a.state === "published").sort((a, b) => a.dueAt - b.dueAt);
