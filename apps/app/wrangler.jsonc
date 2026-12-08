@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hallpass",
+  "account_id": "1d1df72d00eae93d53a47f03bbed2750",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/webhooks/*", "/live/*"] },
+  "observability": { "enabled": true },
+
+  // Domain data. Local dev uses a SQLite copy; database_id is filled in on first deploy.
+  "d1_databases": [{ "binding": "DB", "database_name": "hallpass", "database_id": "local-only", "migrations_dir": "migrations" }],
+  // Originals: briefs, rosters, photos, voice notes, video. Keyed by sha256.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "hallpass-files" }],
+  // Inbound messages and outbound sends; retries and dead-letter handled by Queues.
+  "queues": {
+    "producers": [{ "binding": "INBOUND", "queue": "hallpass-inbound" }, { "binding": "OUTBOX", "queue": "hallpass-outbox" }],
+    "consumers": [
+      { "queue": "hallpass-inbound", "max_retries": 5, "dead_letter_queue": "hallpass-dlq" },
+      { "queue": "hallpass-outbox", "max_retries": 8, "dead_letter_queue": "hallpass-dlq" }
+    ]
+  },
+  // Live dashboards (WebSocket per school) and teacher tracker presence.
+  "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SchoolLive"] }],
+  // Document parse -> wait for teacher approval -> commit. Durable across restarts.
+  "workflows": [{ "name": "parse-document", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
+  // Workers AI: toMarkdown for PDF/DOCX/images, Whisper for voice notes, embeddings.
+  "ai": { "binding": "AI" },
+  // Semantic search over school policy and assignment material.
+  "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs" }],
+  // Reminder sweep and morning briefings.
+  "triggers": { "crons": ["*/15 * * * *"] }
+}

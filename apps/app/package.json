@@ -1,0 +1,35 @@
+{
+  "name": "@hallpass/app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "deploy": "vite build && wrangler deploy",
+    "typecheck": "tsc -p .",
+    "cf-typegen": "wrangler types",
+    "db:migrate": "wrangler d1 migrations apply hallpass --local",
+    "db:seed": "wrangler d1 execute hallpass --local --file=./seed.sql"
+  },
+  "dependencies": {
+    "@hallpass/ai": "workspace:*",
+    "@hallpass/channels": "workspace:*",
+    "@hallpass/core": "workspace:*",
+    "@hallpass/db": "workspace:*",
+    "drizzle-orm": "^0.44",
+    "hono": "^4",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-router": "^7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1",
+    "@tailwindcss/vite": "^4",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "tailwindcss": "^4",
+    "vite": "^7",
+    "wrangler": "^4"
+  }
+}
