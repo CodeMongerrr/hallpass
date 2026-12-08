@@ -6,6 +6,7 @@ import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
+import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -420,7 +421,11 @@ export function TeacherOverview() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile to="/teacher/inbox" label="Students stuck" value={stuck} alert={stuck > 0} hint={stuck ? "they told you what" : "nobody right now"} />
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
-        <Tile to="/teacher/classes" label="Classes" value={myClasses(s).length} hint={`${list.length} live assignments`} />
+        {DEMO ? (() => {
+          const date = s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "");
+          const notTaken = myClasses(s).filter((c) => !s.attendance.some((r) => r.classId === c.id && r.date === date));
+          return <Tile to={notTaken[0] ? `/teacher/classes/${notTaken[0].id}` : "/teacher/classes"} label="Attendance not taken" value={notTaken.length} alert={notTaken.length > 0} hint={notTaken.map((c) => c.name).join(", ") || "all classes done today"} />;
+        })() : <Tile to="/teacher/classes" label="Classes" value={myClasses(s).length} hint={`${list.length} live assignments`} />}
         <Tile to="/tracker" label="Where is everyone" value={<span aria-hidden>→</span>} hint="staff map and cover" />
       </div>
       <Card className="mt-6 p-5">
@@ -469,7 +474,7 @@ export function TeacherClasses() {
 }
 
 /** A class: its roster (attendance lands here next) and its work in progress. */
-export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
+export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" }) {
   const s = useStore();
   const { classId = "" } = useParams();
   const c = myClasses(s).find((x) => x.id === classId);
@@ -480,8 +485,10 @@ export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
     <>
       <p className="mb-2"><Link to="/teacher/classes" className="inline-flex items-center text-sm underline">← Classes</Link></p>
       <PageHeader kicker={c.grade} title={c.name} />
-      <Tabs items={[[`/teacher/classes/${classId}`, "Roster"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
-      {tab === "roster" ? (
+      <Tabs items={[[`/teacher/classes/${classId}`, "Roster and attendance"], [`/teacher/classes/${classId}/history`, "Attendance history"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
+      {tab === "history" ? <ClassAttendanceHistory classId={classId} /> : tab === "roster" && DEMO ? <ClassAttendance classId={classId} /> : tab === "roster" ? (
+        <>
+        <div className="mb-4"><NotYet what="Taking attendance" needs={MISSING.attendance} /></div>
         students.length === 0 ? <Empty title="No students on the roster yet" /> : (
           <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
             {students.map((st) => {
@@ -496,6 +503,7 @@ export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
             })}
           </ul>
         )
+      </>
       ) : (
         live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />
       )}

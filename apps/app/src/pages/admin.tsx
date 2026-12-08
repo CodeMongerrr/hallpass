@@ -10,6 +10,7 @@ import type { TraceWhy } from "../../worker/api/types"; // GET /api/trace/:corre
 import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 import { Tracker } from "./tracker";
+import { AdminAttendance } from "./attendance";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -167,7 +168,7 @@ function PeopleHeader() {
   return <><PageHeader title="People" /><Tabs items={[["/admin/people", "Classes and invites"], ["/admin/people/roster", "Roster import", conflicts]]} /></>;
 }
 function OpsHeader() {
-  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/audit", "Audit"], ["/admin/operations/tracker", "Staff map"]]} /></>;
+  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/audit", "Audit"], ["/admin/operations/tracker", "Staff map"]]} /></>;
 }
 function SettingsHeader() {
   return <PageHeader title="Settings" />; // tabs come with a second settings page
@@ -183,6 +184,7 @@ export function AdminOperations() {
     </>
   );
 }
+export function AdminOpsAttendance() { return <><OpsHeader /><AdminAttendance /></>; }
 export function AdminOpsTracker() { return <><OpsHeader /><Tracker embedded /></>; }
 
 /** Every live assignment in the school, worst first: where work is piling up. */

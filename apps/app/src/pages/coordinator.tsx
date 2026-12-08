@@ -3,8 +3,10 @@
 import { Link } from "react-router";
 import { useStore, type State } from "../lib/store";
 import { DEMO } from "../lib/api";
-import { Avatar, Empty, NotYet, PageHeader, Tabs, Tag, cx } from "../ui/kit";
+import { Avatar, Empty, PageHeader, Tabs, Tag, cx } from "../ui/kit";
 import { Tracker } from "./tracker";
+import { TeacherAttendanceToday } from "./attendance";
+import { percentPresent, schoolDays } from "../lib/attendance";
 
 /** The coordinator's classes (their grades); everyone else on these pages sees the whole school. */
 function scope(s: State) {
@@ -66,7 +68,7 @@ export function CoordOverview() {
           </ul>
         </section>
       )}
-      <div className="mt-6"><NotYet what="Teacher attendance for today" needs="the attendance API (GET /api/attendance)" /></div>
+      <div className="mt-6"><TeacherAttendanceToday teacherIds={teachers.map((t) => t.id)} /></div>
     </>
   );
 }
@@ -89,7 +91,7 @@ export function CoordTeachers() {
               <Avatar initials={t.initials} />
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">{t.name}</span>
-                <span className="block text-sm text-ink-2">{t.subjects.join(", ") || "No subject set"} · {s.timetable.filter((x) => x.teacherId === t.id).length} periods today · {t.coverThisWeek} cover this week</span>
+                <span className="block text-sm text-ink-2">{t.subjects.join(", ") || "No subject set"} · {s.timetable.filter((x) => x.teacherId === t.id).length} periods today · {t.coverThisWeek} cover this week{DEMO && (() => { const d = schoolDays(s.attendance.reduce((m, r) => (r.date > m ? r.date : m), ""), 30); const p = percentPresent(s.attendance, t.id, d[0]!, d.at(-1)!); return p === null ? "" : ` · ${p}% attendance (30 days)`; })()}</span>
               </span>
               {away.has(t.id) ? <Tag tone="pen">away today</Tag> : <Tag tone="go">in</Tag>}
             </li>
