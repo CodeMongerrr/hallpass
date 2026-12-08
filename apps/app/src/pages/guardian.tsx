@@ -1,19 +1,14 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { actions, useStore } from "../lib/store";
-import { DEMO, mockWrite, useMutation } from "../lib/api";
+import { DEMO, api, mockWrite, useMutation } from "../lib/api";
+import { LANGS, dueInWords, isLang, t, type Lang } from "../lib/translate";
 import { MISSING } from "../lib/remote";
 
 import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
 import type { WorkState } from "../mocks/types";
 
-const LANGS: [string, string][] = [["en", "English"], ["hi", "हिन्दी Hindi"], ["kn", "ಕನ್ನಡ Kannada"], ["ta", "தமிழ் Tamil"], ["mr", "मराठी Marathi"], ["bn", "বাংলা Bengali"]];
 
-// Plain words for parents: no internal state names.
-const PLAIN: Record<WorkState, string> = {
-  assigned: "not started yet", in_progress: "working on it", blocked: "asked the teacher for help",
-  submitted: "handed in, waiting for the teacher", revision_requested: "teacher asked for a small fix", completed: "done",
-};
 
 // shortcut: only the digest heading is translated here; the real digest is translated server-side at send time.
 const HEADING: Record<string, (n: string) => string> = {
@@ -32,11 +27,35 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
   const m = useMutation(mockWrite("PATCH /api/me/digest", actions.updateGuardian));
   const dirty = draft.locale !== g.locale || draft.digestTime !== g.digestTime || draft.quiet !== g.quiet;
   const edit = (patch: Partial<typeof draft>) => { setDraft({ ...draft, ...patch }); setSaved(false); };
+  // Translate: values only (status words, dates, summaries); headings, labels and navigation stay in English.
+  const [lang, setLang] = useState<Lang>(() => { const kept = localStorage.getItem("hallpass.locale") ?? ""; return isLang(kept) ? kept : isLang(me.locale) ? me.locale : "en"; });
+  const [deviceOnly, setDeviceOnly] = useState(false);
+  const pick = async (l: Lang) => {
+    setLang(l);
+    localStorage.setItem("hallpass.locale", l);
+    // Remembered per parent in users.locale; until the server accepts it, this device keeps the choice.
+    if (!DEMO) setDeviceOnly(!(await api("/api/me", { method: "PATCH", body: { locale: l } }).then(() => true, () => false)));
+  };
+  const translate = (
+    <label className="inline-flex items-center gap-2 text-sm font-semibold">
+      Translate
+      <select className="rounded-md border-2 border-ink bg-white px-2 py-2" value={lang} onChange={(e) => void pick(e.target.value as Lang)}>
+        {LANGS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+      </select>
+    </label>
+  );
+  const note = lang !== "en" && (
+    <p className="mb-4 text-sm text-ink-2">
+      Status words and dates are translated. Assignment titles and teacher notes stay in English until translation for them is switched on.
+      {deviceOnly && " Your choice is saved on this device for now."}
+    </p>
+  );
   return (
     <>
-      {view === "home" && <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />}
-      {view === "children" && <PageHeader kicker="Only your own children are shown here" title="Children" />}
-      {view === "updates" && <PageHeader title="Updates" />}
+      {view === "home" && <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`}>{translate}</PageHeader>}
+      {view === "children" && <PageHeader kicker="Only your own children are shown here" title="Children">{translate}</PageHeader>}
+      {view === "updates" && <PageHeader title="Updates">{translate}</PageHeader>}
+      {note}
       {view !== "updates" && kids.length === 0 && <Empty title="No child linked yet">Enter the code from your child's school on the <a className="underline" href="/join">join page</a>, or send it to @hallpass_aibot in Telegram.</Empty>}
       {view === "home" && kids.length > 0 && (
         <ul className="space-y-3">
@@ -47,7 +66,7 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
             return (
               <li key={k.id}>
                 <Link to="/guardian/children" className={cx("block rounded-lg border-2 border-ink p-5 text-lg shadow-slip hover:brightness-95", late ? "bg-pen-soft" : "bg-go-soft")}>
-                  <strong>{first}</strong>: {late ? `${late} piece${late > 1 ? "s" : ""} of work past the due date. The teacher already knows.` : "on track, nothing overdue."}
+                  {late ? t(lang, "homeBehind", { name: first ?? "", n: late }) : t(lang, "homeOnTrack", { name: first ?? "" })}
                 </Link>
               </li>
             );
@@ -67,15 +86,15 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
               <h2 className="text-3xl font-black">{first}</h2>
               <p className={cx("mt-3 rounded-md p-3 text-lg", late.length ? "bg-pen-soft" : "bg-go-soft")}>
                 {late.length
-                  ? <>{first} has <strong>{late.length}</strong> piece{late.length > 1 ? "s" : ""} of work past the due date. The teacher already knows.</>
-                  : <>{first} is on track. Nothing is overdue.</>}
-                {" "}{done} of {items.length} handed in this week.
+                  ? t(lang, "behind", { name: first ?? "", n: late.length })
+                  : t(lang, "onTrack", { name: first ?? "" })}
+                {" "}{t(lang, "handedIn", { done, total: items.length })}
               </p>
               <ul className="mt-4 divide-y divide-rule">
                 {items.map(({ w, a }) => (
                   <li key={w.id} className="py-2.5">
                     <p className="font-semibold">{a.subject}: {a.title}</p>
-                    <p className={cx("text-sm", w.state === "blocked" || w.state === "revision_requested" ? "text-pen" : "text-ink-2")}>{PLAIN[w.state]} · due {fmtDue(a.dueAt)}</p>
+                    <p className={cx("text-sm", w.state === "blocked" || w.state === "revision_requested" ? "text-pen" : "text-ink-2")}>{t(lang, w.state)} · {dueInWords(lang, a.dueAt, w.state === "completed" || w.state === "submitted")}</p>
                   </li>
                 ))}
               </ul>
@@ -110,7 +129,7 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
               return (
                 <div key={k.id} className="mt-2">
                   <p className="font-bold">{(HEADING[draft.locale] ?? HEADING.en!)(k.name.split(" ")[0]!)}</p>
-                  <p className="text-[15px]">Done: {items.filter((w) => w.state === "completed").length} · Waiting on teacher: {items.filter((w) => w.state === "submitted").length} · Still to do: {items.filter((w) => !["completed", "submitted"].includes(w.state)).length}</p>
+                  <p className="text-[15px]">{t(isLang(draft.locale) ? draft.locale : lang, "done")}: {items.filter((w) => w.state === "completed").length} · {t(isLang(draft.locale) ? draft.locale : lang, "waiting")}: {items.filter((w) => w.state === "submitted").length} · {t(isLang(draft.locale) ? draft.locale : lang, "todo")}: {items.filter((w) => !["completed", "submitted"].includes(w.state)).length}</p>
                 </div>
               );
             })}
