@@ -12,6 +12,7 @@ import { listDead, retryDead } from "./jobs/dlq";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import { MINUTE, QUARTER, runTick } from "./jobs/tick";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
+import { demoReset } from "./api/demo";
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
 // Owners: api/ = Backend, channels/ + jobs/ + live/ = Distributed Systems, AI calls via @hallpass/ai.
@@ -108,6 +109,9 @@ app.post("/ops/run", async (c) => {
   if (job === "checkins" || job === "all") out.checkins = await expireCheckins(c.env, now);
   return c.json(out);
 });
+
+// Demo school back to seed.sql (Backend's api/demo.ts): ops token only, dev and staging only.
+app.post("/ops/demo/reset", async (c) => c.json(await demoReset(c.req.raw, c.env, crypto.randomUUID())));
 
 // Discord server build and role sync without a slash command: POST /ops/discord/setup?guild=<id>[&school=<id>]
 app.post("/ops/discord/setup", async (c) => {
