@@ -1,10 +1,15 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+// Public pages: a minimal home with "Book a demo" (the full landing page is being designed separately,
+// see docs/landing-brief.md), sign in, school registration and invite redemption.
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { actions } from "../lib/store";
+import { ApiProblem, DEMO, api, mockRequest, useMutation } from "../lib/api";
+import { progress, signIn, whoAmI } from "../lib/remote";
+import { TurnstileClosed, useTurnstile } from "../ui/Turnstile";
 import { demoAccounts } from "../mocks/data";
-import type { Role } from "../mocks/types";
-import { HOME, Logo } from "../ui/Shell";
-import { Button, Card, Field, Input, LinkButton, Select, cx } from "../ui/kit";
+import type { Me, Role } from "../mocks/types";
+import { HOME, Logo, PERSONAS, PERSONA_PASSWORD } from "../ui/Shell";
+import { Button, Card, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
 
 const BOT = "hallpass_aibot";
 
@@ -23,124 +28,144 @@ function PublicFrame({ children, yellow }: { children: ReactNode; yellow?: boole
   );
 }
 
-function Bubble({ from, children, me }: { from: string; children: ReactNode; me?: boolean }) {
-  return (
-    <div className={cx("max-w-[85%] rounded-lg border-2 border-ink px-3 py-2 text-sm", me ? "ml-auto bg-white" : "bg-bus-soft")}>
-      <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">{from}</p>
-      {children}
+const asProblem = (e: unknown, fallback: string) => (e instanceof ApiProblem ? e : new ApiProblem(fallback, 0, "internal"));
+
+const ROLES = [["principal", "Principal"], ["coordinator", "Coordinator"], ["teacher", "Teacher"], ["it", "IT or office"], ["parent", "Parent"], ["other", "Something else"]] as const;
+
+function BookDemo() {
+  const [done, setDone] = useState(false);
+  const ts = useTurnstile();
+  const m = useMutation(async (idemKey: string, body: Record<string, string>) => {
+    if (DEMO) await mockRequest(() => undefined);
+    else await api("/api/demo-requests", { method: "POST", idemKey, body: { ...body, turnstileToken: ts.token } });
+  });
+  if (done) return (
+    <div role="status" className="rounded-lg border-2 border-ink bg-white p-6 shadow-slip">
+      <p className="font-display text-2xl font-black">Thanks. We'll call you within a school day.</p>
+      <p className="mt-2 text-ink-2">The demo takes 20 minutes. We'll show it on your own classes if you send a timetable.</p>
     </div>
+  );
+  return (
+    <form className="space-y-4 rounded-lg border-2 border-ink bg-white p-6 shadow-slip" onSubmit={async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+      if (await m.run(f)) setDone(true);
+    }}>
+      <h2 className="font-display text-2xl font-black">Book a 20-minute demo</h2>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Your name"><Input name="name" required maxLength={120} autoComplete="name" /></Field>
+        <Field label="School"><Input name="school" required minLength={2} maxLength={160} autoComplete="organization" /></Field>
+        <Field label="Your role"><Select name="role" defaultValue="principal">{ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
+        <Field label="Phone" hint="We call or WhatsApp, nothing else."><Input name="phone" type="tel" required pattern="^\+?[\d\s()-]{7,20}$" autoComplete="tel" placeholder="+91 98450 11223" /></Field>
+      </div>
+      <Field label="Email (optional)"><Input name="email" type="email" maxLength={200} autoComplete="email" /></Field>
+      {ts.widget}
+      {!ts.available && <TurnstileClosed />}
+      {m.error && <ProblemNotice compact problem={m.error} />}
+      <Button disabled={m.pending || !ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
+    </form>
   );
 }
 
 export function Landing() {
   return (
     <PublicFrame yellow>
-      <section className="mx-auto grid max-w-6xl gap-10 px-4 pt-6 pb-16 sm:px-8 lg:grid-cols-[1.15fr_1fr] lg:pt-12">
+      <main className="mx-auto grid max-w-6xl items-start gap-10 px-4 pt-8 pb-16 sm:px-8 lg:grid-cols-[1fr_1fr] lg:pt-16">
         <div>
-          <p className="font-mono text-xs uppercase tracking-[0.2em]">School operations, in the class group you already use</p>
-          <h1 className="mt-3 text-5xl leading-[0.95] font-black sm:text-7xl">Nobody slips<br />through the<br /><span className="bg-ink px-2 text-bus">hallway.</span></h1>
+          <h1 className="text-5xl leading-[0.95] font-black sm:text-6xl">Nobody slips through the hallway.</h1>
           <p className="mt-6 max-w-xl text-lg">
-            Hallpass sits in each class's Telegram group. It turns a forwarded brief into an assignment, tells a stuck student's teacher what they are stuck on,
-            and sends parents a plain-language note in their own language. A person approves anything that matters.
+            Hallpass is a school operations agent that lives in each class's Telegram group. It turns a forwarded brief into an assignment,
+            tells a teacher exactly what a stuck student is stuck on, and sends parents a short note in their own language. A person approves anything that matters.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            <LinkButton to="/register" tone="ink">Register your school</LinkButton>
-            <LinkButton to="/join" tone="ghost">I have an invite code</LinkButton>
-          </div>
+          <p className="mt-6 flex flex-wrap gap-4 text-sm font-semibold">
+            <Link to="/login" className="inline-flex min-h-11 items-center underline">Sign in</Link>
+            <Link to="/join" className="inline-flex min-h-11 items-center underline">I have an invite code</Link>
+            <Link to="/register" className="inline-flex min-h-11 items-center underline">Register a school</Link>
+          </p>
         </div>
-        <Card className="relative rotate-1 p-4 sm:p-5" as="div">
-          <p className="mb-3 flex items-center justify-between font-mono text-xs uppercase tracking-wider"><span>Hallpass 7-B · Fractions 4B</span><span className="text-ink-2">Telegram</span></p>
-          <div className="space-y-2">
-            <Bubble from="Diya" me>stuck on Q9, how do you add 2/3 and 3/4</Bubble>
-            <Bubble from="Hallpass">Is it finding the common bottom number, or adding once you have it?</Bubble>
-            <Bubble from="Diya" me>the common bottom number</Bubble>
-            <Bubble from="Hallpass">Got it. I've told Ms. Reddy exactly that. You won't get reminders while she looks at it.</Bubble>
-          </div>
-          <div className="mt-4 rounded-md border-2 border-dashed border-pen bg-pen-soft p-3 text-sm">
-            <p className="font-semibold text-pen">To Ms. Reddy</p>
-            Diya is stuck on Q9: finding a common denominator. 3 others in 7-B are stuck on the same question.
-          </div>
-        </Card>
-      </section>
-      <section className="border-t-2 border-ink bg-paper">
-        <div className="mx-auto grid max-w-6xl gap-4 px-4 py-14 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">
-          {[
-            ["Teachers", "Forward a PDF, check the fields it read against the quotes it read them from, answer its questions, approve. A live board shows who is stuck."],
-            ["Students", "One list of what is due this week across subjects. Hand in by photo, PDF, voice note or text. Say you're stuck and the nagging stops."],
-            ["Parents", "Only your own children. A short weekly note in English, Hindi, Kannada, Tamil, Marathi or Bengali, at a time you pick. Quiet mode for exams."],
-            ["Coordinators", "Where work is piling up, which teacher is where right now, who can cover a sick colleague, and why the agent did each thing it did."],
-          ].map(([h, b]) => (
-            <Card key={h} className="p-5" as="article">
-              <h2 className="text-xl font-extrabold">{h}</h2>
-              <p className="mt-2 text-ink-2">{b}</p>
-            </Card>
-          ))}
-        </div>
-        <div className="mx-auto max-w-6xl px-4 pb-16 sm:px-8">
-          <h2 className="text-2xl font-black">How it decides</h2>
-          <ol className="mt-4 grid gap-3 sm:grid-cols-3">
-            {[["The model proposes", "It reads the message or document and suggests an action with the exact quote it relied on."], ["Plain code authorizes", "Role and class checks run outside the model. A parent asking about someone else's child is refused."], ["A person approves", "Anything high-impact waits for one tap. Every step is logged under one trace id you can open."]].map(([h, b], i) => (
-              <li key={h} className="flex gap-3 rounded-lg border-2 border-ink bg-white p-4">
-                <span className="font-display text-3xl font-black text-pen">{i + 1}</span>
-                <span><strong className="block">{h}</strong><span className="text-ink-2">{b}</span></span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </section>
+        <BookDemo />
+      </main>
     </PublicFrame>
   );
 }
 
-function enter(role: Role, nav: ReturnType<typeof useNavigate>) {
-  const a = demoAccounts[role];
-  actions.signIn({ ...a, schoolId: "sch_greenfield", locale: "en" });
-  nav(HOME[role]);
+function useEnter() {
+  const nav = useNavigate();
+  return (me: Me) => { actions.signIn(me); nav(HOME[me.role]); };
 }
 
 export function Login() {
-  const nav = useNavigate();
-  const [err, setErr] = useState("");
+  const enter = useEnter();
+  // Already signed in (session cookie): skip the form.
+  useEffect(() => { if (!DEMO) void whoAmI().then((me) => me && enter(me), () => undefined); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const m = useMutation(async (_k: string, email: string, password: string) => {
+    if (DEMO) {
+      // Demo mode: the email's prefix picks the seeded person.
+      const role = (["admin", "teacher", "student", "guardian"] as Role[]).find((r) => email.startsWith(r));
+      if (!role) throw new ApiProblem("In demo mode, use one of the people below.", 401, "unauthenticated");
+      return enter({ ...demoAccounts[role], schoolId: "sch_greenfield", locale: "en" });
+    }
+    try { enter(await signIn(email, password)); }
+    catch (e) { throw (e as ApiProblem).status === 401 ? new ApiProblem("That email and password don't match. Check them, or ask your school for a new invite.", 401, "unauthenticated") : e; }
+  });
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const email = String(new FormData(e.currentTarget).get("email")).toLowerCase();
-    // shortcut: mock sign-in by email prefix until Better Auth routes exist.
-    const role = (["admin", "teacher", "student", "guardian"] as Role[]).find((r) => email.startsWith(r));
-    if (role) enter(role, nav); else setErr("We couldn't sign you in with that email and password. Try a demo account below.");
+    const f = new FormData(e.currentTarget);
+    void m.run(String(f.get("email")).trim().toLowerCase(), String(f.get("password")));
   };
+  const quick: [string, string, string][] = DEMO
+    ? [["admin", "Coordinator", "Meena Joshi"], ["teacher", "Teacher", "Anjali Rao, Science"], ["student", "Student", "Aarav Sharma, 7-B"], ["guardian", "Parent", "Neha Sharma"]]
+    : PERSONAS.map(([email, name, label]) => [email, name, label]);
   return (
     <PublicFrame>
       <div className="mx-auto max-w-md px-4 py-10">
         <h1 className="text-4xl font-black">Sign in</h1>
         <Card className="mt-6 p-5">
-          <form className="space-y-4" onSubmit={submit} noValidate>
+          <form className="space-y-4" onSubmit={submit}>
             <Field label="Email"><Input name="email" type="email" autoComplete="email" required /></Field>
-            <Field label="Password"><Input name="password" type="password" autoComplete="current-password" required /></Field>
-            {err && <p role="alert" className="rounded border-2 border-pen bg-pen-soft p-2 text-sm text-pen">{err}</p>}
-            <Button className="w-full">Sign in</Button>
+            <Field label="Password"><Input name="password" type="password" autoComplete="current-password" required minLength={DEMO ? 0 : 8} /></Field>
+            {m.error && <ProblemNotice compact problem={m.error} />}
+            <Button className="w-full" disabled={m.pending}>{m.pending ? "Signing in…" : "Sign in"}</Button>
           </form>
         </Card>
-        <section className="mt-8">
-          <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-ink-2">Demo school: Greenfield Public School</h2>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {([["admin", "Coordinator", "Meena Joshi"], ["teacher", "Teacher", "Anjali Rao, Science"], ["student", "Student", "Aarav Sharma, 7-B"], ["guardian", "Parent", "Neha Sharma"]] as const).map(([r, label, who]) => (
-              <button key={r} onClick={() => enter(r, nav)} className="rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft">
-                <span className="block font-bold">{label}</span><span className="text-sm text-ink-2">{who}</span>
-              </button>
-            ))}
-          </div>
-        </section>
+        {quick.length > 0 && (
+          <section className="mt-8">
+            <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-ink-2">{DEMO ? "Demo school, sample data" : "Dev only: seeded people"}</h2>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {quick.map(([key, label, who]) => (
+                <button key={key} disabled={m.pending} onClick={() => void m.run(key, DEMO ? "" : PERSONA_PASSWORD)} className="rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft disabled:opacity-50">
+                  <span className="block font-bold">{label}</span><span className="text-sm text-ink-2">{who}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </PublicFrame>
   );
 }
 
 export function Register() {
-  const nav = useNavigate();
+  const enter = useEnter();
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [school, setSchool] = useState("");
-  const [cls, setCls] = useState("7-B");
-  const code = `${(school || "SCH").replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase()}-${cls.replace(/[^A-Za-z0-9]/g, "")}-${String(Math.floor(Math.random() * 90) + 10)}`;
+  const [me, setMe] = useState<Me | null>(null);
+  const [joinCode, setJoinCode] = useState("");
+  const ts = useTurnstile();
+  const create = useMutation(async (idemKey: string, f: Record<string, string>) => {
+    if (DEMO) { await mockRequest(() => undefined); setMe({ ...demoAccounts.admin, schoolId: "sch_greenfield", locale: "en" }); return; }
+    await api("/api/register", { method: "POST", idemKey, body: { schoolName: f.schoolName, timezone: f.timezone, adminName: f.adminName, email: f.email, password: f.password, turnstileToken: ts.token } });
+    setMe(await whoAmI()); // the response set the session cookie
+  });
+  const addClass = useMutation(async (idemKey: string, grade: string, name: string) => {
+    if (DEMO) { await mockRequest(() => undefined); setJoinCode(`DEMO${name.replace(/\W/g, "")}`); return; }
+    // A retry after the class step failed reuses the grade it already made.
+    const p = progress.get(idemKey) ?? {};
+    progress.set(idemKey, p);
+    p.gradeId ??= (await api<{ id: string }>("/api/grades", { method: "POST", idemKey: `${idemKey}:grade`, body: { name: grade } })).id;
+    const c = await api<{ joinCode: string | null }>("/api/classes", { method: "POST", idemKey, body: { gradeId: p.gradeId, name } });
+    progress.delete(idemKey);
+    setJoinCode(c.joinCode ?? "");
+  });
   return (
     <PublicFrame>
       <div className="mx-auto max-w-xl px-4 py-10">
@@ -148,43 +173,42 @@ export function Register() {
         <h1 className="text-4xl font-black">{["Register your school", "Your first class", "Add Hallpass to the class group"][step - 1]}</h1>
         <Card className="mt-6 p-5">
           {step === 1 && (
-            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); setStep(2); }}>
-              <Field label="School name"><Input required value={school} onChange={(e) => setSchool(e.target.value)} placeholder="Greenfield Public School" /></Field>
+            <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); if (await create.run(Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>)) setStep(2); }}>
+              <Field label="School name"><Input name="schoolName" required minLength={2} maxLength={120} placeholder="Greenfield Public School" /></Field>
               <Field label="Timezone" hint="Quiet hours and reminders follow this clock.">
-                <Select defaultValue="Asia/Kolkata"><option>Asia/Kolkata</option><option>Asia/Dubai</option><option>Asia/Singapore</option><option>Europe/London</option></Select>
+                <Select name="timezone" defaultValue="Asia/Kolkata"><option>Asia/Kolkata</option><option>Asia/Dubai</option><option>Asia/Singapore</option><option>Europe/London</option></Select>
               </Field>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Your name"><Input required autoComplete="name" /></Field>
-                <Field label="Your role"><Select><option>Coordinator</option><option>Principal</option><option>Office admin</option></Select></Field>
-              </div>
-              <Field label="Work email"><Input type="email" required autoComplete="email" /></Field>
-              <Field label="Password" hint="At least 10 characters."><Input type="password" required minLength={10} autoComplete="new-password" /></Field>
-              <p className="text-sm text-ink-2">A quick bot check runs before we create the school.</p>
-              <Button className="w-full">Create school</Button>
+              <Field label="Your name"><Input name="adminName" required maxLength={120} autoComplete="name" /></Field>
+              <Field label="Work email"><Input name="email" type="email" required autoComplete="email" /></Field>
+              <Field label="Password" hint="At least 8 characters."><Input name="password" type="password" required minLength={8} autoComplete="new-password" /></Field>
+              {ts.widget}
+              {!ts.available && <TurnstileClosed />}
+              {create.error && <ProblemNotice compact problem={create.error} />}
+              <Button className="w-full" disabled={create.pending || !ts.available || !ts.ready}>{create.pending ? "Creating…" : "Create school"}</Button>
             </form>
           )}
           {step === 2 && (
-            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); setStep(3); }}>
+            <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); const f = new FormData(e.currentTarget); if (await addClass.run(String(f.get("grade")), String(f.get("name")))) setStep(3); }}>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Grade"><Input required defaultValue="Grade 7" /></Field>
-                <Field label="Class name"><Input required value={cls} onChange={(e) => setCls(e.target.value)} /></Field>
+                <Field label="Grade"><Input name="grade" required defaultValue="Grade 7" maxLength={60} /></Field>
+                <Field label="Class name"><Input name="name" required defaultValue="7-B" maxLength={30} /></Field>
               </div>
-              <p className="text-sm text-ink-2">You can import the full roster from a spreadsheet next; we'll show you any duplicate rows before anything is saved.</p>
-              <Button className="w-full">Create class</Button>
+              {addClass.error && <ProblemNotice compact problem={addClass.error} />}
+              <Button className="w-full" disabled={addClass.pending}>{addClass.pending ? "Creating…" : "Create class"}</Button>
             </form>
           )}
           {step === 3 && (
             <div className="space-y-4">
               <ol className="list-decimal space-y-2 pl-5">
                 <li>In Telegram, open the class group and add <strong>@{BOT}</strong>.</li>
-                <li>Make it an admin (it needs to delete misplaced submissions and create a topic per assignment).</li>
+                <li>Make it an admin (it removes misplaced submissions and opens a topic per assignment).</li>
                 <li>Send this in the group:</li>
               </ol>
               <div className="flex items-center justify-between gap-2 rounded-md border-2 border-ink bg-bus-soft p-3">
-                <code className="font-mono text-lg font-semibold">/link {code}</code>
-                <Button tone="ghost" className="tight px-3 py-1 text-sm" onClick={() => navigator.clipboard?.writeText(`/link ${code}`)}>Copy</Button>
+                <code className="font-mono text-lg font-semibold">/link {joinCode || "(code)"}</code>
+                <Button tone="ghost" className="tight px-3 py-1 text-sm" onClick={() => void navigator.clipboard?.writeText(`/link ${joinCode}`)}>Copy</Button>
               </div>
-              <Button className="w-full" onClick={() => enter("admin", nav)}>Go to the school pulse</Button>
+              <Button className="w-full" disabled={!me} onClick={() => me && enter(me)}>Go to the school pulse</Button>
             </div>
           )}
         </Card>
@@ -193,45 +217,53 @@ export function Register() {
   );
 }
 
-const ROLE_OF: Record<string, Role> = { S: "student", G: "guardian", T: "teacher" };
+/** Redeem on the web. Its own component so the bot check mounts with the form. */
+function RedeemForm({ clean }: { clean: string }) {
+  const enter = useEnter();
+  const ts = useTurnstile();
+  const m = useMutation(async (idemKey: string, f: Record<string, string>) => {
+    if (DEMO) { const role = ({ S: "student", G: "guardian", T: "teacher" } as Record<string, Role>)[clean[0]!] ?? "student"; return enter({ ...demoAccounts[role], schoolId: "sch_greenfield", locale: "en" }); }
+    await api("/api/redeem", { method: "POST", idemKey, body: { code: clean, name: f.name, email: f.email, password: f.password, turnstileToken: ts.token } });
+    const me = await whoAmI();
+    if (me) enter(me);
+  });
+  return (
+          <Card className="mt-4 p-5">
+            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void m.run(Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>); }}>
+              <h2 className="font-display text-xl font-black">Make your web account</h2>
+              <Field label="Your name"><Input name="name" required maxLength={120} autoComplete="name" /></Field>
+              <Field label="Email"><Input name="email" type="email" required autoComplete="email" /></Field>
+              <Field label="Password" hint="At least 8 characters."><Input name="password" type="password" required minLength={8} autoComplete="new-password" /></Field>
+              {ts.widget}
+              {!ts.available && <TurnstileClosed />}
+              {m.error && <ProblemNotice compact problem={m.error} />}
+              <Button className="w-full" disabled={m.pending || !ts.available || !ts.ready}>{m.pending ? "Joining…" : "Join"}</Button>
+            </form>
+          </Card>
+  );
+}
+
 export function Join() {
-  const nav = useNavigate();
   const [params] = useSearchParams();
   const [code, setCode] = useState(params.get("code") ?? "");
-  const [checked, setChecked] = useState<null | { role: Role; who: string }>(null);
-  const [err, setErr] = useState("");
-  const check = (e: FormEvent) => {
-    e.preventDefault();
-    const c = code.trim().toUpperCase();
-    // shortcut: format check only; Backend verifies the hashed code, expiry and single use.
-    if (!/^[SGT]-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(c)) { setChecked(null); setErr("That code doesn't look right. It's three parts, like G-7K2P-Q9XD, on the note your school sent."); return; }
-    setErr("");
-    const role = ROLE_OF[c[0]!]!;
-    setChecked({ role, who: role === "guardian" ? "Parent of Aarav Sharma (7-B)" : role === "student" ? "Aarav Sharma, 7-B" : "Teacher at Greenfield Public School" });
-  };
+  const [web, setWeb] = useState(false);
+  const clean = code.trim().toUpperCase();
+  const valid = clean.length >= 6 && clean.length <= 16;
   return (
     <PublicFrame>
       <div className="mx-auto max-w-md px-4 py-10">
         <h1 className="text-4xl font-black">Join with a code</h1>
         <p className="mt-2 text-ink-2">Your school or teacher sent you a code. It works once and expires after 3 days.</p>
         <Card className="mt-6 p-5">
-          <form className="space-y-4" onSubmit={check}>
-            <Field label="Invite code"><Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="G-7K2P-Q9XD" autoCapitalize="characters" spellCheck={false} className="font-mono text-lg tracking-widest uppercase" aria-invalid={!!err} /></Field>
-            {err && <p role="alert" className="text-sm text-pen">{err}</p>}
-            <Button className="w-full">Check code</Button>
-          </form>
+          <Field label="Invite code"><Input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" spellCheck={false} className="font-mono text-lg tracking-widest uppercase" aria-invalid={!!code && !valid} /></Field>
+          {code && !valid && <p role="alert" className="mt-2 text-sm text-pen">That code looks too short or too long. Copy it exactly from the message your school sent.</p>}
+          <div className="mt-4 grid gap-2">
+            <a aria-disabled={!valid} className={cx("inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-ink px-4 py-2 font-semibold text-paper", !valid && "pointer-events-none opacity-50")} href={`https://t.me/${BOT}?start=${encodeURIComponent(clean)}`} target="_blank" rel="noreferrer">Open in Telegram</a>
+            <Button tone="ghost" disabled={!valid} onClick={() => setWeb(true)}>Use the website instead</Button>
+          </div>
+          <p className="mt-3 text-sm text-ink-2">Most families use Telegram: reminders and the weekly note come there.</p>
         </Card>
-        {checked && (
-          <Card className="mt-4 bg-bus-soft p-5">
-            <p className="font-mono text-xs uppercase tracking-wider text-ink-2">This code is for</p>
-            <p className="text-xl font-extrabold">{checked.who}</p>
-            <p className="mt-3 text-sm">Most families use Telegram: reminders and the weekly note come there. You can also use this website.</p>
-            <div className="mt-4 grid gap-2">
-              <a className="inline-flex items-center justify-center rounded-md border-2 border-ink bg-ink px-4 py-2 font-semibold text-paper" href={`https://t.me/${BOT}?start=${encodeURIComponent(code.trim().toUpperCase())}`} target="_blank" rel="noreferrer">Open in Telegram</a>
-              <Button tone="ghost" onClick={() => enter(checked.role, nav)}>Continue on the web</Button>
-            </div>
-          </Card>
-        )}
+        {web && valid && <RedeemForm clean={clean} />}
       </div>
     </PublicFrame>
   );
@@ -243,7 +275,7 @@ export function NotFound() {
       <div className="mx-auto max-w-md px-4 py-16 text-center">
         <p className="font-display text-7xl font-black text-pen">404</p>
         <h1 className="mt-2 text-2xl font-black">This hallway goes nowhere</h1>
-        <LinkButton to="/" className="mt-6">Back to the start</LinkButton>
+        <Link to="/" className="mt-6 inline-flex min-h-11 items-center underline">Back to the start</Link>
       </div>
     </PublicFrame>
   );
