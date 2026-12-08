@@ -58,6 +58,13 @@ export type CreateInviteReq =
   | { role: "guardian"; studentId: string };
 export type CreateInviteRes = { code: string; expiresAt: string; telegramLink: string | null };
 
+export type ReminderSettings = {
+  quietStart: string; quietEnd: string; telegramReminders: boolean;
+  ladder: { firstNudgeH: number; secondNudgeH: number; guardianOverdueH: number; guardianBlockedH: number; guardian: boolean };
+};
+export type ReminderPolicyInput = ReminderSettings & { baseVersion: number };
+export type ReminderPolicy = ReminderSettings & { version: number; createdAt: string | null };
+
 // ---------- school structure ----------
 export type Grade = { id: string; name: string };
 // GET /api/grades -> Grade[] ; POST /api/grades { name } -> Grade
