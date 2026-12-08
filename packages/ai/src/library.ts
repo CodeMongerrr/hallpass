@@ -33,6 +33,7 @@ const TOP_K = 6; // sections sent to the model
 const MAX_SECTION_CHARS = 3200;
 
 // ---------- keyword retrieval (BM25 over sections) ----------
+// shortcut: keywords only; switch to EMBED_MODEL vectors (as doubts use since #114) when real questions miss sections worded differently.
 const STOP = new Set("a an and are as at be by can do does for from has have how i if in is it its may me my of on or our should so that the their them there they this to was we what when where which who will with you your".split(" "));
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|ed|es|s)$/u, "") : w);
 export function terms(text: string): string[] {
@@ -76,15 +77,18 @@ const Out = z.object({
   answer: z.string().max(700),
   citations: z.array(z.object({ ref: z.string().max(10), quote: z.string().max(400) })).max(4),
 });
-const digits = (s: string) => (asciiDigits(normalize(s)).match(/\d+/g) ?? []).map((d) => String(Number(d)));
-const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|in|ly|org|net|io|me|co|gl|link|xyz|app|site|info|edu)\b(?:\/\S*)?/giu;
+// whole number tokens: "1,50,000" is 150000, "10:30" and "15/03/2025" stay one token each, so a stray digit can't vouch for them
+const digits = (s: string) => (asciiDigits(normalize(s)).match(/\d+(?:[,.:\/-]\d+)*/g) ?? []).map((t) => t.replace(/,/g, "").split(/[.:\/-]/).map((d) => String(Number(d))).join(":"));
+const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,24}\b(?:\/\S*)?/giu;
 const squash = (s: string) => normalize(s).toLowerCase().replace(/[*_`#>|]/g, "").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
 
 export async function answerFromLibrary(
   client: ModelClient, q: { question: string; sections: LibrarySection[] },
   meta: { correlationId: string; schoolId?: string },
 ): Promise<LibraryAnswer> {
-  const usable = q.sections.filter((s) => !detectInjection(s.text).length);
+  // strong flags only: weak ones ("act as", "send ... phone numbers") also match ordinary policy wording
+  const instructs = (t: string) => detectInjection(t).some((f) => f.strong);
+  const usable = q.sections.filter((s) => !instructs(`${s.title}\n${s.heading}\n${s.text}`));
   const withheld = rankSections(q.question, q.sections.filter((s) => !usable.includes(s))).length; // only ones that matched
   const base = { promptVersion: LIBRARY.version, model: "none", withheld };
   const ranked = rankSections(q.question, usable);
@@ -115,30 +119,30 @@ export async function answerFromLibrary(
   const cited = out.citations.flatMap((c) => {
     const s = byLabel.get(c.ref.trim().toUpperCase());
     const quote = c.quote.trim();
-    if (!s || quote.split(/\s+/).length < 4 || !squash(s.text).includes(squash(quote))) return [];
+    if (!s || squash(quote).split(" ").length < 4 || !squash(s.text).includes(squash(quote))) return []; // count words left after squashing: "* * * *" is none
     const key = `${s.ref}|${squash(quote)}`;
     if (seen.has(key)) return [];
     seen.add(key);
     return [{ s, quote }];
   });
   // the R labels and version numbers are ours, not the asker's: "(R1, version 1)" is dropped from what they read
-  const answer = out.answer.replace(/\s*\((?:R\d+|version \d+)(?:,\s*(?:R\d+|version \d+))*\)/gi, "").replace(/\s+([.,;])/g, "$1").trim();
+  const answer = out.answer.replace(/\s*[(\[](?:R\d+|version \d+)(?:,\s*(?:R\d+|version \d+))*[)\]]/gi, "").replace(/\s+([.,;])/g, "$1").trim();
   const citations = cited.map(({ s, quote }) => ({ ref: s.ref, quote }));
   const fromCited = () => [...new Map(cited.map(({ s }) => [s.ref, { ref: s.ref, text: excerpt(s.text, q.question) }])).values()];
-  const citedText = squash(cited.map(({ s }) => s.text).join(" "));
+  const citedLinks = new Set((cited.map(({ s }) => s.text).join(" ").match(LINK) ?? []).map(squash));
 
   if (out.status === "not_found") return { ...base, model, status: "not_found", answer: NOT_IN_DOCUMENTS, citations: [], excerpts: closest(2), reason: "model_not_found" };
   // an instruction never reaches the asker, and a link only if a cited section has it word for word
   const links = answer.match(LINK) ?? [];
-  if (!answer || detectInjection(answer).length || links.some((l) => !citedText.includes(squash(l)))) {
+  if (!answer || instructs(answer) || links.some((l) => !citedLinks.has(squash(l)))) {
     return { ...base, model, status: "excerpts_only", answer: UNVERIFIED, citations: [], excerpts: closest(3), reason: "unsafe" };
   }
   const docs = new Set(cited.map(({ s }) => s.docKey));
   const enough = out.status === "conflict" ? docs.size >= 2 : cited.length >= 1;
   // every number, date or time in the answer must be in a section it cites (digits only: "one says" is not a number)
   const have = new Set(cited.flatMap(({ s }) => digits(s.text)));
-  const invented = enough ? digits(answer.replace(/\bR\d+\b|\bversion \d+\b/gi, "")).filter((d) => !have.has(d)) : [];
-  if (!enough || invented.length) {
+  const invented = enough ? digits(answer).filter((d) => !have.has(d)) : [];
+  if (!enough || invented.length || /\bR\d+\b/.test(answer)) {
     return { ...base, model, status: "excerpts_only", answer: UNVERIFIED, citations: [], excerpts: cited.length ? fromCited() : closest(3), reason: "unverified" };
   }
   return { ...base, model, status: out.status, answer, citations, excerpts: out.status === "conflict" ? fromCited() : [] };

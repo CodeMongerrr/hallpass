@@ -175,7 +175,7 @@ export function OpsHeader() {
   return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/activity", "Activity"], ["/admin/operations/tracker", "Staff map"]]} label="Operations sections" /></>;
 }
 function SettingsHeader() {
-  return <PageHeader title="Settings" />; // tabs come with a second settings page
+  return <><PageHeader title="Settings" /><Tabs items={[["/admin/settings", "Policy"], ["/admin/settings/library", "Library"]]} label="Settings sections" /></>;
 }
 
 export function AdminOperations() {

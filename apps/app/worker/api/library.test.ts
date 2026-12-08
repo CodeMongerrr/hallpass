@@ -102,10 +102,27 @@ describe("school document library (#80)", () => {
     await expect(lib(actors.teacher).publish(e.id, extract)).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it("never lets a library entry open a document its creator couldn't read directly", async () => {
+    const other = await as(db, actors.teacher8a, { files: env.files }).uploadDocument("c8a", { bytes: new TextEncoder().encode("%PDF-1.7 8a only").buffer as ArrayBuffer });
+    await expect(lib(actors.teacher).create({ documentId: other.id, title: "x", kind: "material", audience: "class", classId: "c7b" })).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
   it("gives the closest passages, not an error, when the model is unavailable", async () => {
     const a = await lib(actors.guardian).ask("When can parents receive reminders?", (q) => answerFromLibrary(fakeClient(() => { throw new Error("down"); }), q, { correlationId: "c" }));
     expect(a.status).toBe("excerpts_only");
     expect(a.excerpts[0]).toMatchObject({ entryId: v2, heading: "Reminders" });
     expect(a.excerpts[0]!.text).toContain("8 am and 8 pm");
+  });
+  it("keeps a new version's readers, and never lets an older draft replace a newer published version", async () => {
+    const series = (await lib(actors.admin).list()).find((d) => d.id === v2)!.seriesId;
+    const upload = async (txt: string) => (await as(db, actors.admin, { files: env.files }).uploadDocument("c7b", { bytes: new TextEncoder().encode(`%PDF-1.7 ${txt}`).buffer as ArrayBuffer })).id;
+    await expect(lib(actors.admin).create({ documentId: await upload("v-staff"), title: "x", kind: "policy", audience: "staff", seriesId: series })).rejects.toThrow(/keeps the document's audience/);
+    const d3 = await lib(actors.admin).create({ documentId: await upload("v3"), title: "Family communication policy", kind: "policy", audience: "school", seriesId: series });
+    const d4 = await lib(actors.admin).create({ documentId: await upload("v4"), title: "Family communication policy", kind: "policy", audience: "school", seriesId: series });
+    expect([d3.version, d4.version]).toEqual([3, 4]);
+    const extract = (id: string) => as(db, actors.admin, { files: env.files }).extractDocument(id, async () => "# Reminders\nUpdated text.");
+    await lib(actors.admin).publish(d4.id, extract);
+    await expect(lib(actors.admin).publish(d3.id, extract)).rejects.toThrow(/version 4 is already published/);
+    expect((await lib(actors.guardian).list()).filter((d) => d.seriesId === series).map((d) => d.version)).toEqual([4]);
   });
 });

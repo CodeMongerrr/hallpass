@@ -442,7 +442,9 @@ api.post("/library/:id/publish", async (c) => {
 api.get("/library/:id/sections/:sectionId", async (c) => c.json(await lib(c).section(param(c, "id"), z.coerce.number().int().min(0).max(10_000).parse(c.req.param("sectionId")))));
 api.get("/library/:id/file", async (c) => {
   const f = await lib(c).file(param(c, "id"));
-  return new Response(f.body, { headers: { "content-type": f.mime, "content-disposition": `attachment; filename="${f.name.replace(/[^\w .-]/g, "_").slice(0, 100)}"`, "x-content-type-options": "nosniff" } });
+  const ext = ({ "application/pdf": ".pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "text/plain": ".txt", "text/markdown": ".md" } as Record<string, string>)[f.mime] ?? "";
+  const name = f.name.slice(0, 100) + ext; // an ASCII fallback, and the real (possibly Hindi) title for browsers that read filename*
+  return new Response(f.body, { headers: { "content-type": f.mime, "content-disposition": `attachment; filename="${name.replace(/[^\w .-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`, "x-content-type-options": "nosniff" } });
 });
 api.post("/library/ask", async (c) => {
   await limit(c, "library"); // each question may run the model

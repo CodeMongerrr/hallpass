@@ -2,7 +2,7 @@
 // an audience: staff, the whole school (students and families included), or one class. Answers search only published
 // entries the asker may see, and cite sections they can open. Drafts and superseded versions are never searched;
 // staff who manage an entry can still read them, labelled. Every query is pinned to the actor's school.
-import { and, desc, eq, inArray, max, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, max, ne } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, can, type Actor } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
@@ -76,10 +76,15 @@ export function library(db: DB, actor: Actor, ctx: Ctx) {
       if (!canManage(r.audience, r.classId ?? null)) await deny("library.create", null, actor.role === "admin" ? "not_your_class" : "role_lacks_action");
       const doc = await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.id, r.documentId)) });
       if (!doc) throw new NotFoundError("document");
+      // the same rule as reading the document directly: its uploader, or staff who may create work for its class
+      if (doc.uploadedBy !== actor.userId && !can(actor, "assignment.create", { schoolId: S, classId: doc.ownerKind === "class" ? doc.ownerId : undefined }).allow)
+        await deny("library.create", null, "document_not_readable");
       let seriesId: string = uid(), version = 1;
       if (r.seriesId) {
         const prev = await db.query.libraryDocs.findFirst({ where: and(eq(t.libraryDocs.schoolId, S), eq(t.libraryDocs.seriesId, r.seriesId)), orderBy: desc(t.libraryDocs.version) });
         if (!prev || !canManage(prev.audience, prev.classId)) throw new NotFoundError("series");
+        // a new version keeps its readers: otherwise publishing it would take the document away from them
+        if (prev.audience !== r.audience || prev.classId !== (r.classId ?? null)) throw new ValidationError("a new version keeps the document's audience and class");
         seriesId = prev.seriesId;
         version = ((await db.select({ v: max(t.libraryDocs.version) }).from(t.libraryDocs).where(eq(t.libraryDocs.seriesId, seriesId)))[0]?.v ?? 0) + 1;
       }
@@ -100,13 +105,15 @@ export function library(db: DB, actor: Actor, ctx: Ctx) {
       const r = await get(id, "library.publish");
       if (!canManage(r.audience, r.classId)) await deny("library.publish", id, "role_lacks_action");
       if (r.state !== "draft") throw new ConflictError(`entry is ${r.state}`);
+      const newer = await db.query.libraryDocs.findFirst({ where: and(eq(t.libraryDocs.schoolId, S), eq(t.libraryDocs.seriesId, r.seriesId), eq(t.libraryDocs.state, "published"), gt(t.libraryDocs.version, r.version)) });
+      if (newer) throw new ConflictError(`version ${newer.version} is already published`);
       await extract(r.documentId);
       const x = await extractOf(r.documentId);
       if (!x) throw new ConflictError("document not read yet");
       const at = now();
       const res = await db.batch([
         db.update(t.libraryDocs).set({ state: "published", publishedBy: actor.userId, publishedAt: at }).where(and(eq(t.libraryDocs.id, id), eq(t.libraryDocs.state, "draft"))),
-        db.update(t.libraryDocs).set({ state: "superseded" }).where(and(eq(t.libraryDocs.schoolId, S), eq(t.libraryDocs.seriesId, r.seriesId), eq(t.libraryDocs.state, "published"), ne(t.libraryDocs.id, id))),
+        db.update(t.libraryDocs).set({ state: "superseded" }).where(and(eq(t.libraryDocs.schoolId, S), eq(t.libraryDocs.seriesId, r.seriesId), eq(t.libraryDocs.state, "published"), ne(t.libraryDocs.id, id), lt(t.libraryDocs.version, r.version))),
         audit("library.publish", id, "ok", { version: r.version, audience: r.audience, sections: x.sections.length }),
       ] as unknown as Batch);
       if (!changed(res[0])) throw new ConflictError("entry changed, reload");
@@ -144,7 +151,8 @@ export function library(db: DB, actor: Actor, ctx: Ctx) {
     async ask(question: string, answer: (q: { question: string; sections: LibrarySection[] }) => Promise<LibraryAnswer>): Promise<T.LibraryAnswerRes> {
       const rows = await db.query.libraryDocs.findMany({ where: and(eq(t.libraryDocs.schoolId, S), eq(t.libraryDocs.state, "published")), orderBy: desc(t.libraryDocs.publishedAt) });
       const visible: Row[] = [];
-      for (const r of rows) if (visible.length < MAX_DOCS && (await canSee(r))) visible.push(r);
+      let skipped = 0; // visible but past MAX_DOCS: an answer of "not found" must not claim they were searched
+      for (const r of rows) if (await canSee(r)) { if (visible.length < MAX_DOCS) visible.push(r); else skipped++; }
       const byId = new Map(visible.map((r) => [r.id, r]));
       const sections: LibrarySection[] = [];
       const headings = new Map<string, string>();
@@ -156,12 +164,13 @@ export function library(db: DB, actor: Actor, ctx: Ctx) {
         }
       }
       const a = await answer({ question, sections });
+      if (skipped && a.status === "not_found") a.answer = `I couldn't find that in the school's ${MAX_DOCS} newest documents. ${skipped} older ${skipped === 1 ? "one wasn't" : "ones weren't"} searched; check the library list.`;
       const source = (ref: string) => {
         const [entryId, sid] = ref.split(":");
         const r = byId.get(entryId!)!;
         return { entryId: r.id, title: r.title, version: r.version, kind: r.kind, sectionId: Number(sid), heading: headings.get(ref) ?? "" };
       };
-      await audit("library.ask", null, "ok", { status: a.status, reason: a.reason ?? null, documents: visible.length, cited: a.citations.length, withheld: a.withheld });
+      await audit("library.ask", null, "ok", { status: a.status, reason: a.reason ?? null, documents: visible.length, skipped, cited: a.citations.length, withheld: a.withheld });
       return {
         status: a.status, answer: a.answer,
         citations: a.citations.map((c) => ({ ...source(c.ref), quote: c.quote })),

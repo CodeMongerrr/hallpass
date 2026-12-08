@@ -16,5 +16,6 @@ export const promptsFor = (flag?: string | null): PromptSet => SETS[flag ?? ""] 
 export function dataBlock(label: string, text: string): string {
   const nonce = crypto.randomUUID().slice(0, 8);
   const clean = text.replace(/<\s*\/?\s*data\b[^>]*>/gi, "[tag removed]");
-  return `<data label="${label}" id="${nonce}">\n${clean}\n</data id="${nonce}">`;
+  // the label is an attribute: a quote or bracket in it (a document heading, say) must not close the tag
+  return `<data label="${label.replace(/["<>]/g, "'")}" id="${nonce}">\n${clean}\n</data id="${nonce}">`;
 }
