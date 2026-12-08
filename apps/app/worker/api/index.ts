@@ -257,7 +257,9 @@ api.get("/trace/:correlationId/why", async (c) => {
     .explainTrace(events, { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, timezone });
   return c.json({ text: why.text, source: why.source, decidingEventId: decidingEvent(events)?.id ?? null } satisfies T.TraceWhy);
 });
-api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100 })));
+// before: ISO time; returns events older than it, newest first, for "Load older".
+api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100,
+  before: z.string().datetime().optional().parse(c.req.query("before")) })));
 
 // ---------- tracker ----------
 const building = z.object({ name: z.string().trim().min(1).max(80), lat: z.number().min(-90).max(90).nullable().optional(), lng: z.number().min(-180).max(180).nullable().optional() });

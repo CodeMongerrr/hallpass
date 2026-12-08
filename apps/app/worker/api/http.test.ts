@@ -269,3 +269,20 @@ describe("parent language and translations", SLOW, () => {
   });
 });
 
+
+describe("activity paging", { timeout: 45_000 }, () => {
+  it("returns only events older than before, and rejects a bad time", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    for (const title of ["One", "Two", "Three"]) {
+      await call("/assignments", { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ classId: "cls_7b", title, instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" }) });
+      await new Promise((r) => setTimeout(r, 5)); // distinct timestamps
+    }
+    const admin = await signIn("admin@hallpass.test");
+    const all = (await (await call("/audit?limit=500", { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(all.length).toBeGreaterThan(1);
+    const cut = all[Math.floor(all.length / 2)]!.at;
+    const older = (await (await call(`/audit?limit=500&before=${encodeURIComponent(cut)}`, { headers: { cookie: admin } })).json()) as { at: string }[];
+    expect(older.every((e) => e.at < cut)).toBe(true);
+    expect((await call("/audit?before=yesterday", { headers: { cookie: admin } })).status).toBe(400);
+  });
+});

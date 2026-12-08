@@ -7,7 +7,7 @@ import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
 
@@ -167,7 +167,7 @@ function PeopleHeader() {
   return <><PageHeader title="People" /><Tabs items={[["/admin/people", "Classes and invites"], ["/admin/people/roster", "Roster import", conflicts]]} /></>;
 }
 export function OpsHeader() {
-  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/activity", "Activity"], ["/admin/operations/tracker", "Staff map"]]} /></>;
+  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/activity", "Activity"], ["/admin/operations/tracker", "Staff map"]]} label="Operations sections" /></>;
 }
 function SettingsHeader() {
   return <PageHeader title="Settings" />; // tabs come with a second settings page
@@ -206,7 +206,7 @@ export function AdminAcademics() {
               {rows.map(({ a, overdue, stuck, toMark, total }) => (
                 <tr key={a.id}>
                   <td className="px-3 py-2 font-display font-extrabold">{s.classes.find((c) => c.id === a.classId)?.name}</td>
-                  <td className="px-3 py-2"><span className="block text-ink-2">{a.subject}</span>{a.title} <span className="text-ink-2">· {total} students</span></td>
+                  <td className="px-3 py-2"><span className="block text-ink-2">{a.subject}</span>{a.title} <span className="text-ink-2">· {total} {total === 1 ? "student" : "students"}</span></td>
                   <td className="px-3 py-2 whitespace-nowrap">{fmtDue(a.dueAt)}</td>
                   <td className={cx("px-3 py-2 tabular-nums", overdue > 0 && "font-bold text-pen")}>{overdue}</td>
                   <td className={cx("px-3 py-2 tabular-nums", stuck > 0 && "font-bold text-pen")}>{stuck}</td>
@@ -394,7 +394,7 @@ export function AdminClasses() {
               </div>
               {c.joinCode && <p className="mt-3 text-sm">Join code for the group: <code className="rounded bg-paper px-1.5 py-0.5 font-mono font-semibold">/link {c.joinCode}</code></p>}
               <div className="mt-3">
-                <div className="flex justify-between text-sm"><span>{c.linkedCount} of {c.studentCount} students reachable</span><span className="font-semibold tabular-nums">{pct}%</span></div>
+                <div className="flex justify-between text-sm"><span>{c.linkedCount} of {plural(c.studentCount, "student")} reachable</span><span className="font-semibold tabular-nums">{pct}%</span></div>
                 <div className="mt-1 h-3 overflow-hidden rounded-full border-2 border-ink bg-white"><div className={cx("h-full", pct < 50 ? "bg-pen" : "bg-go")} style={{ width: `${pct}%` }} /></div>
               </div>
               <p className="mt-3 flex -space-x-2">{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id); return t && <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
@@ -474,7 +474,7 @@ function RosterReview() {
 const policyDiff = (a: Policy, b: Policy) => {
   const out: string[] = [];
   if (a.quietStart !== b.quietStart || a.quietEnd !== b.quietEnd) out.push(`Quiet hours ${b.quietStart}–${b.quietEnd} → ${a.quietStart}–${a.quietEnd}`);
-  if (JSON.stringify(a.ladder) !== JSON.stringify(b.ladder)) out.push(`Reminder ladder: ${b.ladder.length} → ${a.ladder.length} steps`);
+  if (JSON.stringify(a.ladder) !== JSON.stringify(b.ladder)) out.push(`Reminder ladder: ${b.ladder.length} → ${plural(a.ladder.length, "step")}`);
   for (const k of Object.keys(a.approvals) as (keyof Policy["approvals"])[]) if (a.approvals[k] !== b.approvals[k]) out.push(`Approval for ${k}: ${b.approvals[k] ? "on" : "off"} → ${a.approvals[k] ? "on" : "off"}`);
   if (a.guardianGrades !== b.guardianGrades) out.push(`Parents see grades: ${a.guardianGrades ? "yes" : "no"}`);
   return out;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeActivity } from "./activity";
+import { describeActivity, statusOf, workflowOf } from "./activity";
 
 describe("Activity descriptions", () => {
   it("describes roster changes and counts in the school's terms", () => {
@@ -27,5 +27,15 @@ describe("Activity descriptions", () => {
       actorKind: "system", actorName: "admin", action: "toString", outcome: "failed",
       detail: { reason: "constructor", debug: "sensitive" },
     })).toEqual({ sentence: "Hallpass couldn’t complete an action.", note: undefined });
+  });
+
+  it("names workflows and explicit statuses", () => {
+    expect(workflowOf("reminder.deferred")).toBe("reminders");
+    expect(workflowOf("document.upload")).toBe("briefs");
+    expect(workflowOf("toString")).toBe("other");
+    expect(statusOf({ action: "reminder.deferred", outcome: "skipped" }).label).toBe("Delayed");
+    expect(statusOf({ action: "reminder.sweep", outcome: "skipped" }).label).toBe("No action needed");
+    expect(statusOf({ action: "assignment.create", outcome: "ok" }).label).toBe("Waiting for review");
+    expect(statusOf({ action: "assignment.create", outcome: "denied" }).label).toBe("Blocked");
   });
 });

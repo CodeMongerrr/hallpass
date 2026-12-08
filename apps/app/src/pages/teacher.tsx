@@ -10,7 +10,7 @@ import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
-import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue, plural } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const meId = (s: State) => s.me?.userId ?? "t_rao";
@@ -232,7 +232,10 @@ export function TeacherNew() {
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
   const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
   const [title, setTitle] = useState("");
-  const [subject, setSubject] = useState<string>("Science");
+  // The teacher's own subjects come first and the first is the default (a Maths teacher shouldn't start on Science).
+  const mine = s.teachers.find((t) => t.id === s.me?.userId)?.subjects ?? [];
+  const subjects = [...new Set([...mine, ...SUBJECTS])];
+  const [subject, setSubject] = useState<string>(subjects[0] ?? "Other");
   const [instructions, setInstructions] = useState("");
   const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   return (
@@ -242,7 +245,7 @@ export function TeacherNew() {
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-            <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{SUBJECTS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
+            <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{subjects.map((x) => <option key={x}>{x}</option>)}</Select></Field>
           </div>
           <Field label="Title"><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Food chains poster" /></Field>
           <Field label="What students should do" hint="Students see this in Telegram, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
@@ -427,7 +430,7 @@ export function TeacherOverview() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {(() => {
           const open = s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length;
-          return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${open} doubts · ${stuck} stuck`} />;
+          return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${plural(open, "doubt")} · ${stuck} stuck`} />;
         })()}
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
         {(() => {
@@ -472,7 +475,7 @@ export function TeacherClasses() {
                 <Link to={`/teacher/classes/${c.id}`} className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft">
                   <span className="block text-sm text-ink-2">{c.grade}</span>
                   <span className="block font-display text-3xl font-black">{c.name}</span>
-                  <span className="mt-2 block text-sm">{c.studentCount} students · {live.length} live assignments{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
+                  <span className="mt-2 block text-sm">{plural(c.studentCount, "student")} · {live.length} live assignments{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
                 </Link>
               </li>
             );
