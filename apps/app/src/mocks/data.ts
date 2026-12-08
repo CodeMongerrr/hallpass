@@ -250,7 +250,7 @@ export const coverNeeds: CoverNeed[] = timetable.filter((s) => s.teacherId === "
 
 export const demoAccounts = {
   admin: { userId: "u_meena", name: "Meena Joshi", role: "admin" as const },
-  coordinator: { userId: "u_iyer", name: "Ravi Iyer", role: "coordinator" as const },
+  coordinator: { userId: "u_priya", name: "Priya Nair", role: "coordinator" as const, classIds: ["c_7a", "c_7b"] },
   teacher: { userId: "t_rao", name: "Anjali Rao", role: "teacher" as const },
   student: { userId: "s_0", name: "Aarav Sharma", role: "student" as const },
   guardian: { userId: "g_sharma", name: "Neha Sharma", role: "guardian" as const },

@@ -1,8 +1,10 @@
 // Mock API types. Shapes follow packages/db schema and packages/core contracts.
 // shortcut: hand-written until Backend publishes apps/app/worker/api/types.ts; swap imports then.
-import type { Role, WorkState } from "@hallpass/core";
+import type { Role as CoreRole, WorkState } from "@hallpass/core";
 
-export type { Role, WorkState };
+// "coordinator" arrives in core with the Phase 1 contracts (PR #23); the union is harmless once it does.
+export type Role = CoreRole | "coordinator";
+export type { WorkState };
 
 export type Me = { userId: string; schoolId: string; role: Role; name: string; locale: string; email?: string; schoolName?: string; timezone?: string; dutyStart?: string; dutyEnd?: string; classIds?: string[]; studentId?: string; childIds?: string[] };
 

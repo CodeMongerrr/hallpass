@@ -7,7 +7,8 @@ import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Tracker } from "./tracker";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -147,7 +148,7 @@ function FailedDeliveries() {
               <details className="text-sm text-ink-2"><summary className="tight inline-flex min-h-11 cursor-pointer items-center">What the platform said</summary><code className="font-mono break-all">{d.error}</code></details>
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
                 <span>{d.kind === "outbox" ? "Outgoing message" : "Incoming message"} · {d.attempts} tries · {ago(Date.parse(d.at))}</span>
-                <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/audit/${d.correlationId}`}>{d.correlationId}</Link>
+                <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/operations/audit/${d.correlationId}`}>{d.correlationId}</Link>
                 <button type="button" className="min-h-11 px-1 underline" onClick={() => void navigator.clipboard?.writeText(d.correlationId)}>Copy id</button>
               </p>
             </div>
@@ -156,6 +157,65 @@ function FailedDeliveries() {
         ))}
       </ul>
     </Card>
+  );
+}
+
+// ---------- navigation: Overview · People · Academics · Operations · Settings (plan section 3) ----------
+function PeopleHeader() {
+  const conflicts = useStore().rosterImport.conflicts.filter((c) => !c.resolution).length;
+  return <><PageHeader title="People" /><Tabs items={[["/admin/people", "Classes and invites"], ["/admin/people/roster", "Roster import", conflicts]]} /></>;
+}
+function OpsHeader() {
+  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/audit", "Audit"], ["/admin/operations/tracker", "Staff map"]]} /></>;
+}
+function SettingsHeader() {
+  return <><PageHeader title="Settings" /><Tabs items={[["/admin/settings", "Policy"]]} /></>;
+}
+
+export function AdminOperations() {
+  const s = useStore();
+  return (
+    <>
+      <OpsHeader />
+      <FailedDeliveries />
+      <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>
+    </>
+  );
+}
+export function AdminOpsTracker() { return <><OpsHeader /><Tracker embedded /></>; }
+
+/** Every live assignment in the school, worst first: where work is piling up. */
+export function AdminAcademics() {
+  const s = useStore();
+  const now = Date.now();
+  const rows = s.assignments.filter((a) => a.state === "published").map((a) => {
+    const w = s.workItems.filter((x) => x.assignmentId === a.id);
+    return { a, total: w.length, stuck: w.filter((x) => x.state === "blocked").length, toMark: w.filter((x) => x.state === "submitted").length,
+      overdue: a.dueAt < now ? w.filter((x) => x.state !== "submitted" && x.state !== "completed").length : 0 };
+  }).sort((x, y) => y.overdue + y.stuck - (x.overdue + x.stuck) || x.a.dueAt - y.a.dueAt);
+  return (
+    <>
+      <PageHeader title="Academics" />
+      {rows.length === 0 ? <Empty title="No live assignments yet" /> : (
+        <div className="overflow-x-auto rounded-lg border-2 border-ink bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b-2 border-ink bg-paper"><tr>{["Class", "Assignment", "Due", "Overdue", "Stuck", "To mark"].map((h) => <th key={h} scope="col" className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
+            <tbody className="divide-y divide-rule">
+              {rows.map(({ a, overdue, stuck, toMark, total }) => (
+                <tr key={a.id}>
+                  <td className="px-3 py-2 font-display font-extrabold">{s.classes.find((c) => c.id === a.classId)?.name}</td>
+                  <td className="px-3 py-2"><span className="block text-ink-2">{a.subject}</span>{a.title} <span className="text-ink-2">· {total} students</span></td>
+                  <td className="px-3 py-2 whitespace-nowrap">{fmtDue(a.dueAt)}</td>
+                  <td className={cx("px-3 py-2 tabular-nums", overdue > 0 && "font-bold text-pen")}>{overdue}</td>
+                  <td className={cx("px-3 py-2 tabular-nums", stuck > 0 && "font-bold text-pen")}>{stuck}</td>
+                  <td className="px-3 py-2 tabular-nums">{toMark}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -180,7 +240,7 @@ export function AdminPulse() {
 
   return (
     <>
-      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title="School pulse">{DEMO && <PauseSwitch />}</PageHeader>
+      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title="Overview">{DEMO && <PauseSwitch />}</PageHeader>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Overdue pieces of work" value={totalOverdue} alert={totalOverdue > 10} hint="across all classes" />
         <Stat label="Students stuck" value={blocked.length} alert={blocked.length > 0} hint="teacher already told" />
@@ -233,20 +293,18 @@ export function AdminPulse() {
             {coverOpen > 0 && (
               <li className="flex items-center justify-between gap-3 py-3">
                 <div><p className="font-semibold">Cover for {onLeave.map((c) => s.teachers.find((t) => t.id === c.teacherId)?.name).join(", ")}</p><p className="text-sm text-ink-2">{coverOpen} periods today without cover</p></div>
-                <Link to="/tracker#cover" className="inline-flex items-center rounded-md border-2 border-ink bg-pen px-3 font-semibold text-white">Plan cover</Link>
+                <Link to="/admin/operations/tracker#cover" className="inline-flex items-center rounded-md border-2 border-ink bg-pen px-3 font-semibold text-white">Plan cover</Link>
               </li>
             )}
             {s.rosterImport.conflicts.some((c) => !c.resolution) && (
               <li className="flex items-center justify-between gap-3 py-3">
                 <div><p className="font-semibold">Roster import: {s.rosterImport.fileName}</p><p className="text-sm text-ink-2">{s.rosterImport.conflicts.filter((c) => !c.resolution).length} possible duplicates</p></div>
-                <Link to="/admin/roster" className="inline-flex items-center rounded-md border-2 border-ink bg-white px-3 font-semibold">Review</Link>
+                <Link to="/admin/people/roster" className="inline-flex items-center rounded-md border-2 border-ink bg-white px-3 font-semibold">Review</Link>
               </li>
             )}
           </ul>
         </Card>
       </div>
-
-      <FailedDeliveries />
 
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
         <Card className="p-5">
@@ -282,7 +340,7 @@ export function AdminPulse() {
           </ul>
           <p className="mt-3 text-xs text-ink-2"><span className="inline-block size-2 bg-ink" /> periods <span className="ml-2 inline-block size-2 bg-pen" /> cover this week</p>
         </Card>
-        {DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}
+        <Link to="/admin/operations" className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft"><span className="block text-lg font-extrabold">Operations</span><span className="text-ink-2">Failed deliveries, model cost, audit and the staff map.</span></Link>
       </div>
     </>
   );
@@ -301,7 +359,7 @@ export function AdminClasses() {
       });
   return (
     <>
-      <PageHeader kicker={s.school.name} title="Classes and invites"><Link to="/admin/roster" className="inline-flex items-center rounded-md border-2 border-ink bg-white px-4 font-semibold shadow-slip-sm">Import roster</Link></PageHeader>
+      <PeopleHeader />
       {m.error && <div className="mb-6"><ProblemNotice compact problem={m.error} /></div>}
       {invite && (
         <Card className="mb-6 bg-bus-soft p-5" as="div">
@@ -355,7 +413,7 @@ export function AdminClasses() {
 }
 
 export function AdminRoster() {
-  if (!DEMO) return <><PageHeader title="Roster import" /><NotYet what="Roster import with duplicate review" needs={MISSING.roster} /></>;
+  if (!DEMO) return <><PeopleHeader /><NotYet what="Roster import with duplicate review" needs={MISSING.roster} /></>;
   return <RosterReview />;
 }
 function RosterReview() {
@@ -367,13 +425,15 @@ function RosterReview() {
   const labels = { name: "Name", className: "Class", guardianName: "Guardian", guardianPhone: "Guardian phone" };
   if (done) return (
     <>
-      <PageHeader title="Roster imported" />
-      <Card className="p-6"><p className="text-lg">{ri.clean + ri.conflicts.filter((c) => c.resolution === "new").length} students added, {ri.conflicts.filter((c) => c.resolution === "merge").length} merged into existing records. Invite codes are ready on the classes page.</p><Link className="mt-4 inline-flex items-center underline" to="/admin/classes">Go to classes</Link></Card>
+      <PeopleHeader />
+      <PageHeader level={2} title="Roster imported" />
+      <Card className="p-6"><p className="text-lg">{ri.clean + ri.conflicts.filter((c) => c.resolution === "new").length} students added, {ri.conflicts.filter((c) => c.resolution === "merge").length} merged into existing records. Invite codes are ready on the classes page.</p><Link className="mt-4 inline-flex items-center underline" to="/admin/people">Go to classes</Link></Card>
     </>
   );
   return (
     <>
-      <PageHeader kicker={`Import · ${ri.fileName}`} title="Check possible duplicates">
+      <PeopleHeader />
+      <PageHeader level={2} kicker={`Import · ${ri.fileName}`} title="Check possible duplicates">
         <Button disabled={open > 0 || m.pending} onClick={() => void m.run()}>{open > 0 ? `${open} left to decide` : m.pending ? "Importing…" : `Import ${ri.total} rows`}</Button>
       </PageHeader>
       {m.error && <div className="mb-4"><ProblemNotice compact problem={m.error} /></div>}
@@ -419,7 +479,7 @@ const policyDiff = (a: Policy, b: Policy) => {
 };
 
 export function AdminPolicy() {
-  if (!DEMO) return <><PageHeader title="Policy" /><NotYet what="The policy editor" needs={MISSING.policy} /></>;
+  if (!DEMO) return <><SettingsHeader /><NotYet what="The policy editor" needs={MISSING.policy} /></>;
   return <PolicyEditor />;
 }
 function PolicyEditor() {
@@ -437,7 +497,8 @@ function PolicyEditor() {
 
   return (
     <>
-      <PageHeader kicker={`Version ${current.version} is live`} title="Policy" />
+      <SettingsHeader />
+      <PageHeader level={2} kicker={`Version ${current.version} is live`} title="Policy" />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
         <Card className="h-fit p-3" as="div">
           <h2 className="px-2 pt-1 font-mono text-xs uppercase tracking-wider text-ink-2">Versions</h2>
@@ -535,7 +596,7 @@ export function AdminAudit() {
     (!q || cid.includes(q) || evs.some((e) => `${e.action} ${e.detail} ${e.actorName}`.toLowerCase().includes(q.toLowerCase()))));
   return (
     <>
-      <PageHeader kicker="Everything the agent and people did" title="Audit timeline" />
+      <OpsHeader />
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <div className="w-full max-w-xs"><Field label="Search"><Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="cor_8f2c1a, Kabir, denied…" /></Field></div>
         <div role="group" aria-label="Filter" className="flex gap-1">
@@ -548,7 +609,7 @@ export function AdminAudit() {
           const first = evs[0]!, bad = evs.filter((e) => e.outcome === "denied" || e.outcome === "failed");
           return (
             <li key={cid}>
-              <Link to={`/admin/audit/${cid}`} className="block rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
+              <Link to={`/admin/operations/audit/${cid}`} className="block rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold">{first.actorName}: {first.detail ?? first.action}</p>
                   <span className="font-mono text-xs text-ink-2">{cid} · {ago(first.at)}</span>
@@ -581,11 +642,11 @@ function explain(evs: AuditEvent[]) {
 export function AdminTrace() {
   const { cid = "" } = useParams();
   const evs = groupByCorrelation(useStore().audit).find(([c]) => c === cid)?.[1];
-  if (!evs) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/audit">audit timeline</Link>.</Empty>;
+  if (!evs) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/operations/audit">audit timeline</Link>.</Empty>;
   const t0 = evs[0]!.at, cost = evs.reduce((t, e) => t + (e.costUsd ?? 0), 0), latency = evs.reduce((t, e) => t + (e.latencyMs ?? 0), 0);
   return (
     <>
-      <p className="mb-2"><Link to="/admin/audit" className="inline-flex items-center text-sm underline">← Audit timeline</Link></p>
+      <p className="mb-2"><Link to="/admin/operations/audit" className="inline-flex items-center text-sm underline">← Audit timeline</Link></p>
       <PageHeader kicker={`Trace ${cid}`} title="Why did this happen?" />
       <Card className="bg-bus-soft p-5" as="div"><p className="text-lg leading-relaxed">{explain(evs)}</p></Card>
       <p className="mt-4 flex flex-wrap gap-4 text-sm text-ink-2"><span>{evs.length} steps</span><span>{latency} ms measured</span><span>${cost.toFixed(4)} model cost</span><span>{new Date(t0).toLocaleString()}</span></p>

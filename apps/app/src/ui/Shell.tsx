@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO } from "../lib/api";
@@ -8,16 +8,41 @@ import { demoAccounts } from "../mocks/data";
 import type { Role } from "../mocks/types";
 import { ProblemNotice, Skeleton, Tag, cx } from "./kit";
 
-export const HOME: Record<Role, string> = { admin: "/admin", coordinator: "/tracker", teacher: "/teacher", student: "/student", guardian: "/guardian" };
+export const HOME: Record<Role, string> = { admin: "/admin", coordinator: "/coordinator", teacher: "/teacher", student: "/student", guardian: "/guardian" };
 
-const NAV: Record<Role, [string, string][]> = {
-  admin: [["/admin", "Pulse"], ["/tracker", "Tracker"], ["/admin/classes", "Classes"], ["/admin/roster", "Roster"], ["/admin/policy", "Policy"], ["/admin/audit", "Audit"]],
-  // shortcut: coordinators get the tracker until the coordinator portal lands in Phase 1 (UI seat)
-  coordinator: [["/tracker", "Teachers"]],
-  teacher: [["/teacher", "Class board"], ["/teacher/review", "Review"], ["/teacher/new", "New work"], ["/teacher/briefing", "Briefing"], ["/tracker", "Tracker"]],
-  student: [["/student", "My work"]],
-  guardian: [["/guardian", "My children"]],
+// Three to five places per role (docs/plans/school-ops-expansion.md, section 3). New features go inside them as
+// tabs and drawers, never as another item here.
+type Item = [to: string, label: string, icon: keyof typeof ICONS];
+const NAV: Record<Role, Item[]> = {
+  admin: [["/admin", "Overview", "home"], ["/admin/people", "People", "people"], ["/admin/academics", "Academics", "book"], ["/admin/operations", "Operations", "pulse"], ["/admin/settings", "Settings", "gear"]],
+  coordinator: [["/coordinator", "Overview", "home"], ["/coordinator/teachers", "Teachers", "people"], ["/coordinator/classes", "Classes", "grid"]],
+  teacher: [["/teacher", "Overview", "home"], ["/teacher/classes", "Classes", "grid"], ["/teacher/work", "Academic work", "book"], ["/teacher/inbox", "Inbox", "inbox"]],
+  student: [["/student", "Home", "home"], ["/student/learning", "My learning", "book"], ["/student/doubts", "Doubts", "ask"]],
+  guardian: [["/guardian", "Home", "home"], ["/guardian/children", "Children", "people"], ["/guardian/updates", "Updates", "bell"]],
 };
+
+// One stroke icon set, 24 grid, drawn here so the bottom bar and sidebar match.
+const ICONS = {
+  home: "M4 11 12 4l8 7v9h-5v-6H9v6H4z",
+  people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14c2 .8 3 2.7 3 6",
+  grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  book: "M4 5c3-1.5 5.5-1.5 8 0v15c-2.5-1.5-5-1.5-8 0zM12 5c2.5-1.5 5-1.5 8 0v15c-3-1.5-5.5-1.5-8 0",
+  inbox: "M3 13l3-8h12l3 8v6H3zM3 13h5l1.5 2.5h5L16 13h5",
+  pulse: "M3 12h4l2.5-6 4 12 2.5-6H21",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19 12l2-1-2-3.5-2.2.6a7 7 0 0 0-1.6-.9L14.5 5h-5l-.7 2.2a7 7 0 0 0-1.6.9L5 7.5 3 11l2 1v0L3 13l2 3.5 2.2-.6c.5.4 1 .7 1.6.9l.7 2.2h5l.7-2.2c.6-.2 1.1-.5 1.6-.9l2.2.6L21 13z",
+  ask: "M4 5h16v11H9l-5 4zM10 9a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2M12 14.2v.3",
+  bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
+} as const;
+function Icon({ name, className }: { name: keyof typeof ICONS; className?: string }) {
+  return <svg viewBox="0 0 24 24" className={cx("size-6 shrink-0", className)} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={ICONS[name]} /></svg>;
+}
+
+/** Renders a page only for the roles that may see it; anyone else lands on their own home. */
+export function Allow({ roles, children }: { roles: Role[]; children: ReactNode }) {
+  const me = useStore().me;
+  if (me && !roles.includes(me.role)) return <Navigate to={HOME[me.role]} replace />;
+  return <>{children}</>;
+}
 
 export function Logo({ className }: { className?: string }) {
   return (
@@ -89,26 +114,27 @@ function RoleSwitch() {
         className="tight rounded border-2 border-ink bg-white px-2 py-1 text-sm font-semibold"
         value={me?.role}
         onChange={(e) => {
-          const a = demoAccounts[e.target.value as Role];
+          const a = demoAccounts[e.target.value as keyof typeof demoAccounts];
           actions.signIn({ ...a, schoolId: "sch_greenfield", locale: "en" });
           nav(HOME[a.role]);
         }}
       >
-        <option value="admin">Coordinator</option><option value="teacher">Teacher</option><option value="student">Student</option><option value="guardian">Guardian</option>
+        <option value="admin">Admin</option><option value="coordinator">Coordinator</option><option value="teacher">Teacher</option><option value="student">Student</option><option value="guardian">Guardian</option>
       </select>
     </label>
   );
 }
 
-export function Shell({ allow }: { allow: Role[] }) {
+/** The one layout for every signed-in page; each route checks its own roles with <Allow>. */
+export function Shell() {
   const s = useStore(), me = s.me;
   useLive(me?.schoolId);
   useEffect(() => { void actions.boot(); }, []);
   useEffect(() => { if (me?.userId) void actions.load(); }, [me?.userId]);
   if (me === undefined) return s.sync.status === "error" && s.sync.error ? <div className="p-8"><ProblemNotice problem={s.sync.error} onRetry={() => location.reload()} /></div> : <div className="p-8"><Skeleton /></div>;
   if (!me) return <Navigate to="/login" replace />;
-  if (!allow.includes(me.role)) return <Navigate to={HOME[me.role]} replace />;
   const nav = NAV[me.role];
+  const link = ({ isActive }: { isActive: boolean }) => cx("flex items-center gap-3 rounded-md px-3 py-2 font-semibold whitespace-nowrap", isActive ? "bg-ink text-bus" : "hover:bg-ink/10");
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[232px_1fr]">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:bg-bus focus:p-2">Skip to content</a>
@@ -118,19 +144,9 @@ export function Shell({ allow }: { allow: Role[] }) {
           <p className="hidden text-sm font-medium lg:mt-1 lg:block">{s.school.name}</p>
           <div className="lg:hidden"><LiveDot /></div>
         </div>
-        <nav aria-label="Main" className="overflow-x-auto px-2 pb-2 lg:px-3">
-          <ul className="flex gap-1 lg:flex-col">
-            {nav.map(([to, label]) => (
-              <li key={to}>
-                <NavLink
-                  end={to.split("/").length === 2}
-                  to={to}
-                  className={({ isActive }) => cx("flex items-center rounded-md px-3 py-2 font-semibold whitespace-nowrap", isActive ? "bg-ink text-bus" : "hover:bg-ink/10")}
-                >
-                  {label}
-                </NavLink>
-              </li>
-            ))}
+        <nav aria-label="Main" className="hidden px-3 lg:block">
+          <ul className="flex flex-col gap-1">
+            {nav.map(([to, label, icon]) => <li key={to}><NavLink end={to === HOME[me.role]} to={to} className={link}><Icon name={icon} className="size-5" />{label}</NavLink></li>)}
           </ul>
         </nav>
         <div className="hidden px-5 py-4 lg:absolute lg:bottom-0 lg:block lg:w-full">
@@ -138,7 +154,7 @@ export function Shell({ allow }: { allow: Role[] }) {
           <button className="tight text-sm underline" onClick={() => void actions.signOut()}>Sign out</button>
         </div>
       </aside>
-      <div className="min-w-0">
+      <div className="min-w-0 pb-20 lg:pb-0">
         <TestingAs />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-paper/90 px-4 py-2 backdrop-blur sm:px-8">
           <div className="hidden lg:block"><LiveDot /></div>
@@ -159,6 +175,19 @@ export function Shell({ allow }: { allow: Role[] }) {
               </>}
         </main>
       </div>
+      {/* Phones: the same places as a bottom tab bar, within thumb reach. */}
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t-2 border-ink bg-bus pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <ul className="grid" style={{ gridTemplateColumns: `repeat(${nav.length}, minmax(0, 1fr))` }}>
+          {nav.map(([to, label, icon]) => (
+            <li key={to}>
+              <NavLink end={to === HOME[me.role]} to={to} className={({ isActive }) => cx("flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold leading-tight", isActive ? "bg-ink text-bus" : "text-ink")}>
+                <Icon name={icon} />
+                <span className="max-w-full truncate">{label}</span>
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+      </nav>
     </div>
   );
 }

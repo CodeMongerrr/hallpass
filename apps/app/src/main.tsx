@@ -1,13 +1,15 @@
-import { StrictMode } from "react";
+import { StrictMode, type ReactNode } from "react";
+import type { Role } from "./mocks/types";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, redirect, RouterProvider, useRouteError } from "react-router";
 import { ProblemNotice } from "./ui/kit";
-import { Shell, HOME } from "./ui/Shell";
+import { Allow, Shell, HOME } from "./ui/Shell";
 import { actions, getState } from "./lib/store";
 import { Join, Landing, Login, NotFound, Register } from "./pages/public";
-import { AdminAudit, AdminClasses, AdminPolicy, AdminPulse, AdminRoster, AdminTrace } from "./pages/admin";
-import { TeacherBoard, TeacherBriefing, TeacherNew, TeacherReview, TeacherReviewList, TeacherSubmission } from "./pages/teacher";
-import { StudentHome, StudentSubmit } from "./pages/student";
+import { AdminAcademics, AdminAudit, AdminClasses, AdminOperations, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster, AdminTrace } from "./pages/admin";
+import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
+import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
+import { StudentDoubts, StudentHome, StudentSubmit } from "./pages/student";
 import { GuardianHome } from "./pages/guardian";
 import { Tracker } from "./pages/tracker";
 import "./index.css";
@@ -24,6 +26,8 @@ function RouteError() {
   );
 }
 
+const only = (roles: Role[], pages: [string, ReactNode][]) => pages.map(([path, page]) => ({ path, element: <Allow roles={roles}>{page}</Allow> }));
+
 const router = createBrowserRouter([
   { path: "/", element: <Landing />, errorElement: <RouteError /> },
   { path: "/login", element: <Login /> },
@@ -31,30 +35,28 @@ const router = createBrowserRouter([
   { path: "/join", element: <Join /> },
   { path: "/app", loader: async () => { await actions.boot(); const me = getState().me; return redirect(me ? HOME[me.role] : "/login"); } },
   {
-    element: <Shell allow={["admin"]} />, errorElement: <RouteError />,
+    // One layout for every signed-in page, so moving between sections keeps the live socket and loaded data.
+    element: <Shell />, errorElement: <RouteError />,
     children: [
-      { path: "/admin", element: <AdminPulse /> },
-      { path: "/admin/classes", element: <AdminClasses /> },
-      { path: "/admin/roster", element: <AdminRoster /> },
-      { path: "/admin/policy", element: <AdminPolicy /> },
-      { path: "/admin/audit", element: <AdminAudit /> },
-      { path: "/admin/audit/:cid", element: <AdminTrace /> },
+      ...only(["admin"], [
+        ["/admin", <AdminPulse />], ["/admin/people", <AdminClasses />], ["/admin/people/roster", <AdminRoster />],
+        ["/admin/academics", <AdminAcademics />], ["/admin/operations", <AdminOperations />], ["/admin/operations/audit", <AdminAudit />],
+        ["/admin/operations/audit/:cid", <AdminTrace />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />],
+      ]),
+      ...only(["coordinator"], [
+        ["/coordinator", <CoordOverview />], ["/coordinator/teachers", <CoordTeachers />], ["/coordinator/teachers/map", <CoordMap />], ["/coordinator/classes", <CoordClasses />],
+      ]),
+      ...only(["teacher"], [
+        ["/teacher", <TeacherOverview />], ["/teacher/classes", <TeacherClasses />], ["/teacher/classes/:classId", <TeacherClass tab="roster" />],
+        ["/teacher/classes/:classId/progress", <TeacherClass tab="progress" />], ["/teacher/work", <TeacherWork />], ["/teacher/work/briefs", <TeacherReviewList />],
+        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment />], ["/teacher/review/:id", <TeacherReview />],
+        ["/teacher/submissions/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
+      ]),
+      ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
+      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubts />], ["/student/submit/:workId", <StudentSubmit />]]),
+      ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },
-  { element: <Shell allow={["admin", "teacher"]} />, errorElement: <RouteError />, children: [{ path: "/tracker", element: <Tracker /> }] },
-  {
-    element: <Shell allow={["teacher"]} />, errorElement: <RouteError />,
-    children: [
-      { path: "/teacher", element: <TeacherBoard /> },
-      { path: "/teacher/review", element: <TeacherReviewList /> },
-      { path: "/teacher/review/:id", element: <TeacherReview /> },
-      { path: "/teacher/new", element: <TeacherNew /> },
-      { path: "/teacher/submissions/:id", element: <TeacherSubmission /> },
-      { path: "/teacher/briefing", element: <TeacherBriefing /> },
-    ],
-  },
-  { element: <Shell allow={["student"]} />, errorElement: <RouteError />, children: [{ path: "/student", element: <StudentHome /> }, { path: "/student/submit/:workId", element: <StudentSubmit /> }] },
-  { element: <Shell allow={["guardian"]} />, errorElement: <RouteError />, children: [{ path: "/guardian", element: <GuardianHome /> }] },
   { path: "*", element: <NotFound /> },
 ]);
 
