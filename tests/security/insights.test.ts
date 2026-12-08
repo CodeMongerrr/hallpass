@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createHarness, fakeClient, type ModelRequest } from "../../packages/ai/src";
 import { insightBatch, INSIGHT_DAILY_CEILING_USD } from "../../apps/app/worker/jobs/insights";
 import { makeEnv, seed } from "./harness";
+import { db as makeDb } from "../../packages/db/src";
+import { loadActor } from "../../apps/app/worker/api/repo";
+import { chatRepo } from "../../apps/app/worker/api/intents";
 
 const NOW = Date.UTC(2026, 11, 8, 4, 30);
 const H = 3_600_000;
@@ -57,5 +60,16 @@ describe("insight batch", () => {
     const r = await insightBatch(h.env, NOW, harness());
     expect(r).toMatchObject({ refreshed: 0, overBudget: ["schA"] });
     expect(calls).toHaveLength(0);
+  });
+
+  // Regression (#81, #95): the hash the batch stores is the one Backend's "stale" check computes.
+  it("a refreshed insight reads as fresh, and goes stale when a doubt gets a new reply", async () => {
+    for (const n of [1, 2, 3]) doubt(`d${n}`, "schA", `st${n}`, "asgA", "Q3?");
+    expect((await insightBatch(h.env, NOW, harness())).refreshed).toBe(1);
+    const db = makeDb(h.env.DB as never);
+    const repo = chatRepo(h.env as never, db, (await loadActor(db, "tchA"))!, "t");
+    expect((await repo.assignmentInsight("asgA"))!.stale).toBe(false);
+    h.sql(`INSERT INTO doubt_messages (id, school_id, doubt_id, author_id, body, internal, created_at) VALUES ('m2', 'schA', 'd1', 'x', 'still stuck', 0, ?)`, NOW);
+    expect((await repo.assignmentInsight("asgA"))!.stale).toBe(true);
   });
 });

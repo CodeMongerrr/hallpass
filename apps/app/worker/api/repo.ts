@@ -7,7 +7,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, type TraceEvent } from "@hallpass/ai";
+import { coverFacts, coverTemplate, insightEvidenceHash, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -570,7 +570,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .map((x) => ({ kind: "late" as const, by: "student" as const, id: x.id, studentId: studentOf.get(x.workItemId) ?? "", workItemId: x.workItemId, minutesLate: Math.round((x.createdAt.getTime() - a.dueAt.getTime()) / 60_000) })),
       ...work.filter((w) => a.dueAt < now() && !subs.some((x) => x.workItemId === w.id)).map((w) => ({ kind: "missing" as const, by: "student" as const, id: w.id, studentId: w.studentId })),
     ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
-    const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
+    // The same hash the insight generator stores (packages/ai), so "stale" compares like with like.
+    const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+    const evidenceHash = await insightEvidenceHash({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items });
     return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
   }
 
