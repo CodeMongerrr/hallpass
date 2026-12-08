@@ -8,7 +8,7 @@ import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, myWork, status } from "./commands";
-import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, stripCommand } from "./drafts";
+import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
 import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
@@ -210,6 +210,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     await audit(env, e, who.userId, "submission.moved_to_dm", "ok");
   }
 
+  let briefFile: { bytes: ArrayBuffer } | undefined;
   if (meta.media) {
     const stored = await storeMedia(env, e, meta.media);
     if (!stored.ok) { await reply(`I couldn't accept that file (${stored.reason.replace(/_/g, " ")}). Send a PDF, photo, Word file or voice note under 20 MB.`, { dm: true }); return true; }
@@ -222,6 +223,11 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
       }
       await reply("Notes shared with the class.", { dm: true });
       return true;
+    }
+    // A photo or PDF a teacher sends privately is a brief; with no caption there is nothing to classify.
+    if (drafts(actor) && e.chat.type === "private" && (e.kind === "document" || e.kind === "image")) {
+      briefFile = { bytes: stored.bytes.slice().buffer };
+      if (!e.text?.trim()) { await startDraft(ctx, { intent: "create_assignment", confidence: 1, entities: {}, missing: [], rationale: "file" }, "", undefined, briefFile); return true; }
     }
   }
 
@@ -244,9 +250,9 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   }
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   // Drafting and cancelling assignments is a conversation with its own records (channels/drafts.ts).
-  if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "create_assignment") await startDraft(dmCtx, c.result, stripCommand(e.text ?? ""));
+  if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "create_assignment") await startDraft(dmCtx, c.result, stripCommand(e.text ?? ""), undefined, briefFile);
   else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "cancel_assignment") await startCancel(dmCtx, c.result);
-  else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "update_assignment") await dmCtx.reply("I can't change a published assignment from chat yet. You can cancel it and set a new one.", { dm: true });
+  else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "update_assignment") await startMove(dmCtx, c.result);
   else await deps.handle(dmCtx, c.result, c);
   // A Discord command always gets an answer, or it stays on "thinking..." for good.
   if (ixToken && !replied) await reply(`Done. ${HINT[who.role]}`);
