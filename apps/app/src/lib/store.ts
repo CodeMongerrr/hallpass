@@ -6,7 +6,7 @@ import * as seed from "../mocks/data";
 import { ApiProblem, DEMO, mockRequest, mockWrite } from "./api";
 import { loadSchool, signOut as remoteSignOut, whoAmI } from "./remote";
 import type { CoverRequest } from "../../worker/api/types";
-import type { Assignment, AttendanceRow, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
+import type { Assignment, AttendanceConcern, AttendanceRow, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 import { currentOn } from "./attendance";
 
 const seeded = {
@@ -14,12 +14,12 @@ const seeded = {
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance,
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, attendanceConcerns: [] as AttendanceConcern[],
 };
 const empty: typeof seeded = {
   school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
   assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
-  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [],
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], attendanceConcerns: [],
 };
 const initial = {
   ...(DEMO ? seeded : empty),
@@ -85,16 +85,20 @@ export const actions = {
     }
   },
   /** Append marks; any existing mark for the same subject and day is superseded, never overwritten. */
-  markAttendance(marks: Pick<AttendanceRow, "subjectKind" | "subjectId" | "classId" | "date" | "status" | "note">[]) {
+  markAttendance(marks: { subjectKind: "student" | "teacher"; subjectId: string; classId?: string; date: string; status: AttendanceRow["status"] }[]) {
     set((s) => {
       const now = Date.now();
-      const rows = marks.map((m, i) => {
+      const rows: AttendanceRow[] = marks.map((m, i) => {
         const prev = currentOn(s.attendance, m.subjectId, m.date);
-        return { ...m, id: uid("att"), markedBy: s.me?.userId ?? "", source: "web" as const, supersedesId: prev?.id, createdAt: now + i };
+        const subjectName = (m.subjectKind === "student" ? s.students : s.teachers).find((x) => x.id === m.subjectId)?.name ?? "";
+        return { ...m, classId: m.classId ?? null, subjectName, note: null, id: uid("att"), markedBy: s.me?.userId ?? "", source: "web" as const, supersedesId: prev?.id ?? null, at: new Date(now + i).toISOString() };
       });
-      // A teacher marked absent or on leave opens cover for the day, as the server will (plan decision 3).
-      const away = rows.filter((r) => r.subjectKind === "teacher" && (r.status === "absent" || r.status === "leave") && r.date === s.attendance.at(-1)?.date);
-      const checkins = away.length ? [...away.map((r) => ({ teacherId: r.subjectId, status: "on_leave" as const, at: now, via: "web" as const })), ...s.checkins.filter((c) => !away.some((r) => r.subjectId === c.teacherId))] : s.checkins;
+      // Demo stand-in for the server: today's absent or leave opens cover; back to present closes it again.
+      const today = new Date().toLocaleDateString("en-CA");
+      const teacherToday = rows.filter((r) => r.subjectKind === "teacher" && r.date === today);
+      const away = new Set(teacherToday.filter((r) => r.status === "absent" || r.status === "leave").map((r) => r.subjectId));
+      const touched = new Set(teacherToday.map((r) => r.subjectId));
+      const checkins = touched.size ? [...[...away].map((teacherId) => ({ teacherId, status: "on_leave" as const, at: now, via: "web" as const })), ...s.checkins.filter((c) => !touched.has(c.teacherId))] : s.checkins;
       return { attendance: [...s.attendance, ...rows], checkins };
     });
   },

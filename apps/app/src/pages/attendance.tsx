@@ -1,18 +1,25 @@
 // Attendance screens (plan decisions 2-3, section 3): the teacher's one-tap class roster and its history, the
 // coordinator's teacher attendance (marking a teacher away opens cover) and the admin's school-wide view.
-// shortcut: demo data only until Backend's attendance API lands; real mode shows "not connected yet".
+// Real mode uses Backend's attendance API (be/attendance); demo mode the seeded school.
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { actions, useStore, type State } from "../lib/store";
-import { DEMO, mockWrite, useMutation } from "../lib/api";
-import { MISSING } from "../lib/remote";
+import { actions, useStore, write, type State } from "../lib/store";
+import { DEMO, useMutation } from "../lib/api";
+import { remote } from "../lib/remote";
 import { STATUS_LABEL, currentByDay, currentOn, flagReason, percentPresent, schoolDays } from "../lib/attendance";
 import type { AttendanceRow, AttendanceStatus } from "../mocks/types";
-import { Button, Card, Drawer, Empty, Field, Input, NotYet, ProblemNotice, Select, Tag, cx } from "../ui/kit";
+import { Button, Card, Drawer, Empty, Field, Input, ProblemNotice, Select, Tag, cx } from "../ui/kit";
 
 const STATUSES: AttendanceStatus[] = ["present", "absent", "late", "leave"];
 const TONE: Record<AttendanceStatus, string> = { present: "bg-go text-white", absent: "bg-pen text-white", late: "bg-bus text-ink", leave: "bg-sky text-white" };
 const today = (s: State) => s.attendance.reduce((d, r) => (r.date > d ? r.date : d), new Date().toLocaleDateString("en-CA"));
+/** Why a student needs a look: the server's concerns in real mode, the same rules locally in demo mode. */
+function concern(s: State, id: string, from: string, to: string) {
+  if (DEMO) return flagReason(s.attendance, id, from, to);
+  const c = s.attendanceConcerns.find((x) => x.subjectId === id);
+  if (!c) return null;
+  return c.reasons.includes("absent_streak") ? `absent ${c.streak} days in a row` : `${c.percent ?? 0}% attendance`;
+}
 const fmtDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
 
 /** Four big buttons, one per status; the pressed one is filled. Shape plus label, never colour alone. */
@@ -35,10 +42,12 @@ export function ClassAttendance({ classId }: { classId: string }) {
   const [date, setDate] = useState(() => today(s));
   const [draft, setDraft] = useState<Record<string, AttendanceStatus>>({});
   const [saved, setSaved] = useState("");
-  const m = useMutation(mockWrite("POST /api/attendance", actions.markAttendance));
+  const m = useMutation(write(
+    (k, marks: Parameters<typeof actions.markAttendance>[0]) => remote.markStudents(k, { classId, date: marks[0]!.date, exceptions: marks.map((x) => ({ studentId: x.subjectId, status: x.status })) }),
+    actions.markAttendance,
+  ));
   const students = s.students.filter((x) => x.classId === classId);
   const days30 = schoolDays(today(s), 30);
-  if (!DEMO) return <NotYet what="Taking attendance" needs={MISSING.attendance} />;
   if (students.length === 0) return <Empty title="No students on the roster yet" />;
 
   const current = (id: string) => currentOn(s.attendance, id, date);
@@ -63,7 +72,7 @@ export function ClassAttendance({ classId }: { classId: string }) {
       </div>
       <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
         {students.map((st) => {
-          const cur = current(st.id), flag = flagReason(s.attendance, st.id, days30[0]!, days30.at(-1)!);
+          const cur = current(st.id), flag = concern(s, st.id, days30[0]!, days30.at(-1)!);
           return (
             <li key={st.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <span className="min-w-0">
@@ -95,11 +104,10 @@ export function ClassAttendanceHistory({ classId }: { classId: string }) {
   const s = useStore();
   const [period, setPeriod] = useState<7 | 30>(30);
   const [open, setOpen] = useState<string | null>(null);
-  if (!DEMO) return <NotYet what="Attendance history" needs={MISSING.attendance} />;
   const days = schoolDays(today(s), period), from = days[0]!, to = days.at(-1)!;
   const students = s.students.filter((x) => x.classId === classId).map((st) => {
     const byDay = [...currentByDay(s.attendance, st.id).values()].filter((r) => r.date >= from && r.date <= to);
-    return { st, pct: percentPresent(s.attendance, st.id, from, to), absent: byDay.filter((r) => r.status === "absent").length, late: byDay.filter((r) => r.status === "late").length, flag: flagReason(s.attendance, st.id, from, to) };
+    return { st, pct: percentPresent(s.attendance, st.id, from, to), absent: byDay.filter((r) => r.status === "absent").length, late: byDay.filter((r) => r.status === "late").length, flag: concern(s, st.id, from, to) };
   }).sort((a, b) => (a.pct ?? 101) - (b.pct ?? 101));
   const sel = students.find((x) => x.st.id === open);
   return (
@@ -121,7 +129,7 @@ export function ClassAttendanceHistory({ classId }: { classId: string }) {
           </tbody>
         </table>
       </div>
-      <p className="mt-2 text-xs text-ink-2">Late counts as present; leave is excused and left out. Flagged: under 75%, or absent 3 marked days in a row.</p>
+      <p className="mt-2 text-xs text-ink-2">Late counts as present; leave is excused and left out. Flagged by the school's rule: under 85% over 30 days, or absent 3 days in a row.</p>
       <Drawer open={!!sel} onClose={() => setOpen(null)} title={sel ? `${sel.st.name}: ${PERIODS.find(([v]) => v === period)![1].toLowerCase()}` : ""}>
         {sel && <DayByDay rows={s.attendance} subjectId={sel.st.id} days={days} />}
       </Drawer>
@@ -135,7 +143,7 @@ function DayByDay({ rows, subjectId, days }: { rows: AttendanceRow[]; subjectId:
     <ol className="divide-y divide-rule">
       {[...days].reverse().map((d) => {
         const r = byDay.get(d);
-        const history = rows.filter((x) => x.subjectId === subjectId && x.date === d).sort((a, b) => a.createdAt - b.createdAt);
+        const history = rows.filter((x) => x.subjectId === subjectId && x.date === d).sort((a, b) => a.at.localeCompare(b.at));
         return (
           <li key={d} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <span className="tabular-nums">{fmtDay(d)}</span>
@@ -154,14 +162,18 @@ function DayByDay({ rows, subjectId, days }: { rows: AttendanceRow[]; subjectId:
 export function TeacherAttendanceToday({ teacherIds }: { teacherIds: string[] }) {
   const s = useStore();
   const [note, setNote] = useState("");
-  const m = useMutation(mockWrite("POST /api/attendance", actions.markAttendance));
-  if (!DEMO) return <NotYet what="Teacher attendance for today" needs={MISSING.attendance} />;
+  const [opened, setOpened] = useState<number | null>(null);
+  const m = useMutation(write(
+    async (k, marks: Parameters<typeof actions.markAttendance>[0]) => setOpened((await remote.markTeachers(k, { date: marks[0]!.date, entries: marks.map((x) => ({ teacherId: x.subjectId, status: x.status })) })).coverOpened),
+    actions.markAttendance,
+  ));
   const date = today(s);
   const teachers = s.teachers.filter((t) => teacherIds.includes(t.id));
   const mark = async (teacherId: string, status: AttendanceStatus) => {
     if (await m.run([{ subjectKind: "teacher", subjectId: teacherId, date, status }])) {
       const t = s.teachers.find((x) => x.id === teacherId)!, periods = s.timetable.filter((x) => x.teacherId === teacherId).length;
-      setNote(status === "absent" || status === "leave" ? `${t.name} marked ${STATUS_LABEL[status].toLowerCase()}. Cover is open for ${periods} period${periods === 1 ? "" : "s"} today.` : `${t.name} marked ${STATUS_LABEL[status].toLowerCase()}.`);
+      const n = opened ?? periods; // the server says how many cover requests it opened; demo counts the timetable
+      setNote(status === "absent" || status === "leave" ? `${t.name} marked ${STATUS_LABEL[status].toLowerCase()}. Cover is open for ${n} period${n === 1 ? "" : "s"} today.` : `${t.name} marked ${STATUS_LABEL[status].toLowerCase()}.`);
     }
   };
   return (
@@ -178,7 +190,7 @@ export function TeacherAttendanceToday({ teacherIds }: { teacherIds: string[] })
           </li>
         ))}
       </ul>
-      <p role="status" className="mt-2 text-sm font-semibold text-go empty:hidden">{note}</p>
+      <p role="status" className="mt-2 min-h-5 text-sm font-semibold text-go">{note}</p>
       {m.error && <ProblemNotice compact problem={m.error} />}
     </Card>
   );
@@ -193,17 +205,16 @@ export function AdminAttendance() {
   const [status, setStatus] = useState<"" | AttendanceStatus>("");
   const [range, setRange] = useState<7 | 30>(7);
   const days = useMemo(() => schoolDays(today(s), range), [s, range]);
-  if (!DEMO) return <NotYet what="School-wide attendance" needs={MISSING.attendance} />;
   const grades = [...new Set(s.classes.map((c) => c.grade))];
   const classes = s.classes.filter((c) => !grade || c.grade === grade);
   const inScope = (r: AttendanceRow) => r.subjectKind === kind && (kind === "teacher" || ((!grade || classes.some((c) => c.id === r.classId)) && (!classId || r.classId === classId)));
   // Current rows only (corrections applied), per subject and day.
   const latest = new Map<string, AttendanceRow>();
-  for (const r of s.attendance) if (inScope(r) && r.date >= days[0]! && r.date <= days.at(-1)!) { const k = `${r.subjectId}|${r.date}`; const c = latest.get(k); if (!c || r.createdAt > c.createdAt) latest.set(k, r); }
+  for (const r of s.attendance) if (inScope(r) && r.date >= days[0]! && r.date <= days.at(-1)!) { const k = `${r.subjectId}|${r.date}`; const c = latest.get(k); if (!c || r.at > c.at) latest.set(k, r); }
   const rows = [...latest.values()];
   const trend = days.map((d) => { const day = rows.filter((r) => r.date === d && r.status !== "leave"); return { d, pct: day.length ? Math.round((day.filter((r) => r.status !== "absent").length / day.length) * 100) : null }; });
   const shown = rows.filter((r) => !status || r.status === status).sort((a, b) => b.date.localeCompare(a.date));
-  const name = (r: AttendanceRow) => (r.subjectKind === "teacher" ? s.teachers.find((t) => t.id === r.subjectId)?.name : s.students.find((x) => x.id === r.subjectId)?.name) ?? r.subjectId;
+  const name = (r: AttendanceRow) => r.subjectName || r.subjectId;
   return (
     <>
       <div className="mb-4 grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-end">
