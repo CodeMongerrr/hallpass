@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiProblem, DEMO, api } from "./api";
 import { getState } from "./store";
-import type { Group } from "./audience";
+import { preview, resolve, targets, type Audience, type Group } from "./audience";
+
+type Person = { id: string; classId: string; linked: boolean };
 
 // Demo: two groups per class, made from the first students, kept for the visit.
 let demo: Group[] | null = null;
@@ -40,4 +42,32 @@ export async function saveGroup(classId: string, g: { id?: string; name: string;
   }
   if (g.id) await api(`/api/groups/${encodeURIComponent(g.id)}`, { method: "PUT", body: { name: g.name, studentIds: g.studentIds } });
   else await api(`/api/classes/${encodeURIComponent(classId)}/groups`, { method: "POST", body: { name: g.name, studentIds: g.studentIds } });
+}
+
+export type Counts = { recipients: number; chat: number; webOnly: number; audienceHash?: string };
+
+/** Who the audience reaches. Real mode asks the server (its hash is checked again on publish); demo counts here. */
+export type AudiencePreview = { counts: Counts | null; loading: boolean; error: ApiProblem | null; refresh: () => Promise<Counts | null> };
+export function useAudiencePreview(classId: string, a: Audience, students: Person[], groups: Group[]): AudiencePreview {
+  const local = (): Counts => { const p = preview(resolve(a, classId, students, groups), students); return { recipients: p.total, chat: p.chat, webOnly: p.webOnly }; };
+  const [server, setServer] = useState<{ key: string; counts: Counts | null; error: ApiProblem | null }>({ key: "", counts: null, error: null });
+  const key = JSON.stringify([classId, targets(a, classId)]);
+  const empty = a.mode !== "class" && (a.mode === "groups" ? a.groupIds : a.studentIds).length === 0;
+  const fetchNow = useCallback(async () => {
+    if (DEMO || !classId || empty) return null;
+    try {
+      const counts = await api<Counts>("/api/assignments/preview", { method: "POST", body: { classId, targets: targets(a, classId) } });
+      setServer({ key, counts, error: null });
+      return counts;
+    } catch (e) {
+      setServer({ key, counts: null, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't count the audience.", 0, "internal") });
+      return null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, empty]);
+  useEffect(() => { const t = setTimeout(() => void fetchNow(), 250); return () => clearTimeout(t); }, [fetchNow]);
+  if (DEMO) return { counts: local(), loading: false, error: null, refresh: async () => local() };
+  if (empty) return { counts: { recipients: 0, chat: 0, webOnly: 0 }, loading: false, error: null, refresh: async () => null };
+  const fresh = server.key === key;
+  return { counts: fresh ? server.counts : null, loading: !fresh, error: fresh ? server.error : null, refresh: fetchNow };
 }

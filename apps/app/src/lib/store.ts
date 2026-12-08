@@ -188,7 +188,7 @@ export const actions = {
     });
   },
 
-  createAssignment({ studentIds, targets: _, ...a }: Omit<Assignment, "id" | "state" | "createdBy"> & { studentIds?: string[]; targets?: unknown }) {
+  createAssignment({ studentIds, targets: _, audienceHash: __, ...a }: Omit<Assignment, "id" | "state" | "createdBy"> & { studentIds?: string[]; targets?: unknown; audienceHash?: string }) {
     const id = uid("a");
     set((s) => ({
       assignments: [...s.assignments, { ...a, id, state: "published", createdBy: s.me?.userId ?? "t_rao" }],

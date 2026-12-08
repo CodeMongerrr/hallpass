@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { Link } from "react-router";
-import { gone, preview, resolve, type Audience, type Group } from "../lib/audience";
+import { gone, type Audience, type Group } from "../lib/audience";
 import { Input, cx } from "./kit";
 
 type Person = { id: string; classId: string; name: string; linked: boolean };
@@ -43,13 +43,12 @@ export function StudentChecklist({ students, selected, onChange }: { students: P
 }
 
 /** Assign to: the whole class, named groups, or chosen students, with who it reaches. Shared with the brief review. */
-export function AudiencePicker({ classId, students, groups, groupsAvailable, value, onChange }: {
+export function AudiencePicker({ classId, students, groups, groupsAvailable, value, onChange, counts }: {
   classId: string; students: Person[]; groups: Group[]; groupsAvailable: boolean; value: Audience; onChange: (a: Audience) => void;
+  counts: { recipients: number; chat: number; webOnly: number } | null;
 }) {
   const name = useId();
   const roster = students.filter((s) => s.classId === classId);
-  const ids = resolve(value, classId, students, groups);
-  const p = preview(ids, students);
   const left = gone(value, classId, students);
   const modes: [Audience["mode"], string][] = [["class", `Whole class (${roster.length})`], ["groups", "Groups"], ["students", "Chosen students"]];
   const pick = (m: Audience["mode"]) => onChange(m === "class" ? { mode: "class" } : m === "groups" ? { mode: "groups", groupIds: value.mode === "groups" ? value.groupIds : [] } : { mode: "students", studentIds: value.mode === "students" ? value.studentIds : [] });
@@ -83,8 +82,8 @@ export function AudiencePicker({ classId, students, groups, groupsAvailable, val
       )}
       {value.mode === "students" && <StudentChecklist students={roster} selected={value.studentIds.filter((id) => !left.includes(id))} onChange={(studentIds) => onChange({ mode: "students", studentIds })} />}
       {left.length > 0 && <p role="status" className="text-sm text-pen">{left.length === 1 ? "1 student you chose has" : `${left.length} students you chose have`} left this class and won't get it.</p>}
-      <p aria-live="polite" className={cx("rounded-md p-3 text-sm", p.total ? "bg-paper" : "bg-pen-soft font-semibold text-pen")}>
-        {p.total === 0 ? "No one is chosen yet." : <><strong>{p.total} {p.total === 1 ? "student" : "students"}</strong> · {p.chat} in Telegram · {p.webOnly} only on the web{value.mode !== "class" && ". Only they see it; classmates don't."}</>}
+      <p aria-live="polite" aria-busy={!counts} className={cx("rounded-md p-3 text-sm", counts?.recipients === 0 ? "bg-pen-soft font-semibold text-pen" : "bg-paper")}>
+        {!counts ? "Counting who gets it…" : counts.recipients === 0 ? "No one is chosen yet." : <><strong>{counts.recipients} {counts.recipients === 1 ? "student" : "students"}</strong> · {counts.chat} in Telegram · {counts.webOnly} only on the web{value.mode !== "class" && ". Only they see it; classmates don't."}</>}
       </p>
     </fieldset>
   );

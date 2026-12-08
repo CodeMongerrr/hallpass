@@ -11,7 +11,7 @@ import { DoubtList } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
 import { resolve, targets, type Audience } from "../lib/audience";
-import { saveGroup, useGroups } from "../lib/groups";
+import { saveGroup, useAudiencePreview, useGroups } from "../lib/groups";
 import { AudiencePicker, StudentChecklist } from "../ui/AudiencePicker";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
@@ -232,30 +232,32 @@ export function TeacherNew() {
   const classes = myClasses(s);
   const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
   const [audience, setAudience] = useState<Audience>({ mode: "class" });
+  const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   const [stale, setStale] = useState("");
   const grp = useGroups(classId);
   const setClassId = (id: string) => { setClassIdRaw(id); setAudience({ mode: "class" }); setStale(""); };
   const recipients = resolve(audience, classId, s.students, grp.groups);
+  const pv = useAudiencePreview(classId, audience, s.students, grp.groups);
+  const count = pv.counts?.recipients ?? 0;
   const pickAudience = (a: Audience) => { setAudience(a); setStale(""); };
   const publish = async () => {
-    // Groups can change between preview and publish: recount, and stop if the count moved.
-    if (audience.mode === "groups") {
-      const now = resolve(audience, classId, s.students, await grp.reload());
-      if (now.length !== recipients.length || now.some((id) => !recipients.includes(id))) {
-        setStale(`A group changed since you looked: it now reaches ${now.length} ${now.length === 1 ? "student" : "students"}, not ${recipients.length}. Check the list, then publish again.`);
-        return false;
-      }
-    }
-    if (!recipients.length) return false;
-    return m.run({ classId, subject, title, instructions, dueAt: due, targets: targets(audience, classId), studentIds: audience.mode === "class" ? undefined : recipients });
+    if (!pv.counts || !count) return false;
+    return m.run({ classId, subject, title, instructions, dueAt: due, targets: targets(audience, classId), audienceHash: pv.counts.audienceHash, studentIds: audience.mode === "class" ? undefined : recipients });
   };
+  // The server refused a stale preview: recount, say what changed, and let the teacher publish again.
+  useEffect(() => {
+    if (m.error?.code !== "audience_changed") return;
+    const was = count;
+    void pv.refresh().then((now) => setStale(`Someone changed a group since you looked: it now reaches ${now?.recipients ?? "a different number of"} ${now?.recipients === 1 ? "student" : "students"}, not ${was}. Check the list, then publish again.`));
+    void grp.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.error]);
   // Default to the busiest upcoming day so the collision warning shows in the demo.
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
   const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState<string>("Science");
   const [instructions, setInstructions] = useState("");
-  const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
@@ -265,7 +267,7 @@ export function TeacherNew() {
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
             <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{SUBJECTS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
           </div>
-          <AudiencePicker classId={classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={pickAudience} />
+          <AudiencePicker classId={classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={pickAudience} counts={pv.counts} />
           {stale && <p role="alert" className="rounded-md bg-pen-soft p-3 text-sm font-semibold text-pen">{stale}</p>}
           <Field label="Title"><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Food chains poster" /></Field>
           <Field label="What students should do" hint="Students see this in Telegram, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
@@ -279,12 +281,13 @@ export function TeacherNew() {
               {audience.mode === "class"
                 ? <li>A topic opens in the {s.classes.find((c) => c.id === classId)?.name} Telegram group.</li>
                 : <li>Nothing goes to the class group. Only the chosen students see it.</li>}
-              <li>Each of the {recipients.length} {recipients.length === 1 ? "student" : "students"} gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
+              <li>Each of the {count} {count === 1 ? "student" : "students"} gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
               <li>Reminders follow the school ladder{s.policies[0] ? ` (policy v${s.policies[0].version})` : ""}, never in quiet hours.</li>
             </ul>
           </Card>
-          {m.error && <ProblemNotice compact problem={m.error} />}
-          <Button className="w-full" tone="bus" disabled={m.pending || recipients.length === 0}>{m.pending ? "Publishing…" : `Publish to ${recipients.length} ${recipients.length === 1 ? "student" : "students"}`}</Button>
+          {m.error && m.error.code !== "audience_changed" && <ProblemNotice compact problem={m.error} />}
+          {pv.error && <ProblemNotice compact problem={pv.error} onRetry={() => void pv.refresh()} />}
+          <Button className="w-full" tone="bus" disabled={m.pending || !count || pv.loading}>{m.pending ? "Publishing…" : `Publish to ${count} ${count === 1 ? "student" : "students"}`}</Button>
         </div>
       </form>
     </>
