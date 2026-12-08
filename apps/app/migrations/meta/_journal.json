@@ -50,6 +50,13 @@
       "when": 1796711719415,
       "tag": "0006_handy_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796714071605,
+      "tag": "0007_wooden_viper",
+      "breakpoints": true
     }
   ]
 }

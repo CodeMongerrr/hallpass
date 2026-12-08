@@ -11,6 +11,8 @@ import { listDead, retryDead } from "./jobs/dlq";
 import { reconcile } from "./jobs/reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
+import { purgeIdempotency } from "./api/repo";
+import { db as makeDb } from "@hallpass/db";
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
 // Owners: api/ = Backend, channels/ + jobs/ + live/ = Distributed Systems, AI calls via @hallpass/ai.
@@ -135,7 +137,7 @@ export default {
     const now = ctrl.scheduledTime;
     // One per-minute trigger runs everything: the Workers Free plan allows 5 crons per account, shared by all Workers.
     const quarter = new Date(now).getUTCMinutes() % 15 === 0;
-    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env)] : [])];
+    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env), purgeIdempotency(makeDb(env.DB), new Date(now))] : [])];
     ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
       for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
     }));

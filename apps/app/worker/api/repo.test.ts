@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { actors, as, fixture, testDb } from "./test-db";
-import { loadActor, redeemInvite, sha256Hex } from "./repo";
+import { claimIdempotency, finishIdempotency, loadActor, purgeIdempotency, redeemInvite, sha256Hex } from "./repo";
 
 let env: Awaited<ReturnType<typeof testDb>>;
 let db: DB;
@@ -214,5 +214,31 @@ describe("audit timeline", () => {
     expect((await as(db, actors.teacher).auditTimeline({ correlationId: "corr-chain" })).length).toBe(2);
     await expect(as(db, actors.teacher8a).auditTimeline({ correlationId: "corr-chain" })).rejects.toThrow(ForbiddenError);
     await expect(as(db, actors.student).auditTimeline({})).rejects.toThrow(ForbiddenError);
+  });
+});
+
+describe("idempotency store", () => {
+  const ref = { scope: "u1", route: "POST /api/x", key: "k-000001" };
+  it("lets only the current claim write its result, so a request that outlived its claim changes nothing", async () => {
+    const t0 = new Date("2026-12-08T10:00:00Z");
+    const first = await claimIdempotency(db, { ...ref, bodyHash: "h", now: t0 });
+    if (first.kind !== "new") throw new Error("expected a new claim");
+    expect(await claimIdempotency(db, { ...ref, bodyHash: "h", now: new Date(t0.getTime() + 60_000) })).toEqual({ kind: "in_progress" });
+    const retry = await claimIdempotency(db, { ...ref, bodyHash: "h", now: new Date(t0.getTime() + 11 * 60_000) });
+    if (retry.kind !== "new") throw new Error("expected the abandoned claim to be replaced");
+    await finishIdempotency(db, { ...ref, token: first.token }, { status: 201, contentType: "application/json", response: "late" });
+    await finishIdempotency(db, { ...ref, token: retry.token }, { status: 201, contentType: "application/json", response: "current" });
+    expect(await claimIdempotency(db, { ...ref, bodyHash: "h", now: new Date(t0.getTime() + 12 * 60_000) })).toMatchObject({ kind: "replay", response: "current" });
+  });
+
+  it("purges rows older than 24 h in bounded batches and keeps fresh ones", async () => {
+    const now = new Date("2026-12-09T00:00:00Z");
+    const count = async () => (await db.select().from(t.idempotencyKeys).where(eq(t.idempotencyKeys.scope, "u2"))).length;
+    for (let i = 0; i < 3; i++) await claimIdempotency(db, { scope: "u2", route: "POST /api/y", key: `old-key-${i}`, bodyHash: "h", now: new Date(now.getTime() - 25 * 3600_000) });
+    await claimIdempotency(db, { scope: "u2", route: "POST /api/y", key: "fresh-key-0", bodyHash: "h", now: new Date(now.getTime() - 23 * 3600_000) });
+    expect(await purgeIdempotency(db, now, 2)).toBe(2);
+    await purgeIdempotency(db, now, 2);
+    expect(await count()).toBe(1); // only the 23 h old row is left
+    expect(await purgeIdempotency(db, now, 2)).toBe(0);
   });
 });
