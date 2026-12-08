@@ -54,6 +54,7 @@ async function bodyHash(c: C) {
 }
 
 const MAX_UPLOAD_BODY = 21 * 1024 * 1024;
+const isUpload = (path: string) => path.endsWith("/submissions") || /\/lessons\/[^/]+\/notes$/.test(path);
 const MAX_JSON_BODY = 512 * 1024; // the timetable CSV is the largest non-file body
 const MAX_STORED_RESPONSE = 512 * 1024;
 // Free the key on outcomes a retry should re-run: server errors, conflicts and rate limits.
@@ -72,7 +73,7 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
   const len = Number(c.req.header("content-length") ?? 0);
   if (c.req.raw.body && !len) throw new ValidationError("content_length_required");
-  if (len > (c.req.path.endsWith("/submissions") ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
+  if (len > (isUpload(c.req.path) ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
   const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}${new URL(c.req.url).search}`, key };
   const db = makeDb(c.env.DB);
   const claim = await claimIdempotency(db, { ...ref, bodyHash: await bodyHash(c), now: new Date() });
@@ -272,6 +273,24 @@ api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c,
 api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
 api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));
 api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(param(c, "teacherId"), at(c))));
+
+// ---------- lessons and class notes ----------
+api.post("/lessons", async (c) => c.json(await c.var.repo.openLesson(await body(c, z.object({ slotId: id, date }))), 201));
+api.post("/lessons/:id/complete", async (c) => c.json(await c.var.repo.completeLesson(param(c, "id"), await body(c, z.object({
+  status: z.enum(["completed", "partial", "not_held"]), topic: z.string().trim().max(200).optional(), notesDocumentId: id.optional(), resolvedDoubtIds: z.array(id).max(50).optional(),
+})))));
+api.post("/lessons/:id/notes", async (c) => {
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required");
+  if (len > MAX_UPLOAD_BODY) throw new ValidationError("too_large");
+  const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
+    .catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ValidationError("file required");
+  return c.json(await c.var.repo.attachNotes(param(c, "id"), { bytes: await file.arrayBuffer() }), 201);
+});
+api.get("/lessons", async (c) => c.json(await c.var.repo.listLessons(z.object({ classId: id, from: date.optional(), to: date.optional() }).parse(c.req.query()))));
+api.get("/classes/:id/notes", async (c) => c.json(await c.var.repo.classNotes(param(c, "id"))));
 
 // ---------- doubts ----------
 const doubtState = z.enum(["open", "acknowledged", "answered", "scheduled", "resolved"]);

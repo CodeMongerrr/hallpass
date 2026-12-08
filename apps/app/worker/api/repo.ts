@@ -506,6 +506,20 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return to;
   }
 
+  // ----- lessons -----
+  const getLessonRow = async (id: string, action: string) => found(await db.query.lessons.findFirst({ where: and(eq(t.lessons.schoolId, S), eq(t.lessons.id, id)) }), "lesson", id, action);
+  async function lessonViews(rows: (typeof t.lessons.$inferSelect)[]): Promise<T.Lesson[]> {
+    if (!rows.length) return [];
+    const slots = new Map((await db.select().from(t.timetableSlots).where(and(eq(t.timetableSlots.schoolId, S), inArray(t.timetableSlots.id, rows.map((l) => l.slotId))))).map((x) => [x.id, x]));
+    const ds = await db.select({ id: t.doubts.id, lessonId: t.doubts.scheduledLessonId }).from(t.doubts)
+      .where(and(eq(t.doubts.schoolId, S), inArray(t.doubts.scheduledLessonId, rows.map((l) => l.id)), sql`${t.doubts.state} <> 'resolved'`));
+    return rows.map((l) => {
+      const sl = slots.get(l.slotId);
+      return { id: l.id, classId: l.classId, slotId: l.slotId, date: l.date, teacherId: l.teacherId, start: sl?.start ?? "", end: sl?.end ?? "", subject: sl?.subject ?? null,
+        status: l.status, topic: l.topic, notesDocumentId: l.notesDocumentId, answeredAt: iso(l.answeredAt), scheduledDoubtIds: ds.filter((d) => d.lessonId === l.id).map((d) => d.id) };
+    });
+  }
+
   const self = {
     actor,
 
@@ -769,6 +783,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       }));
     },
     async readFile(key: string) {
+      // Class notes: readable by anyone who may see notes for a class whose lesson uses this file.
+      const noteClasses = await db.select({ c: t.lessons.classId }).from(t.lessons).innerJoin(t.documents, eq(t.documents.id, t.lessons.notesDocumentId))
+        .where(and(eq(t.lessons.schoolId, S), eq(t.documents.schoolId, S), eq(t.documents.fileKey, key))).limit(50);
+      if (noteClasses.some((x) => can(actor, "notes.view", { schoolId: S, classId: x.c }).allow)) return ctx.files?.get(key) ?? null;
       // Identical files share one key, so look for any submission with it that this actor may see.
       const subs = await db.select({ id: t.submissions.id, wi: t.submissions.workItemId }).from(t.submissions).where(and(eq(t.submissions.schoolId, S), eq(t.submissions.fileKey, key))).limit(50);
       const first = await found(subs[0], "file", key, "progress.view");
@@ -1034,6 +1052,72 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");
     },
 
+    // ===== lessons and class notes =====
+    async openLesson(r: T.OpenLessonReq): Promise<T.Lesson> {
+      checkDate(r.date);
+      const slot = await found(await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.id, r.slotId)) }), "slot", r.slotId, "lesson.complete");
+      if (!slot.classId) throw new ValidationError("slot has no class");
+      await guard("lesson.complete", { classId: slot.classId }, ["slot", slot.id]);
+      if (slot.weekday !== weekdayOf(r.date)) throw new ValidationError("slot is not on that weekday");
+      const existing = await db.query.lessons.findFirst({ where: and(eq(t.lessons.schoolId, S), eq(t.lessons.slotId, r.slotId), eq(t.lessons.date, r.date)) });
+      if (existing) return (await lessonViews([existing]))[0]!;
+      // A topic not finished last time carries over to the next lesson of that class and subject.
+      const carried = await db.select({ topic: t.lessons.topic }).from(t.lessons).innerJoin(t.timetableSlots, eq(t.timetableSlots.id, t.lessons.slotId))
+        .where(and(eq(t.lessons.schoolId, S), eq(t.lessons.classId, slot.classId), slot.subject ? eq(t.timetableSlots.subject, slot.subject) : undefined,
+          inArray(t.lessons.status, ["partial", "not_held"]), lt(t.lessons.date, r.date))).orderBy(desc(t.lessons.date)).limit(1);
+      const l = { id: uid(), schoolId: S, classId: slot.classId, slotId: slot.id, date: r.date, teacherId: slot.teacherId, status: "planned" as const, topic: carried[0]?.topic ?? null, createdAt: now() };
+      await batch(db, [db.insert(t.lessons).values(l).onConflictDoNothing(), audit("lesson.open", "lesson", l.id, "ok", { date: r.date })]);
+      const row = await db.query.lessons.findFirst({ where: and(eq(t.lessons.schoolId, S), eq(t.lessons.slotId, r.slotId), eq(t.lessons.date, r.date)) });
+      return (await lessonViews([row!]))[0]!;
+    },
+    async completeLesson(id: string, r: T.CompleteLessonReq): Promise<T.Lesson> {
+      const l = await getLessonRow(id, "lesson.complete");
+      await guard("lesson.complete", { classId: l.classId }, ["lesson", id]);
+      if (r.notesDocumentId) await found(await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.id, r.notesDocumentId)) }), "document", r.notesDocumentId, "lesson.complete");
+      const doubtIds = r.resolvedDoubtIds ?? [];
+      if (doubtIds.length) {
+        const scheduled = await db.select({ id: t.doubts.id }).from(t.doubts).where(and(eq(t.doubts.schoolId, S), inArray(t.doubts.id, doubtIds), eq(t.doubts.scheduledLessonId, id)));
+        if (scheduled.length !== new Set(doubtIds).size) throw new ValidationError("only doubts scheduled for this lesson can be closed here");
+      }
+      await batch(db, [
+        db.update(t.lessons).set({ status: r.status, topic: r.topic?.trim().slice(0, 200) ?? l.topic, notesDocumentId: r.notesDocumentId ?? l.notesDocumentId, answeredAt: now() })
+          .where(and(eq(t.lessons.schoolId, S), eq(t.lessons.id, id))),
+        audit("lesson.complete", "lesson", id, "ok", { status: r.status, notes: !!(r.notesDocumentId ?? l.notesDocumentId), doubts: doubtIds.length }),
+      ]);
+      for (const d of doubtIds) await self.transitionDoubt(d, { event: "resolve" });
+      return (await lessonViews([(await getLessonRow(id, "lesson.complete"))]))[0]!;
+    },
+    async attachNotes(id: string, file: { bytes: ArrayBuffer }): Promise<T.Lesson> {
+      const l = await getLessonRow(id, "notes.share");
+      await guard("notes.share", { classId: l.classId }, ["lesson", id]);
+      if (file.bytes.byteLength > MAX_UPLOAD) throw new ValidationError("too_large", { maxBytes: MAX_UPLOAD });
+      const mime = sniffMime(new Uint8Array(file.bytes));
+      if (!mime) throw new ValidationError("unsupported file type");
+      if (!ctx.files) throw new Error("R2 binding missing");
+      const sha = await sha256Hex(file.bytes);
+      const fileKey = `${S}/${sha}`;
+      await ctx.files.put(fileKey, file.bytes, { httpMetadata: { contentType: mime } }); // R2 first, then the rows
+      await db.insert(t.documents).values({ id: uid(), schoolId: S, sha256: sha, fileKey, mime, bytes: file.bytes.byteLength, type: "notes", ownerKind: "class", ownerId: l.classId, uploadedBy: actor.userId }).onConflictDoNothing();
+      const doc = (await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.sha256, sha)) }))!;
+      await batch(db, [db.update(t.lessons).set({ notesDocumentId: doc.id }).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.id, id))), audit("notes.share", "lesson", id, "ok", { documentId: doc.id })]);
+      return (await lessonViews([(await getLessonRow(id, "notes.share"))]))[0]!;
+    },
+    async listLessons(q: { classId: string; from?: string; to?: string }): Promise<T.Lesson[]> {
+      await getClass(q.classId, "progress.view");
+      await guard("progress.view", { classId: q.classId }, ["class", q.classId]);
+      const rows = await db.select().from(t.lessons).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.classId, q.classId),
+        q.from ? gte(t.lessons.date, checkDate(q.from)) : undefined, q.to ? lte(t.lessons.date, checkDate(q.to)) : undefined)).orderBy(desc(t.lessons.date)).limit(500);
+      return lessonViews(rows);
+    },
+    async classNotes(classId: string): Promise<T.ClassNote[]> {
+      await getClass(classId, "notes.view");
+      await guard("notes.view", { classId }, ["class", classId]);
+      const rows = await db.select({ l: t.lessons, d: t.documents, subject: t.timetableSlots.subject }).from(t.lessons)
+        .innerJoin(t.documents, eq(t.documents.id, t.lessons.notesDocumentId)).leftJoin(t.timetableSlots, eq(t.timetableSlots.id, t.lessons.slotId))
+        .where(and(eq(t.lessons.schoolId, S), eq(t.lessons.classId, classId), eq(t.documents.schoolId, S))).orderBy(desc(t.lessons.date)).limit(500);
+      return rows.map(({ l, d, subject }) => ({ lessonId: l.id, date: l.date, subject, topic: l.topic, documentId: d.id, fileKey: d.fileKey, mime: d.mime }));
+    },
+
     // ===== doubts =====
     // Students raise doubts (web or chat). On an assignment, their work item is blocked on the doubt in the same batch.
     async createDoubt(r: T.CreateDoubtReq, source: "web" | "chat" = "web"): Promise<T.DoubtDetail> {
@@ -1106,6 +1190,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (r.event === "schedule") {
         if (!r.scheduledFor && !r.lessonId) throw new ValidationError("scheduledFor or lessonId required");
         set.scheduledFor = r.scheduledFor ? checkDate(r.scheduledFor) : null;
+        if (r.lessonId && (await getLessonRow(r.lessonId, "doubt.schedule")).classId !== d.classId) throw new ValidationError("lesson is in another class");
         set.scheduledLessonId = r.lessonId ?? null;
       }
       const action: Action = owner ? "doubt.create" : r.event === "schedule" ? "doubt.schedule" : "doubt.respond";

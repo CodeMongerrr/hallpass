@@ -40,6 +40,13 @@ describe("demo story", () => {
     expect(await (await as("usr_das")).attendanceConcerns({ kind: "student", classId: "cls_8a" })).toEqual([]);
   });
 
+  it("has today's 7-B Maths lesson waiting for completion on a school day", async () => {
+    const day = Number((await env.d1.prepare("SELECT strftime('%w', 'now', '+330 minutes') AS d").first<{ d: string }>())!.d);
+    const lessons = await (await as("usr_rao")).listLessons({ classId: "cls_7b" });
+    if (day === 0 || day === 6) expect(lessons).toEqual([]);
+    else expect(lessons).toEqual([expect.objectContaining({ id: "les_today_7b", status: "planned", start: "09:00", subject: "Maths", topic: "Equivalent fractions" })]);
+  });
+
   it("has one blocked doubt that the teacher sees and the work item waits on", async () => {
     const inbox = await (await as("usr_rao")).listDoubts({ classId: "cls_7b", state: "open" });
     expect(inbox).toEqual([expect.objectContaining({ id: "dbt_aarav_fr", studentName: "Aarav Shah", assignmentTitle: "Fractions worksheet", studentUserId: "usr_aarav" })]);

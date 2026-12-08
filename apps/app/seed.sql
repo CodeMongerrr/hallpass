@@ -169,3 +169,9 @@ INSERT OR IGNORE INTO doubt_messages (id, school_id, doubt_id, author_id, body, 
   ('dm_aarav_fr_1', 'sch_demo', 'dbt_aarav_fr', 'usr_aarav', 'I don''t know how to find a common denominator for Q3.', 0, CAST(strftime('%s','now') AS INTEGER) * 1000);
 UPDATE work_items SET blocked_doubt_id = 'dbt_aarav_fr' WHERE id = 'wi_aarav_fr' AND state = 'blocked';
 
+-- One lesson waiting for completion: today's first 7-B Maths period, already asked about (none on weekends).
+INSERT OR IGNORE INTO lessons (id, school_id, class_id, slot_id, date, teacher_id, status, topic, asked_at, created_at)
+  SELECT 'les_today_7b', 'sch_demo', 'cls_7b', id, date('now', '+330 minutes'), 'usr_rao', 'planned', 'Equivalent fractions',
+    CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000
+  FROM timetable_slots WHERE id = 'tt_usr_rao_' || strftime('%w', 'now', '+330 minutes') || '_0900';
+
