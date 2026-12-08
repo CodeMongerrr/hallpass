@@ -54,7 +54,11 @@ export function makeEnv() {
   const env: any = {
     DB: d1(sqlite),
     INBOUND: queue(inbound), OUTBOX: queue(outbox),
-    FILES: { head: async (k: string) => (files.has(k) ? {} : null), put: async (k: string, v: Uint8Array) => { files.set(k, v); } },
+    FILES: {
+      head: async (k: string) => (files.has(k) ? {} : null),
+      put: async (k: string, v: Uint8Array | ArrayBuffer | string) => { files.set(k, typeof v === "string" ? new TextEncoder().encode(v) : new Uint8Array(v as ArrayBuffer)); },
+      get: async (k: string) => { const v = files.get(k); return v ? { arrayBuffer: async () => v.slice().buffer, text: async () => new TextDecoder().decode(v) } : null; },
+    },
     SCHOOL_LIVE: { idFromName: (n: string) => n, get: (id: string) => ({ broadcast: async (event: unknown) => { broadcasts.push({ school: id, event }); }, fetch: async (r: Request) => new Response(JSON.parse(r.headers.get("X-Hallpass-Scope") ?? "{}").userId ?? null), closeUser: async (u: string) => { closedUsers.push({ school: id, userId: u }); return 1; } }) },
     PARSE_DOC: { get: async (id: string) => ({ sendEvent: async (ev: unknown) => { workflowEvents.push({ id, ev }); } }) },
     TELEGRAM_BOT_TOKEN: "123:TEST", TELEGRAM_WEBHOOK_SECRET: "s3cret-webhook-token", TELEGRAM_BOT_USERNAME: "hallpass_aibot", OPS_TOKEN: "ops-token",

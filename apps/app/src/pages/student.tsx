@@ -5,7 +5,9 @@ import { remote } from "../lib/remote";
 import { ClassNotes } from "./lessons";
 import { DEMO, useMutation } from "../lib/api";
 
-import { ago } from "../lib/tracker";
+import { ago, dayAround, minuteOf, schoolMinute } from "../lib/tracker";
+import { todayWeekday, useSchedule } from "./student-schedule";
+import { doubtStatus } from "./doubts";
 import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 
 const SUBJECT_COLOR: Record<string, string> = { Maths: "bg-sky", Science: "bg-go", English: "bg-plum", Hindi: "bg-[#f08a4b]", Social: "bg-ink-2", Computer: "bg-bus" };
@@ -61,6 +63,46 @@ function OnIt({ workId }: { workId: string }) {
   );
 }
 
+/** Home's first card: what's on now and next, who teaches it and where, and where to ask for help. */
+function StudentDay({ items }: { items: ReturnType<typeof myWork> }) {
+  const s = useStore();
+  const { periods, error, retry } = useSchedule();
+  const minute = DEMO ? minuteOf(Date.now()) : schoolMinute(s.school.timezone);
+  const today = periods?.filter((p) => p.weekday === todayWeekday(s.school.timezone)) ?? [];
+  const { now, next, done } = dayAround(today, minute);
+  const ask = (subject: string | null) => {
+    const work = items.find(({ a, w }) => a.subject === subject && w.state !== "completed" && w.state !== "submitted");
+    return work ? `/student/doubts?assignment=${work.a.id}` : "/student/doubts";
+  };
+  const Row = ({ tag, p }: { tag: string; p: NonNullable<typeof now> }) => (
+    <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+      <div>
+        <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {p.start}–{p.end}</p>
+        <p className="text-xl font-black">{p.subject ?? "Class"}</p>
+        <p className="text-sm text-ink-2">{p.teacher.name}{p.roomName ? ` · ${p.roomName}` : ""}</p>
+      </div>
+      <LinkButton to={ask(p.subject)} tone="ghost">Ask for help</LinkButton>
+    </div>
+  );
+  let body;
+  if (error) body = <><p className="font-semibold">Couldn't load your timetable.</p><p className="text-sm text-ink-2">Your work below is still up to date.</p><Button tone="ghost" className="mt-2" onClick={retry}>Try again</Button></>;
+  else if (!periods) body = <p aria-busy="true" className="text-ink-2">Loading your day…</p>;
+  else if (!periods.length) body = <p className="font-semibold">Your timetable isn't published yet. Your school adds it.</p>;
+  else if (!today.length) body = <p className="font-semibold">No classes today.</p>;
+  else body = (
+    <div className="divide-y divide-rule">
+      {now ? <Row tag="Now" p={now} /> : <p className="pb-3 font-semibold">{done ? "No more classes today." : next ? `Free until ${next.start}.` : ""}</p>}
+      {next && <Row tag="Next" p={next} />}
+    </div>
+  );
+  return (
+    <Card className="mb-6 p-5" as="section" aria-labelledby="my-day">
+      <div className="mb-3 flex items-center justify-between gap-2"><h2 id="my-day" className="text-lg font-extrabold">Today</h2><Link to="/student/learning/schedule" className="inline-flex min-h-11 items-center text-sm font-semibold underline">Whole timetable</Link></div>
+      {body}
+    </Card>
+  );
+}
+
 /** Home: what is due soon. My learning: everything, with feedback. Same cards, two places (plan section 3). */
 export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
   const s = useStore();
@@ -70,20 +112,35 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
   const [stuck, setStuck] = useState<string>();
   const fb = s.feedback.map((f) => ({ f, sub: s.submissions.find((x) => x.id === f.submissionId)! })).filter(({ sub }) => items.some(({ w }) => w.id === sub.workItemId)).sort((a, b) => b.f.at - a.f.at);
   const first = s.me?.name.split(" ")[0];
+  const meStudent = s.me?.studentId ?? s.me?.userId;
+  const helping = s.doubts.filter((d) => d.studentId === meStudent && d.state !== "resolved").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   return (
     <>
       {view === "learning" ? <PageHeader title="My learning"><LinkButton to="/student/learning/schedule" tone="ghost">Timetable</LinkButton></PageHeader> : <>
-      <PageHeader title={`Hi ${first}`}><LinkButton to="/student/learning/schedule" tone="ghost">Timetable</LinkButton></PageHeader>
+      <PageHeader title={`Hi ${first}`} />
+      <StudentDay items={items} />
       <Card className={cx("mb-6 p-5", overdue.length ? "bg-pen-soft" : "bg-bus-soft")} as="div">
         <p className="text-lg font-semibold">
           {open.length === 0 ? "You're all caught up." : <>You have <strong>{open.length}</strong> thing{open.length > 1 ? "s" : ""} to do{overdue.length ? <>, <span className="text-pen">{overdue.length} past the due time</span></> : ""}. Next up: <strong>{open[0]!.a.title}</strong>, due {fmtDue(open[0]!.a.dueAt)}.</>}
         </p>
       </Card>
+      {helping.length > 0 && (
+        <section aria-labelledby="my-questions" className="mb-6">
+          <h2 id="my-questions" className="mb-2 text-xl font-black">Your questions</h2>
+          <ul className="space-y-2">
+            {helping.slice(0, 3).map((d) => (
+              <li key={d.id}><Link to="/student/doubts" className="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-ink bg-white p-3 hover:bg-bus-soft">
+                <span className="font-semibold">{d.assignmentTitle ?? "General question"}{d.questionRef ? ` · ${d.questionRef}` : ""}</span><Tag tone={doubtStatus(d).tone}>{doubtStatus(d).text}</Tag>
+              </Link></li>
+            ))}
+          </ul>
+        </section>
+      )}
       <h2 className="mb-2 text-xl font-black">This week</h2>
       <WeekStrip items={items} />
       </>}
-      <h2 className={cx("mb-3 text-xl font-black", view === "home" && "mt-8")}>{view === "home" ? "Due soon" : "Assignments"}</h2>
+      <h2 className={cx("mb-3 text-xl font-black", view === "home" && "mt-8")}>{view === "home" ? "Due next" : "Assignments"}</h2>
       {items.length === 0 && <Empty title="Nothing assigned yet">When a teacher sets work for your class it shows up here and in Telegram.</Empty>}
       {view === "home" && items.length > 0 && open.length === 0 && <Empty title="Nothing due right now" />}
       <ul className="grid gap-3 md:grid-cols-2">
