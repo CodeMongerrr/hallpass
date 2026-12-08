@@ -60,7 +60,7 @@ type School = { id: string; timezone: string };
 type Policy = { version: number; quietStart: string; quietEnd: string; ladder: Ladder };
 type Item = { id: string; studentId: string; state: WorkState; lastActivityAt: number | null; assignmentId: string; title: string; dueAt: number; classId: string; className: string; teacherId: string; studentName: string };
 
-async function policyFor(env: Env, schoolId: string): Promise<Policy> {
+export async function policyFor(env: Env, schoolId: string): Promise<Policy> {
   const p = await env.DB.prepare(`SELECT version, quiet_start, quiet_end, ladder FROM policies WHERE school_id = ? ORDER BY version DESC LIMIT 1`).bind(schoolId)
     .first<{ version: number; quiet_start: string; quiet_end: string; ladder: string }>();
   if (!p) return { version: 0, quietStart: "21:00", quietEnd: "07:00", ladder: DEFAULT_LADDER };
