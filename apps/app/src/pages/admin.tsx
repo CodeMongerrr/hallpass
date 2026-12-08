@@ -578,20 +578,53 @@ function explain(evs: AuditEvent[]) {
   return parts.join(" ");
 }
 
+// GET /api/trace/:correlationId/why (Backend route over AI's explainTrace).
+// shortcut: proposed shape until Backend publishes it in worker/api/types.ts; swap for the real type then.
+export type TraceWhy = { text: string; source: "model" | "template"; decidingEventId: string | null };
+
+function useWhy(cid: string, evs: AuditEvent[] | undefined) {
+  const [state, setState] = useState<{ status: "idle" | "loading" | "ok" | "error"; why?: TraceWhy; error?: ApiProblem }>({ status: "idle" });
+  const ask = async () => {
+    setState({ status: "loading" });
+    try {
+      const why = DEMO
+        ? await mockRequest<TraceWhy>(() => ({ text: explain(evs!), source: "template", decidingEventId: (evs!.find((e) => e.outcome === "denied" || e.outcome === "failed") ?? evs![evs!.length - 1]!).id }), 700)
+        : await api<TraceWhy>(`/api/trace/${encodeURIComponent(cid)}/why`);
+      setState({ status: "ok", why });
+    } catch (e) {
+      setState({ status: "error", error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't explain this one.", 0, "internal") });
+    }
+  };
+  useEffect(() => setState({ status: "idle" }), [cid]);
+  return { ...state, ask };
+}
+
 export function AdminTrace() {
   const { cid = "" } = useParams();
   const evs = groupByCorrelation(useStore().audit).find(([c]) => c === cid)?.[1];
+  const why = useWhy(cid, evs);
   if (!evs) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/audit">audit timeline</Link>.</Empty>;
   const t0 = evs[0]!.at, cost = evs.reduce((t, e) => t + (e.costUsd ?? 0), 0), latency = evs.reduce((t, e) => t + (e.latencyMs ?? 0), 0);
   return (
     <>
       <p className="mb-2"><Link to="/admin/audit" className="inline-flex items-center text-sm underline">← Audit timeline</Link></p>
-      <PageHeader kicker={`Trace ${cid}`} title="Why did this happen?" />
-      <Card className="bg-bus-soft p-5" as="div"><p className="text-lg leading-relaxed">{explain(evs)}</p></Card>
+      <PageHeader kicker={`Trace ${cid}`} title="What happened, step by step">
+        <Button tone="bus" disabled={why.status === "loading"} aria-controls="why-answer" onClick={() => void why.ask()}>{why.status === "loading" ? "Working it out…" : why.status === "ok" ? "Ask again" : "Why did this happen?"}</Button>
+      </PageHeader>
+      <div id="why-answer" aria-live="polite">
+        {why.status === "ok" && why.why && (
+          <Card className="bg-bus-soft p-5" as="div">
+            <p className="text-lg leading-relaxed">{why.why.text}</p>
+            <p className="mt-2 text-xs text-ink-2">{why.why.source === "model" ? "Written by the model from the steps below; check the highlighted step." : "Built from the rules, not the model."}</p>
+          </Card>
+        )}
+        {why.status === "error" && why.error && <ProblemNotice compact problem={{ ...why.error, title: `Couldn't explain this one, so here is every step instead. ${why.error.title}` }} onRetry={() => void why.ask()} />}
+      </div>
       <p className="mt-4 flex flex-wrap gap-4 text-sm text-ink-2"><span>{evs.length} steps</span><span>{latency} ms measured</span><span>${cost.toFixed(4)} model cost</span><span>{new Date(t0).toLocaleString()}</span></p>
       <ol className="relative mt-6 space-y-0 border-l-2 border-ink pl-6">
         {evs.map((e) => (
-          <li key={e.id} className="relative pb-5">
+          <li key={e.id} className={cx("relative pb-5", why.why?.decidingEventId === e.id && "mb-5 rounded-sm bg-pen-soft pb-0 outline-2 outline-offset-4 outline-pen")} aria-current={why.why?.decidingEventId === e.id ? "step" : undefined}>
+            {why.why?.decidingEventId === e.id && <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-pen">Deciding step</p>}
             <span aria-hidden className={cx("absolute -left-[33px] grid size-4 place-items-center rounded-full border-2 border-ink text-[8px]", e.outcome === "ok" ? "bg-go" : e.outcome === "skipped" ? "bg-white" : "bg-pen")} />
             <p className="font-mono text-xs text-ink-2">+{Math.round((e.at - t0) / 1000)}s · <span aria-label={e.actorKind}>{actorIcon[e.actorKind]}</span> {e.actorKind} · {e.actorName}{e.channel ? ` · ${e.channel}` : ""}</p>
             <p className="mt-0.5 flex flex-wrap items-center gap-2"><code className="font-mono font-semibold">{e.action}</code><Tag tone={outcomeTone[e.outcome]}>{e.outcome}</Tag>{e.latencyMs != null && <span className="text-xs text-ink-2">{e.latencyMs} ms</span>}{e.costUsd != null && <span className="text-xs text-ink-2">${e.costUsd}</span>}</p>
