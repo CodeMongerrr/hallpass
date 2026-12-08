@@ -121,3 +121,13 @@ export type AssignmentInsight = {
 };
 export type InsightGroup = { issue: string; questionRef?: string; students: { id: string; name: string }[]; evidenceIds: string[]; basis: "confirmed" | "inferred" };
 export type InsightPayload = { summary: string; groups: InsightGroup[] };
+
+// Lessons and class notes: Backend's types from be/lessons, copied until that merges.
+export type LessonStatus = "planned" | "completed" | "partial" | "not_held";
+export type Lesson = {
+  id: string; classId: string; slotId: string; date: string; teacherId: string; start: string; end: string; subject: string | null;
+  status: LessonStatus; topic: string | null; notesDocumentId: string | null; answeredAt: string | null;
+  scheduledDoubtIds: string[]; // doubts scheduled for this lesson, open to be closed when it is marked
+};
+export type CompleteLessonReq = { status: Exclude<LessonStatus, "planned">; topic?: string; notesDocumentId?: string; resolvedDoubtIds?: string[] };
+export type ClassNote = { lessonId: string; date: string; subject: string | null; topic: string | null; documentId: string; fileKey: string; mime: string };

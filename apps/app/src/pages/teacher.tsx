@@ -9,6 +9,7 @@ import { ago, schoolDate } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
+import { LessonCompletion } from "./lessons";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -449,6 +450,7 @@ export function TeacherOverview() {
           </ol>
         )}
       </Card>
+      <div className="mt-6"><LessonCompletion /></div>
       <Drawer open={briefing} onClose={() => setBriefing(false)} title="Morning briefing"><BriefingPreview /></Drawer>
     </>
   );

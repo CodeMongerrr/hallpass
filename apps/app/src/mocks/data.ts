@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AssignmentInsight, AttendanceRow, InsightGroup, InsightPayload, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AssignmentInsight, AttendanceRow, ClassNote, Lesson, InsightGroup, InsightPayload, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -338,4 +338,19 @@ export const insights: AssignmentInsight[] = [
       grp("No iodine at home", "confirmed", ["s_9"], ["d_4"], "Iodine test"),
     ],
   }),
+];
+
+// Today's lessons for each slot, plus last week's notes so My learning has something to show.
+const lesson = (l: Partial<Lesson> & Pick<Lesson, "id" | "classId" | "slotId" | "date" | "teacherId" | "start" | "end">): Lesson =>
+  ({ subject: null, status: "planned", topic: null, notesDocumentId: null, answeredAt: null, scheduledDoubtIds: [], ...l });
+export const lessons: Lesson[] = [
+  ...timetable.map((t) => lesson({ id: `ls_${t.id}`, classId: t.classId ?? "", slotId: t.id, teacherId: t.teacherId, date: todayStr, start: t.start, end: t.end, subject: t.subject ?? null,
+    // The conclusions doubt was scheduled for Anjali Rao's next 7-B Science lesson.
+    scheduledDoubtIds: t.teacherId === "t_rao" && t.classId === "c_7b" && t.start === "08:00" ? ["d_3"] : [] })),
+  lesson({ id: "ls_past1", classId: "c_7b", slotId: "tt_t_rao_1", teacherId: "t_rao", date: days.at(-2)!, start: "08:00", end: "08:45", subject: "Science", status: "completed", topic: "Photosynthesis: the starch test", notesDocumentId: "doc_n1", answeredAt: new Date(NOW - 24 * 60 * MINUTE).toISOString() }),
+  lesson({ id: "ls_past2", classId: "c_7b", slotId: "tt_t_reddy_3", teacherId: "t_reddy", date: days.at(-3)!, start: "09:40", end: "10:25", subject: "Maths", status: "partial", topic: "Adding unlike fractions (continues next lesson)", notesDocumentId: "doc_n2", answeredAt: new Date(NOW - 2 * 24 * 60 * MINUTE).toISOString() }),
+];
+export const classNotes: ClassNote[] = [
+  { lessonId: "ls_past1", date: days.at(-2)!, subject: "Science", topic: "Photosynthesis: the starch test", documentId: "doc_n1", fileKey: "demo/starch-test-notes.pdf", mime: "application/pdf" },
+  { lessonId: "ls_past2", date: days.at(-3)!, subject: "Maths", topic: "Adding unlike fractions (continues next lesson)", documentId: "doc_n2", fileKey: "demo/fractions-board.jpg", mime: "image/jpeg" },
 ];
