@@ -57,7 +57,8 @@ describe("outbox", () => {
     fakeTelegram((method) => (method === "sendMessage" ? { status: 502, json: { ok: false, description: "Bad Gateway" } } : undefined));
     const id = await put();
     const m = queueMsg({ outboxId: id }); await deliver(h.env, m as any);
-    expect(m.retried).toEqual({ delaySeconds: 10 });
+    expect(m.retried!.delaySeconds).toBeGreaterThanOrEqual(8); // 10 s with +-20% jitter
+    expect(m.retried!.delaySeconds).toBeLessThanOrEqual(12);
     h.sql(`UPDATE outbox SET attempts = ?, not_before = NULL WHERE id = ?`, MAX_SEND_ATTEMPTS - 1, id);
     const last = queueMsg({ outboxId: id }); await deliver(h.env, last as any);
     expect(row(id).status).toBe("dead"); expect(last.acked).toBe(true);
@@ -98,7 +99,27 @@ describe("reconciler", () => {
       VALUES ('in1', 'telegram', 'x:1', 'c', '{"text":"secret","from":{"channelUserId":"1","displayName":"Riya"}}', 'processing', 5, ?, 0)`, Date.now() - 1);
     expect(await reconcile(h.env)).toMatchObject({ dead: 2 });
     expect(row(id).status).toBe("dead");
-    expect(JSON.parse(h.sql(`SELECT envelope FROM inbound_messages WHERE id = 'in1'`)[0].envelope)).toEqual({ from: { channelUserId: "1" } });
+    expect(h.sql(`SELECT status FROM inbound_messages WHERE id = 'in1'`)[0].status).toBe("dead"); // kept for a retry from the dashboard
     expect(h.sql(`SELECT action FROM audit_events`)).toEqual([{ action: "send_failure" }]);
+  });
+});
+
+describe("dead inbound rows", () => {
+  it("a linked person's dead message is visible to their school and keeps its text for a retry", async () => {
+    const { seed } = await import("./harness");
+    const { telegramWebhook } = await import("../../apps/app/worker/channels/gateway");
+    const { processInbound } = await import("../../apps/app/worker/channels/inbound");
+    const { deps } = await import("../../apps/app/worker/channels/deps");
+    const { listDead } = await import("../../apps/app/worker/jobs/dlq");
+    const { post, msgUpdate } = await import("./harness");
+    seed(h.sql); fakeTelegram();
+    const orig = deps.handle;
+    deps.handle = async () => { const { ValidationError } = await import("../../packages/core/src/index"); throw new ValidationError("bad"); };
+    try {
+      await telegramWebhook(post(msgUpdate({ from: 501, chat: 501, text: "keep me" })), h.env);
+      await expect(processInbound(h.env, h.inbound[0]!.body.inboundId)).rejects.toThrow();
+    } finally { deps.handle = orig; }
+    expect((await listDead(h.env, "schA")).map((x) => x.kind)).toEqual(["inbound"]);
+    expect(h.sql(`SELECT json_extract(envelope, '$.text') AS t FROM inbound_messages`)[0].t).toBe("keep me");
   });
 });

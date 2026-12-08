@@ -1,6 +1,6 @@
 // Inbound consumer: claim -> resolve who and where (links only, never message text) -> link commands ->
 // files to R2 -> classify -> handler. Unlinked people get onboarding only; their messages are redacted.
-import { AppError, can, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
+import { can, isRetryable, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
 import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, type Inbound } from "@hallpass/channels";
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
@@ -36,13 +36,13 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
     return "done";
   } catch (err) {
     // A 4xx-type error will fail the same way again: park it as dead instead of looping.
-    const permanent = err instanceof AppError && err.status < 500;
+    const permanent = !isRetryable(err);
     const status = permanent || row.attempts >= MAX_INBOUND_ATTEMPTS ? "dead" : "failed";
-    // A dead row is never read again: keep ids only. A slower twin that lost the lease writes nothing.
-    await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL, envelope = ? WHERE id = ? AND locked_until = ?`)
-      .bind(status, (err as Error)?.name ?? "Error", JSON.stringify(status === "dead" ? scrub(e, false) : e), inboundId, lease).run();
-    if (permanent) return "dead";
-    throw err;
+    // Dead rows of linked people keep their content so an admin can retry them from the dashboard (GET /ops/dead);
+    // strangers' rows keep ids only. school_id makes them visible to that school. A twin that lost the lease writes nothing.
+    await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL, envelope = ?, school_id = ? WHERE id = ? AND locked_until = ?`)
+      .bind(status, (err as Error)?.name ?? "Error", JSON.stringify(status === "dead" ? scrub(e, !!e.from.userId) : e), e.schoolId ?? null, inboundId, lease).run();
+    throw err; // the queue handler acks non-retryable errors and retries the rest
   }
 }
 

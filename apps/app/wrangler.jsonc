@@ -29,6 +29,8 @@
   "ai": { "binding": "AI" },
   // Semantic search over school policy and assignment material.
   "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs" }],
+  // Per-key limits for sign-in, registration and /ops (Workers Rate Limiting).
+  "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }],
   // Every minute: reconciler (re-enqueue rows a queue lost). Every 15: reminder sweep, morning briefings, stale check-ins.
   "triggers": { "crons": ["* * * * *", "*/15 * * * *"] }
 }

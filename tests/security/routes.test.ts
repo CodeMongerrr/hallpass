@@ -55,3 +55,36 @@ describe("/live", () => {
     expect(await res.text()).toBe("tchA");
   });
 });
+
+describe("dead letters", () => {
+  const deadRow = (id: string, school: string) => h.sql(`INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, error, created_at)
+    VALUES (?, ?, ?, 'c', 'telegram', '1', '{"kind":"text","text":"x"}', 'dead', 8, '502 Bad Gateway', 0)`, id, id, school);
+  beforeEach(() => { deadRow("oA", "schA"); deadRow("oB", "schB"); });
+
+  it("an admin lists only their school's dead letters, as problem+json when refused", async () => {
+    const refused = await call("/ops/dead");
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("content-type")).toBe("application/problem+json");
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    const body = (await (await call("/ops/dead?school=schB")).json()) as { items: { id: string }[] };
+    expect(body.items.map((x) => x.id)).toEqual(["oA"]);
+  });
+
+  it("retry requeues its own school's row once; another school's id is not found", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    expect((await call("/ops/dead/outbox/oB/retry", { method: "POST" })).status).toBe(404);
+    expect((await call("/ops/dead/outbox/oA/retry", { method: "POST" })).status).toBe(204);
+    expect((await call("/ops/dead/outbox/oA/retry", { method: "POST" })).status).toBe(404); // already pending
+    expect(h.sql(`SELECT id, status, attempts FROM outbox ORDER BY id`)).toEqual([{ id: "oA", status: "pending", attempts: 0 }, { id: "oB", status: "dead", attempts: 8 }]);
+    expect(h.outbox.map((m) => m.body.outboxId)).toEqual(["oA"]);
+    expect(h.sql(`SELECT action, resource_id FROM audit_events`)).toEqual([{ action: "dlq.retry", resource_id: "oA" }]);
+  });
+});
+
+describe("ops hardening", () => {
+  it("refuses a cross-site POST even with an admin session", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    expect((await call("/ops/run?job=sweep", { method: "POST", headers: { origin: "https://evil.example" } })).status).toBe(403);
+    expect((await call("/ops/run?job=sweep", { method: "POST", headers: { origin: "https://x" } })).status).toBe(200);
+  });
+});

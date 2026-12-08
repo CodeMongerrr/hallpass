@@ -19,10 +19,10 @@ export async function reconcile(env: Env, now = Date.now()) {
        AND COALESCE(not_before, created_at) < ? ORDER BY created_at LIMIT ?`,
   ).bind(MAX_SEND_ATTEMPTS, now, now - GRACE_MS, BATCH).all<{ id: string }>()).results;
   // Out of attempts but stuck (a crash on the last try leaves a lease that redeliveries skip): park as dead so
-  // it shows on the dashboard, with an audit row for failed sends. Dead inbound rows keep ids only.
+  // it shows on the dashboard (GET /ops/dead) for a retry, with an audit row for failed sends.
   const deadIn = await env.DB.prepare(
     `UPDATE inbound_messages SET status = 'dead', error = COALESCE(error, 'stuck'), locked_until = NULL,
-       envelope = json_remove(envelope, '$.text', '$.from.displayName')
+       envelope = CASE WHEN json_extract(envelope, '$.from.userId') IS NULL THEN json_remove(envelope, '$.text', '$.from.displayName') ELSE envelope END
      WHERE attempts >= ? AND status IN ('received', 'processing', 'failed') AND (locked_until IS NULL OR locked_until < ?)`,
   ).bind(MAX_INBOUND_ATTEMPTS, now).run();
   const deadOut = (await env.DB.prepare(

@@ -1,18 +1,39 @@
 import { Hono } from "hono";
+import { AppError, AuthError, ForbiddenError, RateLimited, ValidationError, isRetryable, toProblem } from "@hallpass/core";
+import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { processInbound } from "./channels/inbound";
 import { deliver, type OutboxMsg } from "./channels/outbox";
+import { listDead, retryDead } from "./jobs/dlq";
 import { reconcile } from "./jobs/reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
 // Owners: api/ = Backend, channels/ + jobs/ + live/ = Distributed Systems, AI calls via @hallpass/ai.
-const app = new Hono<{ Bindings: Env }>();
+type Vars = { correlationId: string };
+const app = new Hono<{ Bindings: Env; Variables: Vars }>();
+
+// Order (PLAN 7a): correlation id, security headers, rate limit, auth, validation, handler, onError.
+// /api/* runs Backend's own chain inside its router; these cover the routes this file owns.
+app.use("*", async (c, next) => {
+  c.set("correlationId", crypto.randomUUID());
+  await next();
+  if (c.res.status === 101) return; // a WebSocket upgrade response cannot be rebuilt with new headers
+  c.header("x-correlation-id", c.get("correlationId"));
+  c.header("x-content-type-options", "nosniff");
+  c.header("referrer-policy", "same-origin");
+});
+app.onError((e, c) => {
+  if (!(e instanceof AppError)) console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: c.req.path, outcome: "error", error: (e as Error)?.name }));
+  const p = toProblem(e, c.get("correlationId"));
+  return c.body(JSON.stringify(p.body), p.status as 500, { "content-type": "application/problem+json" });
+});
 
 app.get("/api/health", (c) => c.json({ ok: true }));
+app.route("/api", api);
 
 app.post("/webhooks/telegram", (c) => telegramWebhook(c.req.raw, c.env));
 
@@ -20,24 +41,34 @@ app.post("/webhooks/telegram", (c) => telegramWebhook(c.req.raw, c.env));
 app.get("/live", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") return c.text("expected websocket", 426);
   const s = await deps.session(c.req.raw, c.env);
-  if (!s) return c.text("unauthorized", 401);
+  if (!s) throw new AuthError("no_session");
   const headers = new Headers(c.req.raw.headers);
   headers.set("X-Hallpass-User", s.userId);
   return c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(s.schoolId)).fetch(new Request(c.req.raw, { headers }));
 });
 
-// Demo and ops trigger: POST /ops/run?job=sweep|briefing|checkins|all
-// An admin session runs it for their own school; the OPS_TOKEN bearer (scripts) may name any school.
-app.post("/ops/run", async (c) => {
-  let schoolId: string | undefined;
+// /ops/*: an admin session acts on its own school; the OPS_TOKEN bearer (scripts) may name any school.
+app.use("/ops/*", async (c, next) => {
+  // CSRF: a browser's state-changing request must come from our own origin (scripts send no Origin).
+  const origin = c.req.header("origin");
+  if (c.req.method !== "GET" && origin && origin !== new URL(c.req.url).origin) throw new ForbiddenError("bad_origin");
+  // Optional so tests and older configs without the binding still run.
+  const limiter: RateLimit | undefined = c.env.RATE_LIMIT;
+  if (limiter && !(await limiter.limit({ key: `ops:${c.req.header("cf-connecting-ip") ?? "?"}` })).success) throw new RateLimited("rate_limited", 60);
+  await next();
+});
+async function opsActor(c: { req: { header(n: string): string | undefined; raw: Request; query(k: string): string | undefined }; env: Env }) {
   const bearer = c.req.header("Authorization")?.replace(/^Bearer /, "");
-  if (bearer && c.env.OPS_TOKEN && (await safeEqual(bearer, c.env.OPS_TOKEN))) schoolId = c.req.query("school") || undefined;
-  else {
-    const s = await deps.session(c.req.raw, c.env);
-    if (!s) return c.json({ error: "unauthorized" }, 401);
-    if (s.role !== "admin") return c.json({ error: "forbidden", reason: "role_lacks_action" }, 403);
-    schoolId = s.schoolId;
-  }
+  if (bearer && c.env.OPS_TOKEN && (await safeEqual(bearer, c.env.OPS_TOKEN))) return { userId: "ops", schoolId: c.req.query("school") || undefined };
+  const s = await deps.session(c.req.raw, c.env);
+  if (!s) throw new AuthError("no_session");
+  if (s.role !== "admin") throw new ForbiddenError("role_lacks_action");
+  return { userId: s.userId, schoolId: s.schoolId as string | undefined };
+}
+
+// Demo trigger: POST /ops/run?job=sweep|briefing|checkins|all
+app.post("/ops/run", async (c) => {
+  const { schoolId } = await opsActor(c);
   const job = c.req.query("job") ?? "all";
   const now = Date.now();
   const out: Record<string, unknown> = {};
@@ -46,6 +77,22 @@ app.post("/ops/run", async (c) => {
   if (job === "checkins" || job === "all") out.checkins = await expireCheckins(c.env, now);
   return c.json(out);
 });
+
+// Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
+app.get("/ops/dead", async (c) => {
+  const { schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  return c.json({ items: await listDead(c.env, schoolId) });
+});
+app.post("/ops/dead/:kind/:id/retry", async (c) => {
+  const { userId, schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  await retryDead(c.env, schoolId, c.req.param("kind"), c.req.param("id"), userId, c.get("correlationId"));
+  return c.body(null, 204);
+});
+
+// Spread retries so a burst of failures does not come back as a burst.
+const jitter = (s: number) => Math.max(1, Math.round(s * (0.8 + Math.random() * 0.4)));
 
 export default {
   fetch: app.fetch,
@@ -59,7 +106,8 @@ export default {
         try { await processInbound(env, m.body.inboundId); m.ack(); } // done, skipped or dead (permanent): all final
         catch (err) {
           console.error(JSON.stringify({ at: "inbound", inboundId: m.body.inboundId, attempt: m.attempts, error: String((err as Error)?.message ?? err).slice(0, 200) }));
-          m.retry({ delaySeconds: Math.min(300, 5 * 2 ** m.attempts) });
+          if (!isRetryable(err)) m.ack(); // processInbound already parked it as dead
+          else m.retry({ delaySeconds: jitter(Math.min(300, 5 * 2 ** m.attempts)) });
         }
       }
     }

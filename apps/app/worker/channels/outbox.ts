@@ -65,7 +65,8 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)):
     const permanent = te && !te.retryable;
     const status = permanent ? "failed" : row.attempts >= MAX_SEND_ATTEMPTS ? "dead" : "pending";
     // 429 tells us how long to wait; otherwise exponential backoff, 10 s .. 1 h. not_before keeps the reconciler off it meanwhile.
-    const delay = te?.retryAfter ?? Math.min(3600, 10 * 2 ** (row.attempts - 1));
+    const base = Math.min(3600, 10 * 2 ** (row.attempts - 1));
+    const delay = te?.retryAfter ?? Math.max(1, Math.round(base * (0.8 + Math.random() * 0.4))); // jitter, except when Telegram names the wait
     const error = te ? `${te.status} ${te.description}`.slice(0, 300) : String((err as Error)?.name ?? "error"); // never the message text
     const stmts = [env.DB.prepare(`UPDATE outbox SET status = ?, error = ?, locked_until = NULL, not_before = ? WHERE id = ?`).bind(status, error, now + delay * 1000, row.id)];
     if (status !== "pending" && row.school_id) stmts.push(env.DB.prepare(

@@ -1,0 +1,46 @@
+# Hallpass runbook
+
+Run commands from `apps/app`. Production commands need `wrangler login` on the Cloudflare account in `wrangler.jsonc`,
+and the real `database_id` there (it says `local-only` until the first deploy; every `--remote` and time-travel command fails until then).
+
+## Restore D1 to a point in time (Time Travel)
+
+D1 keeps 30 days of history on the paid plan (7 on free). A restore rewinds the whole database; nothing after that moment survives.
+
+1. Stop writes: pause the agent from the admin page, and remove the Telegram webhook so updates wait at Telegram (they are kept for 24 h):
+   `pnpm tsx ../../scripts/telegram-setup.ts --info` to record the URL, then call `deleteWebhook` (without `drop_pending_updates`).
+2. Find the moment just before the damage. Audit events and `inbound_messages.received_at` give exact times.
+3. Get a bookmark for it and note the current one, so the restore can itself be undone:
+   ```bash
+   npx wrangler d1 time-travel info hallpass --timestamp=2026-12-08T10:15:00+05:30
+   npx wrangler d1 time-travel info hallpass
+   ```
+4. Restore:
+   ```bash
+   npx wrangler d1 time-travel restore hallpass --bookmark=<bookmark from step 3>
+   ```
+5. Check: `npx wrangler d1 execute hallpass --remote --command "SELECT max(created_at) FROM audit_events"`.
+6. Resume: set the webhook again (`pnpm tsx ../../scripts/telegram-setup.ts https://<host>`). Telegram replays what it held.
+   Only updates that arrived after step 1 are replayed. Messages we acknowledged between the restore point and step 1
+   are gone from D1; rebuild what matters from `audit_events` exports and the R2 originals, and tell the affected teachers.
+7. R2 files are not rewound. Objects are keyed by sha256, so files written after the restore point are orphans, not damage.
+
+## Messages stuck or failing
+
+- **Dead letters**: admin dashboard, or `GET /ops/dead` (admin session). `POST /ops/dead/<inbound|outbox>/<id>/retry` requeues one; it is audited as `dlq.retry`.
+- **Nothing is moving**: the reconciler cron (every minute) re-enqueues `received`/expired `processing` inbound rows and `pending` outbox rows older than a minute. If it is not running, check `triggers.crons` and the Worker's cron logs.
+- **Telegram errors**: `pnpm tsx ../../scripts/telegram-setup.ts --info` shows `last_error_message` and the pending count.
+- **Bot blocked by a user**: outbox rows end `failed` with `403 Forbidden: bot was blocked by the user`. Not retryable; the person has to start the bot again.
+
+## Run jobs by hand
+
+```bash
+curl -X POST "https://<host>/ops/run?job=sweep" -H "Authorization: Bearer $OPS_TOKEN"     # reminders
+curl -X POST "https://<host>/ops/run?job=briefing" -H "Authorization: Bearer $OPS_TOKEN"  # 07:30 briefing now
+```
+Both are idempotent: running them twice sends nothing new.
+
+## Rotate secrets
+
+- Webhook secret: `wrangler secret put TELEGRAM_WEBHOOK_SECRET`, then rerun `telegram-setup.ts` so Telegram sends the new one. Between the two steps the webhook answers 401 and Telegram retries.
+- Bot token: revoke in BotFather, `wrangler secret put TELEGRAM_BOT_TOKEN`, rerun `telegram-setup.ts`.
