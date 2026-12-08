@@ -1356,8 +1356,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (actor.role === "guardian") { await audit("progress.view", "work_item", id, "denied", { reason: "guardian_limited_view" }); throw new ForbiddenError("guardian_limited_view"); }
       const subs = await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), eq(t.submissions.workItemId, id))).orderBy(asc(t.submissions.attempt));
       const fb = subs.length ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((s) => s.id)))).orderBy(asc(t.feedback.createdAt)) : [];
+      // The file's type lives with the stored object, so a photo, a PDF and a voice note show as what they are.
+      const mimes = new Map(await Promise.all(subs.filter((s) => s.fileKey).map(async (s) => [s.fileKey!, (await ctx.files?.head(s.fileKey!))?.httpMetadata?.contentType ?? null] as const)));
       return subs.map((s) => ({
-        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: s.text, fileKey: s.fileKey, mime: null, createdAt: s.createdAt.toISOString(),
+        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: s.text, fileKey: s.fileKey, mime: s.fileKey ? mimes.get(s.fileKey) ?? null : null, createdAt: s.createdAt.toISOString(),
         feedback: fb.filter((f) => f.submissionId === s.id).map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, createdAt: f.createdAt.toISOString() })),
       }));
     },
@@ -2384,6 +2386,7 @@ export function sniffMime(b: Uint8Array): string | null {
   if (at(0, "RIFF") && at(8, "WEBP")) return "image/webp";
   if (at(4, "ftyp")) return at(8, "heic") || at(8, "heix") || at(8, "mif1") ? "image/heic" : at(8, "M4A ") ? "audio/mp4" : "video/mp4";
   if (at(0, "OggS")) return "audio/ogg";
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "audio/webm"; // a voice note recorded in Chrome or Firefox
   if (at(0, "ID3") || (b[0] === 0xff && ((b[1] ?? 0) & 0xe0) === 0xe0)) return "audio/mpeg";
   return null;
 }

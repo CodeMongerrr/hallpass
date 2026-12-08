@@ -62,6 +62,25 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return (await res.json()) as T;
 }
 
+/** A multipart POST with upload progress (fetch can't report it). Same headers, cookies and errors as api(). */
+export function upload<T>(path: string, body: FormData, idemKey: string, onProgress: (sent: number, total: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path);
+    x.withCredentials = true;
+    x.setRequestHeader("Accept", "application/json");
+    x.setRequestHeader("Idempotency-Key", idemKey);
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    x.onerror = () => reject(new ApiProblem("Can't reach the school server. Check your connection and try again.", 0, "network"));
+    x.onload = async () => {
+      const res = new Response(x.responseText, { status: x.status, headers: { "Content-Type": x.getResponseHeader("Content-Type") ?? "", "X-Correlation-Id": x.getResponseHeader("X-Correlation-Id") ?? "" } });
+      if (!res.ok) return reject(await toApiProblem(res));
+      try { resolve((await res.json()) as T); } catch { reject(new ApiProblem("The server sent something we didn't expect.", res.status, "bad_response")); }
+    };
+    x.send(body);
+  });
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Mock request: same timing and failure shape as a real one. `?fail=1` in the URL forces an error to show the error states. */
 export async function mockRequest<T>(fn: () => T, ms = 350): Promise<T> {
