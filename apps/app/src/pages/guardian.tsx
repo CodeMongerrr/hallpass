@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO, api, mockWrite, useMutation } from "../lib/api";
-import { LANGS, dueInWords, isLang, t, type Lang } from "../lib/translate";
+import { LANGS, OFFERED, dueInWords, isLang, t, type Lang } from "../lib/translate";
 import { MISSING } from "../lib/remote";
 
 import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
@@ -40,7 +40,7 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
     <label className="inline-flex items-center gap-2 text-sm font-semibold">
       Translate
       <select className="rounded-md border-2 border-ink bg-white px-2 py-2" value={lang} onChange={(e) => void pick(e.target.value as Lang)}>
-        {LANGS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        {OFFERED.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select>
     </label>
   );
