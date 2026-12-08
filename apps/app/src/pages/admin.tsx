@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
-import { ApiProblem, MOCK, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
+import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
+import { MISSING, remote } from "../lib/remote";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -104,7 +105,7 @@ function FailedDeliveries() {
       setItems((await api<{ items: DeadItem[] }>("/ops/dead")).items); setDemo(false);
     } catch (e) {
       // shortcut: the mock sign-in has no real admin session, so the endpoint refuses; show seeded rows marked as demo.
-      if (MOCK) { setItems((cur) => cur ?? deadItems); setDemo(true); }
+      if (DEMO) { setItems((cur) => cur ?? deadItems); setDemo(true); }
       else setLoadError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load failed deliveries.", 0, "internal"));
     }
   }, []);
@@ -131,7 +132,7 @@ function FailedDeliveries() {
   return (
     <Card className={cx("mt-6 p-5", n > 0 && "border-pen")}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-extrabold">Failed deliveries {items && <span className="text-pen tabular-nums">{n}</span>} {demo && <Tag>demo data</Tag>}</h2>
+        <h2 className="text-lg font-extrabold">Failed deliveries {items && <span className={cx("tabular-nums", n > 0 ? "text-pen" : "text-ink-2")}>{n}</span>} {demo && <Tag>demo data</Tag>}</h2>
         <p className="text-sm text-ink-2">These gave up after their retries. Fix the cause, then retry.</p>
       </div>
       {loadError && <div className="mt-3"><ProblemNotice compact problem={loadError} onRetry={() => void load()} /></div>}
@@ -164,8 +165,9 @@ export function AdminPulse() {
   const totalOverdue = Object.values(grid).reduce((t, r) => t + Object.values(r).reduce((a, b) => a + b, 0), 0);
   const blocked = s.workItems.filter((w) => w.state === "blocked");
   const waiting = s.proposals.filter((p) => p.state === "pending" || p.state === "needs_clarification");
-  const onLeave = s.checkins.filter((c) => c.status === "on_leave");
-  const coverOpen = s.timetable.filter((t) => onLeave.some((c) => c.teacherId === t.teacherId) && !s.coverApprovals[t.id]).length;
+  // Real mode reads today's cover requests; demo derives them from seeded leave check-ins.
+  const onLeave = DEMO ? s.checkins.filter((c) => c.status === "on_leave") : [...new Set(s.coverRequests.map((r) => r.absentTeacherId))].map((teacherId) => ({ teacherId }));
+  const coverOpen = DEMO ? s.timetable.filter((t) => onLeave.some((c) => c.teacherId === t.teacherId) && !s.coverApprovals[t.id]).length : s.coverRequests.filter((r) => !r.coverTeacherId).length;
   const nowMin = minuteOf(Date.now());
   const loads = s.teachers.map((t) => ({
     t, periods: s.timetable.filter((x) => x.teacherId === t.id).length,
@@ -178,7 +180,7 @@ export function AdminPulse() {
 
   return (
     <>
-      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title="School pulse"><PauseSwitch /></PageHeader>
+      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title="School pulse">{DEMO && <PauseSwitch />}</PageHeader>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Overdue pieces of work" value={totalOverdue} alert={totalOverdue > 10} hint="across all classes" />
         <Stat label="Students stuck" value={blocked.length} alert={blocked.length > 0} hint="teacher already told" />
@@ -212,7 +214,7 @@ export function AdminPulse() {
             {worst && worst.n > 0 && (
               <p className="mt-3 text-sm text-ink-2">
                 <span className="pen-mark font-semibold text-ink">{worst.c.name} {worst.sub}</span> is the worst spot with {worst.n} overdue.
-                {worst.c.telegramLinked ? ` ${worst.c.studentCount - worst.c.linkedCount} students there haven't linked Telegram, so reminders can't reach them.` : " The class isn't linked to Telegram yet, so reminders can't reach anyone there."}
+                {worst.c.telegramLinked === false ? " The class isn't linked to Telegram yet, so reminders can't reach anyone there." : worst.c.linkedCount < worst.c.studentCount ? ` ${worst.c.studentCount - worst.c.linkedCount} students there haven't linked Telegram, so reminders can't reach them.` : ""}
               </p>
             )}
           </div>
@@ -220,6 +222,7 @@ export function AdminPulse() {
 
         <Card className="p-5">
           <h2 className="text-lg font-extrabold">Waiting on a person</h2>
+          {waiting.length === 0 && coverOpen === 0 && !s.rosterImport.conflicts.some((c) => !c.resolution) && <p className="mt-2 text-ink-2">Nothing is waiting on a person right now.</p>}
           <ul className="mt-3 divide-y divide-rule">
             {waiting.map((p) => (
               <li key={p.id} className="flex items-center justify-between gap-3 py-3">
@@ -279,7 +282,7 @@ export function AdminPulse() {
           </ul>
           <p className="mt-3 text-xs text-ink-2"><span className="inline-block size-2 bg-ink" /> periods <span className="ml-2 inline-block size-2 bg-pen" /> cover this week</p>
         </Card>
-        <CostMeter s={s} />
+        {DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}
       </div>
     </>
   );
@@ -287,8 +290,15 @@ export function AdminPulse() {
 
 export function AdminClasses() {
   const s = useStore();
-  const [invite, setInvite] = useState<{ cls: string; role: string; code: string } | null>(null);
-  const m = useMutation(mockWrite("POST /api/invites", (classId: string, cls: string, role: "student" | "guardian") => setInvite({ cls, role, code: actions.createInvite(classId, role) })));
+  const [invite, setInvite] = useState<{ who: string; role: string; code: string; link: string | null } | null>(null);
+  const [pick, setPick] = useState<Record<string, string>>({}); // classId -> studentId
+  // The API invites one person: a teacher (optionally for a class), or a student or parent for one student.
+  const m = useMutation(DEMO
+    ? mockWrite("demo", (who: string, role: "teacher" | "student" | "guardian", classId: string, _studentId?: string) => { const code = actions.createInvite(classId, role); setInvite({ who, role, code, link: `https://t.me/hallpass_aibot?start=${code}` }); })
+    : async (idemKey: string, who: string, role: "teacher" | "student" | "guardian", classId: string, studentId?: string) => {
+        const r = await remote.invite(idemKey, role === "teacher" ? { role, classId } : { role, studentId: studentId! });
+        setInvite({ who, role, code: r.code, link: r.telegramLink });
+      });
   return (
     <>
       <PageHeader kicker={s.school.name} title="Classes and invites"><Link to="/admin/roster" className="inline-flex items-center rounded-md border-2 border-ink bg-white px-4 font-semibold shadow-slip-sm">Import roster</Link></PageHeader>
@@ -297,13 +307,13 @@ export function AdminClasses() {
         <Card className="mb-6 bg-bus-soft p-5" as="div">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">New {invite.role} invite · {invite.cls} · expires in 72 h · works once</p>
+              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">New {invite.role === "guardian" ? "parent" : invite.role} invite · {invite.who} · expires in 72 h · works once</p>
               <p className="mt-1 font-mono text-3xl font-semibold tracking-widest">{invite.code}</p>
-              <p className="mt-2 text-sm">Link: <code className="break-all">t.me/hallpass_aibot?start={invite.code}</code></p>
+              {invite.link && <p className="mt-2 text-sm">Link: <code className="break-all">{invite.link}</code></p>}
               <p className="mt-1 text-xs text-ink-2">We only keep a hash of this code. Copy it now; it won't be shown again.</p>
             </div>
             <div className="flex gap-2">
-              <Button tone="ghost" onClick={() => navigator.clipboard?.writeText(`https://t.me/hallpass_aibot?start=${invite.code}`)}>Copy link</Button>
+              <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.link ?? invite.code)}>{invite.link ? "Copy link" : "Copy code"}</Button>
               <Button tone="ghost" onClick={() => setInvite(null)}>Done</Button>
             </div>
           </div>
@@ -312,23 +322,30 @@ export function AdminClasses() {
       {s.classes.length === 0 && <Empty title="No classes yet">Import a roster or add a class to get join codes for Telegram groups.</Empty>}
       <div className="grid gap-4 md:grid-cols-2">
         {s.classes.map((c) => {
-          const pct = Math.round((c.linkedCount / c.studentCount) * 100);
+          const pct = c.studentCount ? Math.round((c.linkedCount / c.studentCount) * 100) : 0;
+          const roster = s.students.filter((x) => x.classId === c.id);
+          const sid = pick[c.id] ?? roster[0]?.id;
+          const st = roster.find((x) => x.id === sid);
           return (
             <Card key={c.id} className="p-5" as="article">
               <div className="flex items-start justify-between gap-3">
                 <div><p className="text-sm text-ink-2">{c.grade}</p><h2 className="text-3xl font-black">{c.name}</h2></div>
-                {c.telegramLinked ? <Tag tone="go">Telegram group linked</Tag> : <Tag tone="pen">No Telegram group</Tag>}
+                {c.telegramLinked === undefined ? null : c.telegramLinked ? <Tag tone="go">Telegram group linked</Tag> : <Tag tone="pen">No Telegram group</Tag>}
               </div>
-              <p className="mt-3 text-sm">Join code for the group: <code className="rounded bg-paper px-1.5 py-0.5 font-mono font-semibold">/link {c.joinCode}</code></p>
+              {c.joinCode && <p className="mt-3 text-sm">Join code for the group: <code className="rounded bg-paper px-1.5 py-0.5 font-mono font-semibold">/link {c.joinCode}</code></p>}
               <div className="mt-3">
                 <div className="flex justify-between text-sm"><span>{c.linkedCount} of {c.studentCount} students reachable</span><span className="font-semibold tabular-nums">{pct}%</span></div>
                 <div className="mt-1 h-3 overflow-hidden rounded-full border-2 border-ink bg-white"><div className={cx("h-full", pct < 50 ? "bg-pen" : "bg-go")} style={{ width: `${pct}%` }} /></div>
               </div>
-              <p className="mt-3 flex -space-x-2">{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id)!; return <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button tone="bus" disabled={m.pending} onClick={() => void m.run(c.id, c.name, "student")}>Invite students</Button>
-                <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(c.id, c.name, "guardian")}>Invite parents</Button>
-              </div>
+              <p className="mt-3 flex -space-x-2">{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id); return t && <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
+              {roster.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-end gap-2">
+                  <Field label="Student"><Select value={sid} onChange={(e) => setPick({ ...pick, [c.id]: e.target.value })}>{roster.map((x) => <option key={x.id} value={x.id}>{x.name}{x.linked ? "" : " (not linked)"}</option>)}</Select></Field>
+                  <Button tone="bus" disabled={m.pending || !st} onClick={() => void m.run(st!.name, "student", c.id, sid)}>Invite student</Button>
+                  <Button tone="ghost" disabled={m.pending || !st} onClick={() => void m.run(`parent of ${st!.name}`, "guardian", c.id, sid)}>Invite parent</Button>
+                </div>
+              )}
+              <Button tone="ghost" className="mt-2" disabled={m.pending} onClick={() => void m.run(`teacher for ${c.name}`, "teacher", c.id)}>Invite a teacher</Button>
             </Card>
           );
         })}
@@ -338,6 +355,10 @@ export function AdminClasses() {
 }
 
 export function AdminRoster() {
+  if (!DEMO) return <><PageHeader title="Roster import" /><NotYet what="Roster import with duplicate review" needs={MISSING.roster} /></>;
+  return <RosterReview />;
+}
+function RosterReview() {
   const s = useStore(), ri = s.rosterImport;
   const [done, setDone] = useState(false);
   const m = useMutation(mockWrite("POST /api/classes/:id/roster/commit", () => setDone(true)));
@@ -398,6 +419,10 @@ const policyDiff = (a: Policy, b: Policy) => {
 };
 
 export function AdminPolicy() {
+  if (!DEMO) return <><PageHeader title="Policy" /><NotYet what="The policy editor" needs={MISSING.policy} /></>;
+  return <PolicyEditor />;
+}
+function PolicyEditor() {
   const s = useStore(), current = s.policies[0]!;
   const [viewing, setViewing] = useState(current.version);
   const [draft, setDraft] = useState<Policy>(current);

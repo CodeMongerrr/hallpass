@@ -2,8 +2,16 @@
 // { title, status, code, correlationId }. Writes carry an Idempotency-Key so a retry can't apply twice.
 import { useCallback, useRef, useState } from "react";
 
-// shortcut: true until Backend ships the /api endpoints; flip per call by passing a real path with mock=false.
-export const MOCK = true;
+// Demo mode: seeded data, no server. Opt in with ?demo (kept for the tab, so links don't drop it); ?demo=off leaves.
+// Only dev builds, or a build made with VITE_ALLOW_DEMO=1 (a public demo site), honour it; production ignores ?demo.
+export const DEMO_ALLOWED = import.meta.env.DEV || import.meta.env.VITE_ALLOW_DEMO === "1";
+export function demoMode(allowed = DEMO_ALLOWED): boolean {
+  if (!allowed || typeof location === "undefined" || typeof sessionStorage === "undefined") return false; // tests, workers, SSR
+  const q = new URLSearchParams(location.search).get("demo");
+  if (q !== null) q === "off" ? sessionStorage.removeItem("hallpass.demo") : sessionStorage.setItem("hallpass.demo", "1");
+  return sessionStorage.getItem("hallpass.demo") === "1";
+}
+export const DEMO = demoMode();
 
 export class ApiProblem extends Error {
   constructor(readonly title: string, readonly status: number, readonly code: string, readonly correlationId?: string) {
@@ -17,7 +25,9 @@ export async function toApiProblem(res: Response): Promise<ApiProblem> {
   if (res.headers.get("Content-Type")?.includes("json")) {
     try {
       const b = (await res.json()) as { title?: string; code?: string; correlationId?: string; error?: string; reason?: string };
-      return new ApiProblem(b.title ?? friendly(res.status), res.status, b.code ?? b.error ?? "internal", b.correlationId ?? cid);
+      // Server titles are sometimes codes ("not_your_class", "turnstile"): only show ones written as a sentence.
+      const readable = b.title && /[A-Z]/.test(b.title[0]!) && b.title.includes(" ") ? b.title : friendly(res.status);
+      return new ApiProblem(readable, res.status, b.code ?? b.error ?? "internal", b.correlationId ?? cid);
     } catch { /* fall through to the generic message */ }
   }
   return new ApiProblem(friendly(res.status), res.status, "internal", cid);
@@ -25,6 +35,7 @@ export async function toApiProblem(res: Response): Promise<ApiProblem> {
 
 const friendly = (status: number) =>
   status === 401 ? "Your session ended. Sign in again." :
+  status === 400 ? "Something in that form wasn't accepted. Check it and try again." :
   status === 403 ? "You don't have access to this." :
   status === 404 ? "We couldn't find that." :
   status === 409 ? "Someone changed this at the same time. Reload and try again." :
@@ -78,7 +89,8 @@ export function useMutation<A extends unknown[]>(send: (idemKey: string, ...args
     busy.current = true;
     setPendingArgs(args); setError(null);
     try {
-      const sig = JSON.stringify(args);
+      // Files stringify to {}, so describe them; otherwise two different files would share a key.
+      const sig = JSON.stringify(args, (_k, v) => (v instanceof File ? { file: v.name, size: v.size, at: v.lastModified } : v));
       if (last.current?.args !== sig) last.current = { key: newKey(), args: sig };
       await send(last.current.key, ...args);
       last.current = null;

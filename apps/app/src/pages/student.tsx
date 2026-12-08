@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { actions, useStore, type State } from "../lib/store";
-import { mockWrite, useMutation } from "../lib/api";
+import { actions, useStore, write, type State } from "../lib/store";
+import { remote } from "../lib/remote";
+import { useMutation } from "../lib/api";
 
 import { ago } from "../lib/tracker";
 import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 
 const SUBJECT_COLOR: Record<string, string> = { Maths: "bg-sky", Science: "bg-go", English: "bg-plum", Hindi: "bg-[#f08a4b]", Social: "bg-ink-2", Computer: "bg-bus" };
-const myWork = (s: State) => s.workItems.filter((w) => w.studentId === (s.me?.userId ?? "s_0")).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
+const myWork = (s: State) => s.workItems.filter((w) => w.studentId === (s.me?.studentId ?? s.me?.userId ?? "s_0")).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
 
 function WeekStrip({ items }: { items: ReturnType<typeof myWork> }) {
   const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
@@ -39,9 +40,9 @@ function WeekStrip({ items }: { items: ReturnType<typeof myWork> }) {
 
 function StuckForm({ workId, onDone }: { workId: string; onDone: () => void }) {
   const [reason, setReason] = useState("");
-  const m = useMutation(mockWrite("POST /api/work/:id/transition {stuck}", actions.moveWork));
+  const m = useMutation(write((k, id: string, reason: string) => remote.moveWork(k, id, "blocked", reason), (id: string, reason: string) => actions.moveWork(id, "blocked", reason)));
   return (
-    <form className="mt-3 space-y-2 rounded-md border-2 border-pen bg-pen-soft p-3" onSubmit={async (e) => { e.preventDefault(); if (await m.run(workId, "blocked", reason)) onDone(); }}>
+    <form className="mt-3 space-y-2 rounded-md border-2 border-pen bg-pen-soft p-3" onSubmit={async (e) => { e.preventDefault(); if (await m.run(workId, reason)) onDone(); }}>
       <Field label="What are you stuck on?" hint="Your teacher sees exactly this. Reminders pause while they look."><Input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Q9, I don't know how to find a common denominator" /></Field>
       {m.error && <ProblemNotice compact problem={m.error} />}
       <div className="flex gap-2"><Button tone="pen" disabled={m.pending}>{m.pending ? "Sending…" : "Tell my teacher"}</Button><Button tone="ghost" type="button" onClick={onDone}>Cancel</Button></div>
@@ -50,10 +51,10 @@ function StuckForm({ workId, onDone }: { workId: string; onDone: () => void }) {
 }
 
 function OnIt({ workId }: { workId: string }) {
-  const m = useMutation(mockWrite("POST /api/work/:id/transition {progress}", actions.moveWork));
+  const m = useMutation(write((k, id: string) => remote.moveWork(k, id, "in_progress"), (id: string) => actions.moveWork(id, "in_progress")));
   return (
     <>
-      <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(workId, "in_progress")}>I'm on it</Button>
+      <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(workId)}>I'm on it</Button>
       {m.error && <div className="w-full"><ProblemNotice compact problem={m.error} /></div>}
     </>
   );
@@ -70,7 +71,7 @@ export function StudentHome() {
 
   return (
     <>
-      <PageHeader kicker={s.classes.find((c) => c.id === "c_7b")?.name} title={`Hi ${first}`} />
+      <PageHeader kicker={s.classes.find((c) => c.id === s.students.find((x) => x.id === s.me?.studentId)?.classId)?.name} title={`Hi ${first}`} />
       <Card className={cx("mb-6 p-5", overdue.length ? "bg-pen-soft" : "bg-bus-soft")} as="div">
         <p className="text-lg font-semibold">
           {open.length === 0 ? "You're all caught up." : <>You have <strong>{open.length}</strong> thing{open.length > 1 ? "s" : ""} to do{overdue.length ? <>, <span className="text-pen">{overdue.length} past the due time</span></> : ""}. Next up: <strong>{open[0]!.a.title}</strong>, due {fmtDue(open[0]!.a.dueAt)}.</>}
@@ -126,7 +127,10 @@ export function StudentSubmit() {
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [sent, setSent] = useState(false);
-  const m = useMutation(mockWrite("POST /api/work/:id/submissions", actions.submitWork));
+  const m = useMutation(write(
+    (k, id: string, sub: { kind: Kind; text?: string; file?: File | null }) => remote.submitWork(k, id, sub),
+    (id: string, sub: { kind: Kind; text?: string; file?: File | null }) => actions.submitWork(id, { kind: sub.kind, text: sub.text, fileName: sub.file?.name }),
+  ));
   const w = s.workItems.find((x) => x.id === workId);
   if (!w) return <Empty title="Not found" />;
   const a = s.assignments.find((x) => x.id === w.assignmentId)!;
@@ -154,7 +158,7 @@ export function StudentSubmit() {
               </button>
             ))}
           </div>
-          <form onSubmit={async (e) => { e.preventDefault(); if (await m.run(w.id, kind === "text" ? { kind, text } : { kind, fileName: file?.name })) setSent(true); }} className="space-y-4">
+          <form onSubmit={async (e) => { e.preventDefault(); if (await m.run(w.id, kind === "text" ? { kind, text } : { kind, file })) setSent(true); }} className="space-y-4">
             {kind === "text" ? (
               <Field label="Your answer"><Textarea required rows={8} value={text} onChange={(e) => setText(e.target.value)} /></Field>
             ) : (

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { actions, useStore } from "../lib/store";
-import { mockWrite, useMutation } from "../lib/api";
+import { DEMO, mockWrite, useMutation } from "../lib/api";
+import { MISSING } from "../lib/remote";
 
 import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
 import type { WorkState } from "../mocks/types";
@@ -20,7 +21,9 @@ const HEADING: Record<string, (n: string) => string> = {
 
 export function GuardianHome() {
   const s = useStore();
-  const g = s.guardians.find((x) => x.id === s.me?.userId) ?? s.guardians[0]!;
+  const me = s.me!;
+  // Real mode has no guardian profile endpoint yet: build one from /api/me with the default digest settings.
+  const g = s.guardians.find((x) => x.id === me.userId) ?? s.guardians[0] ?? { id: me.userId, name: me.name, phone: "", locale: me.locale, digestTime: "19:30", quiet: false, childIds: me.childIds ?? [] };
   const kids = s.students.filter((st) => g.childIds.includes(st.id));
   const [draft, setDraft] = useState({ locale: g.locale, digestTime: g.digestTime, quiet: g.quiet });
   const [saved, setSaved] = useState(false);
@@ -39,7 +42,7 @@ export function GuardianHome() {
           const first = k.name.split(" ")[0];
           return (
             <Card key={k.id} className="p-5" as="article">
-              <p className="text-sm text-ink-2">{s.classes.find((c) => c.id === k.classId)?.name} · {s.school.name}</p>
+              <p className="text-sm text-ink-2">{[s.classes.find((c) => c.id === k.classId)?.name, s.school.name].filter(Boolean).join(" · ")}</p>
               <h2 className="text-3xl font-black">{first}</h2>
               <p className={cx("mt-3 rounded-md p-3 text-lg", late.length ? "bg-pen-soft" : "bg-go-soft")}>
                 {late.length
@@ -55,7 +58,7 @@ export function GuardianHome() {
                   </li>
                 ))}
               </ul>
-              {!s.policies[0]!.guardianGrades && <p className="mt-3 text-xs text-ink-2">Marks aren't shared by the school in the digest. Ask the class teacher if you need them.</p>}
+              {!s.policies[0]?.guardianGrades && <p className="mt-3 text-xs text-ink-2">Marks aren't shared by the school in the digest. Ask the class teacher if you need them.</p>}
             </Card>
           );
         })}
@@ -71,8 +74,9 @@ export function GuardianHome() {
             <span><span className="block font-semibold">Quiet mode</span><span className="text-sm text-ink-2">For exam weeks or travel. We hold everything except messages the school marks urgent. Same as sending /quiet to the bot.</span></span>
           </label>
           {m.error && <ProblemNotice compact problem={m.error} />}
+          {!DEMO && <p className="text-sm text-ink-2">Saving these isn't connected yet (needs <code className="font-mono">{MISSING.digest}</code>). Until then, send <strong>/quiet</strong> to @hallpass_aibot.</p>}
           <div className="flex items-center gap-3">
-            <Button disabled={!dirty || m.pending}>{m.pending ? "Saving…" : "Save"}</Button>
+            <Button disabled={!DEMO || !dirty || m.pending}>{m.pending ? "Saving…" : "Save"}</Button>
             {saved && !dirty && <p role="status" className="text-sm font-semibold text-go">Saved</p>}
           </div>
         </form>
