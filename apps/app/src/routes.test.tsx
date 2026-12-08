@@ -149,7 +149,7 @@ describe("journey back from a detail link", () => {
     signInAs("teacher");
     const p = await open("/teacher/work");
     await p.loaded();
-    const detail = [...p.el.querySelectorAll("main a")].find((a) => /^\/teacher\/work\/[^/]+$/.test(a.getAttribute("href") ?? "") && !/briefs|new/.test(a.getAttribute("href")!));
+    const detail = [...p.el.querySelectorAll("main a")].find((a) => /^\/teacher\/work\/[^/]+$/.test(a.getAttribute("href") ?? "") && !/briefs|new|library/.test(a.getAttribute("href")!));
     expect(detail, "the work list links to at least one assignment").toBeTruthy();
     await click(detail);
     await p.until("assignment detail open", () => p.at() === detail!.getAttribute("href"));
@@ -186,5 +186,34 @@ describe("teaching drafts from what the class finds hard (#81)", () => {
     expect(p.el.textContent).toMatch(/Nothing is sent from here/);
     await click([...p.el.querySelectorAll("dialog button")].find((b) => name(b) === "Suggest practice"));
     await p.until("practice draft", () => /1\. Write two fractions equal to 1\/3/.test((p.el.querySelector("dialog textarea") as HTMLTextAreaElement | null)?.value ?? ""));
+  });
+});
+
+describe("school document library (#80)", () => {
+  it("LIB-1 admin: Settings → Library lists documents, answers a question, and a source opens at its section", async () => {
+    signInAs("admin");
+    const p = await open("/admin/settings");
+    await p.loaded();
+    await click([...p.el.querySelectorAll("main a")].find((a) => a.getAttribute("href") === "/admin/settings/library"));
+    await p.until("library list loaded", () => /Family communication policy/.test(p.el.textContent ?? ""));
+    expect(p.el.textContent).toMatch(/Other versions \(1\)/);
+    const box = [...p.el.querySelectorAll("main input")].find((i) => i.closest("label")?.textContent?.includes("Ask the school's documents"));
+    await act(async () => type(box!, "When can parents receive reminders?"));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Ask"));
+    await p.until("answer with a source", () => !!p.el.querySelector('main a[href="/admin/settings/library/lib_pol2/0"]') && /8 am and 8 pm/.test(p.el.textContent ?? ""));
+    await click(p.el.querySelector('main a[href="/admin/settings/library/lib_pol2/0"]'));
+    await p.until("section open", () => p.at() === "/admin/settings/library/lib_pol2/0" && /From January, parents receive reminders/.test(p.el.textContent ?? ""));
+    expect([...p.el.querySelectorAll('nav[aria-label="Sections"] a')].map(name)).toEqual(["Reminders", "Fees"]);
+  });
+  it("LIB-2 teacher: Academic work has a Library tab, and a question the documents don't cover says so", async () => {
+    signInAs("teacher");
+    const p = await open("/teacher/work/library");
+    await p.loaded();
+    await p.until("library list loaded", () => /Family communication policy/.test(p.el.textContent ?? ""));
+    expect([...p.el.querySelectorAll("main a")].some((a) => a.getAttribute("href") === "/teacher/work/library")).toBe(true);
+    const box = [...p.el.querySelectorAll("main input")].find((i) => i.closest("label")?.textContent?.includes("Ask the school's documents"));
+    await act(async () => type(box!, "What colour is the sports day uniform?"));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Ask"));
+    await p.until("not in the documents", () => /That isn't in the school's documents\./.test(p.el.textContent ?? ""));
   });
 });

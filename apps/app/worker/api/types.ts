@@ -425,6 +425,26 @@ export type MoveStudentReq = { classId: string; preview?: boolean };
 // PUT  /api/coordinators/:id/grades { gradeIds } -> 204
 // PATCH /api/users/:id/role { role } -> 204   staff roles only; the last admin cannot step down without a successor
 export type SetRoleReq = { role: "admin" | "coordinator" | "teacher" };
+// ---------- school document library (#80) ----------
+// audience: staff (admin, coordinators, teachers), school (everyone in the school, families included), or one class.
+export type LibraryDoc = {
+  id: string; documentId: string; seriesId: string; version: number; title: string; kind: "policy" | "material";
+  audience: "staff" | "school" | "class"; classId: string | null; state: "draft" | "published" | "superseded";
+  publishedAt: string | null; createdAt: string; sections?: number;
+};
+export type LibraryCreateReq = { documentId: string; title: string; kind: "policy" | "material"; audience: "staff" | "school" | "class"; classId?: string; seriesId?: string };
+// One section of a document, opened from a citation; headings lets the reader move to the others.
+export type LibrarySection = { doc: LibraryDoc; section: { id: number; heading: string; text: string }; headings: { id: number; heading: string }[] };
+// Where a cited or excerpted passage is: open it with GET /api/library/:entryId/sections/:sectionId.
+export type LibrarySource = { entryId: string; title: string; version: number; kind: "policy" | "material"; sectionId: number; heading: string };
+// answered: answer backed by citations. conflict: documents disagree; answer says how, excerpts show both.
+// not_found: "That isn't in the school's documents.", with the closest excerpts if any.
+// excerpts_only: no checked answer (model unavailable or answer unverifiable); the excerpts are the closest passages.
+export type LibraryAnswerRes = {
+  status: "answered" | "conflict" | "not_found" | "excerpts_only"; answer: string;
+  citations: (LibrarySource & { quote: string })[]; excerpts: (LibrarySource & { text: string })[];
+  withheld: number; // passages left out because they read like instructions to the system: worth telling the publisher
+};
 
 // ---------- briefs: an uploaded or pasted brief on its way to an assignment ----------
 // States: reading -> needs_input (open questions) | ready -> published; failed (unreadable: replace the file or use

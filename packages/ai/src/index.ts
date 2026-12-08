@@ -14,6 +14,7 @@ import { assignmentInsight, type Insight, type InsightCache, type InsightInput }
 import { translateValues, type TranslateCache, type Translated } from "./translate";
 import { draftTeachingAction, type TeachingDraft, type TeachingInput } from "./teaching";
 import { parseBrief, type BriefParse, type BriefSchool, type BriefSource } from "./brief";
+import { answerFromLibrary, type LibraryAnswer, type LibrarySection } from "./library";
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
@@ -31,6 +32,8 @@ export * from "./insights";
 export * from "./translate";
 export * from "./teaching";
 export * from "./brief";
+export * from "./library";
+export { LIBRARY } from "./prompts/library";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";
@@ -58,6 +61,8 @@ export interface Harness {
   draftTeachingAction(input: TeachingInput, meta: { correlationId: string; schoolId?: string }): Promise<TeachingDraft>;
   // #66: a teacher's brief (file or pasted text) to reviewable fields; pass Backend's cached markdown when there is one
   parseBrief(input: { source: BriefSource; markdown?: string; school: BriefSchool }, meta: { correlationId: string; schoolId?: string; promptVersion?: string }): Promise<BriefParse>;
+  // #80: answer a question from sections of published documents the asker may see, quoting them
+  answerFromLibrary(q: { question: string; sections: LibrarySection[] }, meta: { correlationId: string; schoolId?: string }): Promise<LibraryAnswer>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -96,6 +101,7 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     translateValues: (texts, lang, meta) => translateValues(client, texts, lang, { ...meta, sink }),
     draftTeachingAction: (input, meta) => draftTeachingAction(client, input, meta),
     parseBrief: (input, meta) => parseBrief(client, env.AI, input, meta),
+    answerFromLibrary: (q, meta) => answerFromLibrary(client, q, meta),
   };
 }
 
