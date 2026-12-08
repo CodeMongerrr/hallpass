@@ -232,6 +232,7 @@ api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChild
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 // Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.
 api.get("/trace/:correlationId/why", async (c) => {
+  await limit(c, "trace"); // each call may run the model
   const correlationId = z.string().regex(/^[\w:.-]{1,100}$/).parse(c.req.param("correlationId"));
   const { events, timezone } = await c.var.repo.traceEvents(correlationId);
   if (!events.length) throw new NotFoundError("trace");

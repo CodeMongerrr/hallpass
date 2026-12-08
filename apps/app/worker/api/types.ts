@@ -186,6 +186,7 @@ export type CoverRequest = {
   id: string; absentTeacherId: string; slot: TimetableSlot; date: string;
   coverTeacherId: string | null; state: "open" | "proposed" | "assigned" | "declined" | "cancelled";
   candidates: CoverCandidate[]; // ranked best first
+  explanation: string; // why the first candidate leads, in one or two plain sentences written in code; "" once assigned
 };
 // POST /api/cover  teacher reports absence (self), or admin for a teacher -> CoverRequest[] one per slot that day
 export type LeaveReq = { date: string; teacherId?: string };

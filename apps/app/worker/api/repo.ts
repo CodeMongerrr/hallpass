@@ -7,7 +7,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import type { TraceEvent } from "@hallpass/ai";
+import { coverFacts, coverTemplate, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -912,6 +912,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (!reqs.length) return [];
       const slots = await slotsFor();
       const teachers = await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher")));
+      const classNames = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((x) => [x.id, x.name]));
+      const roomNames = new Map((await db.select({ id: t.rooms.id, name: t.rooms.name }).from(t.rooms).where(eq(t.rooms.schoolId, S))).map((x) => [x.id, x.name]));
       const tcSubjects = await db.select({ id: t.teacherClasses.teacherId, s: t.teacherClasses.subject }).from(t.teacherClasses).where(eq(t.teacherClasses.schoolId, S));
       const subjects = (id: string) => [...new Set([...tcSubjects.filter((x) => x.id === id).map((x) => x.s), ...slots.filter((x) => x.teacherId === id).map((x) => x.subject)].filter((x): x is string => !!x))];
       const [mon, sun] = weekOf(date);
@@ -933,7 +935,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           buildingNear: (id) => buildingNear(slots.filter((s) => s.teacherId === id), wd, slot.start, bOf), slotBuilding: bOf(slot.roomId), coversThisWeek,
         });
         const { schoolId: _, ...sl } = slot;
-        return [{ id: r.id, absentTeacherId: r.absentTeacherId, slot: sl, date: r.date, coverTeacherId: r.coverTeacherId, state: r.state, candidates }];
+        const explanation = r.state === "assigned" ? "" : coverTemplate(coverFacts({
+          absentTeacher: teachers.find((x) => x.id === r.absentTeacherId)?.name ?? "",
+          slot: { start: slot.start, end: slot.end, subject: slot.subject, className: slot.classId ? classNames.get(slot.classId) : null, roomName: roomNames.get(slot.roomId) },
+          candidates,
+        }));
+        return [{ id: r.id, absentTeacherId: r.absentTeacherId, slot: sl, date: r.date, coverTeacherId: r.coverTeacherId, state: r.state, candidates, explanation }];
       }).sort((a, b) => a.slot.start.localeCompare(b.slot.start));
     },
     async assignCover(id: string, coverTeacherId: string): Promise<T.CoverRequest> {
@@ -950,7 +957,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       ]);
       if (!changed(res[0])) throw new ConflictError("cover request changed, reload");
       live({ type: "cover.changed", coverRequestId: id, state: "assigned" });
-      return { ...current, coverTeacherId, state: "assigned", candidates: [] };
+      return { ...current, coverTeacherId, state: "assigned", candidates: [], explanation: "" };
     },
   };
 
