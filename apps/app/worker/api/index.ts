@@ -370,10 +370,14 @@ api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor
 function briefReader(c: C) {
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
-  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
+  const extract = async (r: { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string }) => {
     const timezone = (await c.var.repo.me()).school.timezone;
     const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
-    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+    // Photos and PDFs as the original file (the cached markdown saves a second conversion); pasted text as text.
+    const source = r.original ? { kind: "file" as const, ...r.original } : r.pasted ? { kind: "text" as const, text: r.text }
+      : { kind: "file" as const, name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(r.text).buffer as ArrayBuffer };
+    return h.parseBrief({ source, markdown: r.original?.mime === "application/pdf" ? r.text : undefined,
+      school: { now: new Date(), timezone, knownClasses: [], selectedClassLabel: r.classLabel } }, meta);
   };
   return (id: string) => c.var.repo.readBrief(id, convert, extract);
 }

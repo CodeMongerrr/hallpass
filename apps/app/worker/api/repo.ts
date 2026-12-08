@@ -620,6 +620,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     .innerJoin(t.classes, eq(t.classes.gradeId, t.coordinatorScopes.gradeId)).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.classes.id, classId)))).map((x) => x.u);
 
   // ----- briefs -----
+  type BriefReadInput = { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string };
+  type BriefRead = { fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string;
+    text?: string; dueAt?: { iso: string } | null; quality?: { poorScan: boolean } };
   const BRIEF_FIELDS = ["title", "subject", "dueAt", "instructions"] as const;
   const REQUIRED: readonly T.BriefField[] = ["title", "dueAt", "instructions"];
   const BRIEF_EXPIRY_MS = 14 * 86_400_000;
@@ -1535,7 +1538,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     // Reads the brief: text from the cached extract (or the pasted text), then the model's fields. An unreadable file
     // and a passing model or network failure end in different states, so the teacher gets the right way out.
-    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<{ fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string }>): Promise<T.Brief> {
+    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (input: BriefReadInput) => Promise<BriefRead>): Promise<T.Brief> {
       const b = await getBrief(id);
       if (!["reading", "needs_input", "ready", "failed"].includes(b.state)) throw new ConflictError(`brief is ${b.state}`);
       const claim = await db.update(t.briefs).set({ state: "reading", failure: null, readStartedAt: now(), updatedAt: now() })
@@ -1564,9 +1567,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         }
       } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
       let x: Awaited<ReturnType<typeof extract>>;
-      try { x = await extract(text, original); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
-      if ((x.ambiguities as { reason?: string }[]).some((a) => a.reason === "poor_scan")) return fail("unreadable", new ValidationError("poor_scan"));
-      const parsed = { fields: x.fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model };
+      const classLabel = (await getClass(b.classId, "assignment.create")).name;
+      try { x = await extract({ text, pasted: !!b.pastedText, original, classLabel }); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      // A poor scan is unreadable only when the title or deadline can't be pointed to; a smudged corner stays reviewable.
+      const evidence = (f: string) => !!(x.fields as Record<string, { evidence?: unknown } | undefined>)[f]?.evidence;
+      if (x.quality?.poorScan && !(evidence("title") && evidence("dueAt"))) return fail("unreadable", new ValidationError("poor_scan"));
+      // The parser resolves the deadline to an ISO time in the school's zone; a date it couldn't place stays a question.
+      const fields = "dueAt" in x ? { ...(x.fields as object), dueAt: { ...((x.fields as Record<string, object>).dueAt ?? {}), value: x.dueAt?.iso ?? null } } : x.fields;
+      // text: what the parser read (a photo's transcript, not its description); evidence and quotes point into it
+      const parsed = { fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model, ...(x.text ? { text: x.text.slice(0, 20_000) } : {}) };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
       const state = nextState(merged);
       const res = await batch(db, [
@@ -1589,7 +1598,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async getBrief(id: string): Promise<T.Brief & { source: string | null }> {
       const b = await getBrief(id);
-      let source = b.pastedText;
+      let source = b.pastedText ?? (b.parsed as { text?: string } | null)?.text ?? null;
       if (!source && b.documentId) {
         const x = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, b.documentId)) });
         source = x ? ((await (await ctx.files?.get(x.markdownKey))?.text()) ?? null) : null;
