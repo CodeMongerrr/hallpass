@@ -12,6 +12,7 @@ import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type 
 import { generate, type Generated, type GenKind } from "./generate";
 import { assignmentInsight, type Insight, type InsightCache, type InsightInput } from "./insights";
 import { translateValues, type TranslateCache, type Translated } from "./translate";
+import { draftTeachingAction, type TeachingDraft, type TeachingInput } from "./teaching";
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
@@ -26,6 +27,7 @@ export * from "./teacher-text";
 export * from "./style";
 export * from "./insights";
 export * from "./translate";
+export * from "./teaching";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";
@@ -49,6 +51,8 @@ export interface Harness {
   assignmentInsight(input: InsightInput, meta: { correlationId: string; cache?: InsightCache }): Promise<Insight>;
   // pass d1TranslateCache(db): a text translated once is never sent to the model again
   translateValues(texts: string[], lang: string, meta: { correlationId: string; schoolId?: string; cache?: TranslateCache; keep: string[] }): Promise<Translated[]>;
+  // #81: a draft recap plan, reply to the group, or practice questions for one insight group. Drafts only.
+  draftTeachingAction(input: TeachingInput, meta: { correlationId: string; schoolId?: string }): Promise<TeachingDraft>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -81,6 +85,7 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     explainCoverPlan: (p, meta) => explainCoverPlan(client, p, meta),
     assignmentInsight: (input, meta) => assignmentInsight(client, input, { ...meta, sink }),
     translateValues: (texts, lang, meta) => translateValues(client, texts, lang, { ...meta, sink }),
+    draftTeachingAction: (input, meta) => draftTeachingAction(client, input, meta),
   };
 }
 
