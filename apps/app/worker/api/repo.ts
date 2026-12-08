@@ -7,7 +7,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, type TraceEvent } from "@hallpass/ai";
+import { coverFacts, coverTemplate, parseRoster, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -677,44 +677,83 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== roster =====
+    async rosterFile(classId: string, csv: string): Promise<T.RosterFilePreview> {
+      const cls = await getClass(classId, "roster.import");
+      await guard("roster.import", { classId }, ["class", classId]);
+      const parsed = await parseRoster(csv, { knownClasses: [cls.name], correlationId: ctx.correlationId });
+      const issues = [...parsed.issues];
+      if (!parsed.rows.length && !issues.length) issues.push({ line: 1, field: "row", question: "There are no students in this file." });
+      if (parsed.rows.length > 500) issues.push({ line: 1, field: "row", question: "Upload at most 500 students at a time." });
+      for (const row of parsed.rows) {
+        if (row.name.length > 120 || (row.guardianName?.length ?? 0) > 120) {
+          issues.push({ line: row.line, field: "row", question: "Student and guardian names must be 120 characters or fewer." });
+        }
+        if (row.guardianPhone && !row.guardianPhone.startsWith("+91")) {
+          issues.push({ line: row.line, field: "guardianPhone", question: `Line ${row.line}: enter an Indian mobile number or leave the phone blank.` });
+        }
+      }
+      if (issues.length) return { rows: [], issues };
+      const rows = parsed.rows.map(({ name, guardianName, guardianPhone }) => ({ name, guardianName, guardianPhone }));
+      return { rows: await self.rosterPreview(classId, rows), issues: [] };
+    },
     async rosterPreview(classId: string, rows: T.RosterRow[]): Promise<T.RosterPreviewRow[]> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
-      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name), asc(t.students.id));
       return rows.map((row) => {
         const key = rosterKey(row.name, classId, row.guardianPhone);
         const exact = existing.find((e) => e.key === key);
         if (exact) return { ...row, match: "exact" as const, candidate: { id: exact.id, name: exact.name } };
         const phone = normPhone(row.guardianPhone);
-        const near = existing.find((e) => {
+        const near = existing.filter((e) => {
           const [n, , p] = e.key.split("|");
-          return editDistance(n!, normName(row.name)) <= 2 || (!!phone && p === phone && editDistance(n!, normName(row.name)) <= 4);
-        });
-        return near ? { ...row, match: "near" as const, candidate: { id: near.id, name: near.name } } : { ...row, match: "none" as const };
+          return editDistance(n!, normName(row.name)) <= (phone && p === phone ? 4 : 2);
+        }).map(({ id, name }) => ({ id, name }));
+        return near.length ? { ...row, match: "near" as const, candidate: near[0], candidates: near } : { ...row, match: "none" as const };
       });
     },
     async rosterCommit(classId: string, rows: T.RosterCommitReq["rows"]): Promise<T.RosterCommitRes> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
       const ops: BatchItem<"sqlite">[] = [];
+      const roster = await db.select({ id: t.students.id, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const rosterIds = new Set(roster.map((student) => student.id));
+      const rosterKeys = new Set(roster.map((student) => student.key));
+      const guardianIds = new Map<string, string>();
+      const phones = [...new Set(rows.filter((row) => row.decision !== "skip").map((row) => normPhone(row.guardianPhone)).filter(Boolean))];
+      // Keep the lookup below D1's bound parameter limit and reuse a guardian across siblings.
+      for (let i = 0; i < phones.length; i += 90) {
+        const existing = await db.select({ id: t.users.id, phone: t.users.phone }).from(t.users)
+          .where(and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), inArray(t.users.phone, phones.slice(i, i + 90))));
+        for (const guardian of existing) if (guardian.phone) guardianIds.set(guardian.phone, guardian.id);
+      }
       let created = 0, skipped = 0, merged = 0;
       for (const row of rows) {
         if (row.decision === "skip") { skipped++; continue; }
         let studentId: string;
         if (typeof row.decision === "object") {
-          studentId = (await getStudent(row.decision.mergeInto, "roster.import")).id;
-          if ((await getStudent(studentId, "roster.import")).classId !== classId) throw new ValidationError("merge target is in another class");
+          studentId = row.decision.mergeInto;
+          if (!rosterIds.has(studentId)) {
+            await getStudent(studentId, "roster.import");
+            throw new ValidationError("Merge target is in another class.");
+          }
           merged++;
         } else {
+          const key = rosterKey(row.name, classId, row.guardianPhone);
+          if (rosterKeys.has(key)) { skipped++; continue; }
+          rosterKeys.add(key);
           studentId = uid();
-          ops.push(db.insert(t.students).values({ id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: rosterKey(row.name, classId, row.guardianPhone) }));
+          ops.push(db.insert(t.students).values({ id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: key }));
           created++;
         }
         if (row.guardianPhone || row.guardianName) {
           const phone = normPhone(row.guardianPhone);
-          const g = phone ? await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), eq(t.users.phone, phone)) }) : undefined;
-          const gid = g?.id ?? uid();
-          if (!g) ops.push(db.insert(t.users).values({ id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null }));
+          const known = phone ? guardianIds.get(phone) : undefined;
+          const gid = known ?? uid();
+          if (!known) ops.push(db.insert(t.users).values({ id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null }));
+          if (phone) guardianIds.set(phone, gid);
           ops.push(db.insert(t.studentGuardians).values({ schoolId: S, studentId, guardianId: gid }).onConflictDoNothing());
         }
       }

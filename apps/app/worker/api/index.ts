@@ -204,6 +204,8 @@ api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
 
 const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
+api.post("/classes/:id/roster/file", async (c) =>
+  c.json(await c.var.repo.rosterFile(param(c, "id"), (await body(c, z.object({ csv: z.string().min(1).max(180_000) }))).csv)));
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));

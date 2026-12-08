@@ -265,3 +265,28 @@ describe("parent language and translations", SLOW, () => {
   });
 });
 
+
+
+describe("Roster CSV", () => {
+  const post = (cookie: string, value: unknown) => ({ method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(value) });
+  it("previews a scoped CSV and saves only the reviewed roster decisions", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const csv = 'Student name,Class\nAarav Shah,7-B\nRiya Sharm,7-B\n"Kavya, Rao",7-B';
+    const response = await call("/classes/cls_7b/roster/file", post(cookie, { csv }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ issues: [], rows: [
+      { name: "Aarav Shah", match: "exact" },
+      { name: "Riya Sharm", match: "near", candidates: [{ id: "stu_riya", name: "Riya Sharma" }] },
+      { name: "Kavya, Rao", match: "none" },
+    ] });
+    const malformed = await call("/classes/cls_8a/roster/file", post(cookie, { csv }));
+    expect(await malformed.json()).toMatchObject({ rows: [], issues: expect.any(Array) });
+    const rows = [{ name: "Aarav Shah", decision: "skip" }, { name: "Riya Sharm", decision: { mergeInto: "stu_riya" } }, { name: "Kavya, Rao", decision: "new" }];
+    const imported = await call("/classes/cls_7b/roster/commit", post(cookie, { rows }));
+    expect(await imported.json()).toMatchObject({ created: 1, skipped: 1, merged: 1 });
+    const repeated = await call("/classes/cls_7b/roster/commit", post(cookie, { rows: [rows[2]] }));
+    expect(await repeated.json()).toMatchObject({ created: 0, skipped: 1 });
+    const otherTeacher = await signIn("das@hallpass.test");
+    expect((await call("/classes/cls_7b/roster/file", post(otherTeacher, { csv }))).status).toBe(403);
+  });
+});
