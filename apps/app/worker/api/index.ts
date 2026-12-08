@@ -5,7 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { loadActor, redeemInvite, registerSchool, repo, type Repo } from "./repo";
+import { loadActor, redeemInvite, registerSchool, repo, submitDemoRequest, type Repo } from "./repo";
 import type * as T from "./types";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
@@ -65,6 +65,21 @@ api.post("/redeem", async (c) => {
   if (!(await verifyTurnstile(c.env, r.turnstileToken, ip(c)))) throw new ForbiddenError("turnstile");
   const out = await redeemInvite(makeDb(c.env.DB), { ...r, passwordHash: await hashPassword(r.password), correlationId: c.get("correlationId") });
   return signIn(c, r.email.toLowerCase(), r.password, out satisfies T.RedeemRes);
+});
+
+// Landing page "Book a demo". Public, so rate limited per IP.
+api.post("/demo-requests", async (c) => {
+  await limit(c, "demo");
+  const r = await body(c, z.object({
+    name: z.string().trim().min(1).max(120), school: z.string().trim().min(2).max(160),
+    role: z.enum(["principal", "coordinator", "teacher", "it", "parent", "other"]),
+    phone: z.string().trim().regex(/^\+?[\d\s()-]{7,20}$/),
+    email: z.string().trim().max(200).transform((v) => v || undefined).pipe(z.string().email().optional()).optional(),
+    turnstileToken: z.string().max(4096),
+  }));
+  if (!(await verifyTurnstile(c.env, r.turnstileToken, ip(c)))) throw new ForbiddenError("turnstile");
+  const { turnstileToken: _, ...req } = r;
+  return c.json(await submitDemoRequest(makeDb(c.env.DB), req, c.get("correlationId")), 201);
 });
 
 // ---------- everything below needs a session ----------

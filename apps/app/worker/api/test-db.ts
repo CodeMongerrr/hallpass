@@ -27,6 +27,12 @@ export async function testDb() {
   return { mf, d1, db: makeDb(d1 as unknown as D1Database), files: (await mf.getR2Bucket("FILES")) as unknown as R2Bucket };
 }
 
+// Loads apps/app/seed.sql statement by statement (statements end with ";" at a line end).
+export async function loadSeed(d1: { prepare(q: string): { run(): Promise<unknown> } }) {
+  const seed = readFileSync(fileURLToPath(new URL("../../seed.sql", import.meta.url)), "utf8");
+  for (const stmt of seed.split(/;\s*\n/)) if (stmt.replace(/--.*$/gm, "").trim()) await d1.prepare(stmt).run();
+}
+
 // School A: classes 7-B and 8-A, teacher tA (7-B), teacher tA2 (8-A), students s1, s2 in 7-B and s3 in 8-A,
 // guardian gA of s1 (opted in). School B: one class, teacher tB, student sB.
 export async function fixture(db: DB) {

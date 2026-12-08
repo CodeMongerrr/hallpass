@@ -136,6 +136,79 @@ export async function proposalApprover(db: DB, schoolId: string, proposalId: str
   return p.decidedBy ?? p.requestedBy;
 }
 
+// ---------- dev-only test personas ----------
+// Seeded users a linked chat identity can act as while ENVIRONMENT=dev, so one tester covers every role.
+export const PERSONAS: Record<string, { userId: string; label: string }> = {
+  admin: { userId: "usr_admin", label: "Admin Anita Menon" },
+  coordinator: { userId: "usr_coord", label: "Coordinator Priya Nair" },
+  teacher7b: { userId: "usr_rao", label: "Teacher Ms. Rao (7-B)" },
+  teacher8a: { userId: "usr_das", label: "Teacher Mr. Das (8-A)" },
+  riya: { userId: "usr_riya", label: "Student Riya (7-B)" },
+  aarav: { userId: "usr_aarav", label: "Student Aarav (7-B)" },
+  meera: { userId: "usr_meera", label: "Student Meera (8-A)" },
+  parentriya: { userId: "usr_g_riya", label: "Parent of Riya" },
+};
+const personaKey = (s: string) => {
+  const k = s.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^student/, "").replace(/^parentof/, "parent");
+  return k === "teacher" ? "teacher7b" : k;
+};
+export const personaEnabled = (env: { ENVIRONMENT?: string }) => env.ENVIRONMENT === "dev";
+
+export type PersonaResult =
+  | { ok: true; testingAs: string | null; userId: string; schoolId: string } // testingAs null = back to the real link
+  | { ok: false; reason: "unknown_command" | "not_linked" | "unknown_persona" | "other_school"; personas?: string[] };
+
+// `/as <persona>` and `/as me` for any channel. user_id stays the real link; the persona lives in its own
+// column that only counts in dev (see channelUser). In prod `/as` is an unknown command and the attempt is audited.
+export async function switchPersona(db: DB, env: { ENVIRONMENT?: string }, r: { channel: string; channelUserId: string; persona: string; correlationId: string }): Promise<PersonaResult> {
+  const where = and(eq(t.channelIdentities.channel, r.channel), eq(t.channelIdentities.channelUserId, r.channelUserId));
+  const ci = await db.query.channelIdentities.findFirst({ where });
+  // shortcut: an unlinked sender has no school to file an audit row under, so that attempt is not audited.
+  if (!ci) return { ok: false, reason: personaEnabled(env) ? "not_linked" : "unknown_command" };
+  const row = (outcome: "ok" | "denied", detail: Record<string, unknown>) => db.insert(t.auditEvents).values({
+    id: uid(), schoolId: ci.schoolId, correlationId: r.correlationId, actorId: ci.userId, actorKind: "user", action: "persona.switch",
+    resourceKind: "channel_identity", resourceId: `${r.channel}:${r.channelUserId}`, outcome, detail: { channel: r.channel, ...detail },
+  });
+  const deny = async (reason: "unknown_command" | "unknown_persona" | "other_school", extra: Record<string, unknown> = {}) => {
+    await row("denied", { reason, ...extra });
+    return { ok: false as const, reason, ...(reason === "unknown_persona" ? { personas: Object.keys(PERSONAS) } : {}) };
+  };
+  if (!personaEnabled(env)) return deny("unknown_command");
+  const key = personaKey(r.persona);
+  if (key === "me") {
+    if (ci.personaUserId) await db.batch([db.update(t.channelIdentities).set({ personaUserId: null }).where(where), row("ok", { persona: "me", to: ci.userId })]);
+    return { ok: true, testingAs: null, userId: ci.userId, schoolId: ci.schoolId };
+  }
+  const p = PERSONAS[key];
+  if (!p) return deny("unknown_persona");
+  const u = await db.query.users.findFirst({ where: eq(t.users.id, p.userId) });
+  if (!u || u.schoolId !== ci.schoolId) return deny("other_school", { persona: key }); // personas never cross schools
+  await db.batch([db.update(t.channelIdentities).set({ personaUserId: p.userId }).where(where), row("ok", { persona: key, to: p.userId })]);
+  return { ok: true, testingAs: p.label, userId: p.userId, schoolId: ci.schoolId };
+}
+
+// The user a chat identity acts as, plus the "Testing as: ..." label while a persona is active.
+// The channel layer should resolve identities through this; outside dev the persona column is ignored.
+export async function channelUser(db: DB, env: { ENVIRONMENT?: string }, channel: string, channelUserId: string) {
+  const ci = await db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.channel, channel), eq(t.channelIdentities.channelUserId, channelUserId)) });
+  if (!ci) return null;
+  const persona = personaEnabled(env) && ci.personaUserId ? ci.personaUserId : null;
+  return {
+    userId: persona ?? ci.userId, realUserId: ci.userId, schoolId: ci.schoolId,
+    testingAs: persona ? (Object.values(PERSONAS).find((p) => p.userId === persona)?.label ?? "another user") : null,
+  };
+}
+
+// Landing page form. Audit carries the role only, never the name or phone.
+export async function submitDemoRequest(db: DB, r: { name: string; school: string; role: string; phone: string; email?: string }, correlationId: string) {
+  const id = uid();
+  await db.batch([
+    db.insert(t.demoRequests).values({ id, ...r, email: r.email ?? null }),
+    db.insert(t.auditEvents).values({ id: uid(), schoolId: "public", correlationId, actorId: null, actorKind: "system", action: "demo.request", resourceKind: "demo_request", resourceId: id, outcome: "ok", detail: { role: r.role } }),
+  ]);
+  return { id };
+}
+
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);

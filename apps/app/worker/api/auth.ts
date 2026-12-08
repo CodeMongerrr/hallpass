@@ -7,6 +7,7 @@ export type Secrets = {
   APP_URL?: string;
   TURNSTILE_SECRET?: string;
   TELEGRAM_BOT_USERNAME?: string;
+  ENVIRONMENT?: string; // "dev" enables test personas; anything else is prod
   // Workers Rate Limiting binding; optional until it lands in wrangler.jsonc.
   RATE_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
 };

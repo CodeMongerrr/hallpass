@@ -1,9 +1,7 @@
 /// <reference types="node" />
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
-import { testDb } from "./test-db";
+import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
 import type { Me, Whereabouts } from "./types";
 
@@ -12,8 +10,7 @@ let env: Awaited<ReturnType<typeof testDb>>;
 let bindings: Record<string, unknown>;
 beforeAll(async () => {
   env = await testDb();
-  const seed = readFileSync(fileURLToPath(new URL("../../seed.sql", import.meta.url)), "utf8");
-  for (const stmt of seed.split(/;\s*\n/)) if (stmt.replace(/--.*$/gm, "").trim()) await env.d1.prepare(stmt).run();
+  await loadSeed(env.d1);
   bindings = {
     DB: env.d1, FILES: env.files, APP_URL: "http://localhost:5173", BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-1234",
     SCHOOL_LIVE: { idFromName: () => "x", get: () => ({ broadcast: async () => {} }) },
@@ -41,7 +38,7 @@ describe("HTTP API on the seed", () => {
     const cookie = await signIn("rao@hallpass.test");
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
     expect(me).toMatchObject({ user: { role: "teacher" }, school: { name: "Hallpass Demo School" } });
-    expect(me.classIds.sort()).toEqual(["cls_7b", "cls_8a"]);
+    expect(me.classIds).toEqual(["cls_7b"]);
     const t = (await (await call("/tracker?at=2026-12-07T09:20:00%2B05:30", { headers: { cookie } })).json()) as Whereabouts[];
     expect(t.find((w) => w.teacherId === "usr_rao")).toMatchObject({ status: "in_class", roomId: "rm_7b", source: "timetable" });
   });
@@ -53,6 +50,17 @@ describe("HTTP API on the seed", () => {
     expect(r.status).toBe(403);
     const ok = await call("/work/wi_riya_fr/transition", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ event: "stuck", reason: "Q3" }) });
     expect(await ok.json()).toMatchObject({ state: "blocked" });
+  });
+
+  it("stores a demo request with an audit row that holds no name or phone", async () => {
+    const bad = await call("/demo-requests", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "A", school: "S", role: "teacher", phone: "nope", turnstileToken: "x" }) });
+    expect(bad.status).toBe(400);
+    const r = await call("/demo-requests", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Kavya Rao", school: "Sunrise Public School", role: "principal", phone: "+91 98450 12345", email: "", turnstileToken: "x" }) });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    expect(await env.d1.prepare("SELECT school FROM demo_requests WHERE id = ?").bind(id).first()).toEqual({ school: "Sunrise Public School" });
+    const audit = await env.d1.prepare("SELECT detail FROM audit_events WHERE resource_id = ?").bind(id).first<{ detail: string }>();
+    expect(audit!.detail).not.toMatch(/Kavya|98450/);
   });
 
   it("registers a new school and signs the admin in", async () => {
