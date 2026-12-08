@@ -251,7 +251,7 @@ describe("/as persona switch", () => {
   it("is refused unless ENVIRONMENT is dev, and never reaches the switch", async () => {
     fakeDiscord({ roles: [], channels: [], members: [] });
     const sw = vi.fn();
-    deps.switchPersona = async (...a) => { sw(...a); return { ok: true, userId: "tchA", role: "teacher", name: "T" }; };
+    deps.switchPersona = async (...a) => { sw(...a); return { ok: true, testingAs: "T" }; };
     await run(await signed(command("as1", "801", "GA", "as", [{ type: 3, name: "persona", value: "admin" }])));
     expect(sw).not.toHaveBeenCalled();
     expect(JSON.parse(h.sql(`SELECT payload FROM outbox`)[0].payload).text).toMatch(/only available in development/);
@@ -264,11 +264,18 @@ describe("/as persona switch", () => {
     fakeDiscord(g);
     deps.switchPersona = async (env, a) => {
       // what Backend's switch does: point the link at the persona, keep the real user
-      await env.DB.prepare(`UPDATE channel_identities SET user_id = 'tchA' WHERE channel = ? AND channel_user_id = ?`).bind(a.channel, a.channelUserId).run();
-      return { ok: true, userId: "tchA", role: "teacher", name: "Teacher A" };
+      await env.DB.prepare(`UPDATE channel_identities SET persona_user_id = 'tchA' WHERE channel = ? AND channel_user_id = ?`).bind(a.channel, a.channelUserId).run();
+      return { ok: true, testingAs: "Teacher A" };
     };
     await run(await signed(command("as2", "801", "GA", "as", [{ type: 3, name: "persona", value: "Teacher" }])));
     expect(g.members[0]!.roles.sort()).toEqual(["R_T", "R_TA"]);
-    expect(JSON.parse(h.sql(`SELECT payload FROM outbox`)[0].payload).text).toMatch(/now Teacher A \(teacher\)/);
+    expect(JSON.parse(h.sql(`SELECT payload FROM outbox`)[0].payload).text).toMatch(/Testing as Teacher A/);
+  });
+
+  it("outside dev a leftover persona is ignored: the real link decides", async () => {
+    h.sql(`UPDATE channel_identities SET persona_user_id = 'admA' WHERE channel_user_id = '801'`);
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    await run(await signed(command("as3", "801", "GA", "mywork")));
+    expect(seen[0]!.actor.role).toBe("student");
   });
 });

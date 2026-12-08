@@ -2,6 +2,7 @@
 // Hallpass data. Both are re-runnable: what exists is adopted (by stored id, else by name), never deleted.
 import { ForbiddenError } from "@hallpass/core";
 import { Discord, PERM } from "@hallpass/channels";
+import { actsAs } from "./persona";
 
 export const discord = (env: Env) => new Discord(env.DISCORD_BOT_TOKEN, env.DISCORD_APP_ID, env.DISCORD_PUBLIC_KEY);
 
@@ -136,7 +137,7 @@ export async function syncRoles(env: Env, guildId: string) {
        (SELECT class_id FROM students WHERE user_id = u.id AND school_id = u.school_id) AS ownClass,
        (SELECT json_group_array(s.class_id) FROM student_guardians sg JOIN students s ON s.id = sg.student_id
           WHERE sg.guardian_id = u.id AND sg.school_id = u.school_id AND sg.opted_in_at IS NOT NULL) AS childClasses
-     FROM channel_identities ci JOIN users u ON u.id = ci.user_id AND u.school_id = ci.school_id
+     FROM channel_identities ci JOIN users u ON u.id = ${actsAs(env)} AND u.school_id = ci.school_id
      WHERE ci.channel = 'discord' AND ci.school_id = ?`,
   ).bind(g.schoolId).all<{ did: string; id: string; role: string; teaches: string; ownClass: string | null; childClasses: string }>()).results;
   const byDiscord = new Map(people.map((x) => [x.did, x]));

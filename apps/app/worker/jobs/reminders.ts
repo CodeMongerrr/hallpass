@@ -3,6 +3,7 @@
 // so a rerun or a double click cannot send twice and "why didn't she get a reminder?" has an answer.
 import type { WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
+import { actsAs } from "../channels/persona";
 
 const H = 3_600_000;
 
@@ -69,7 +70,7 @@ async function policyFor(env: Env, schoolId: string): Promise<Policy> {
 }
 
 async function telegramChat(env: Env, userId: string, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities WHERE channel = 'telegram' AND user_id = ? AND school_id = ?`).bind(userId, schoolId).first<{ id: string }>();
+  const r = await env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities ci WHERE channel = 'telegram' AND ${actsAs(env)} = ? AND school_id = ?`).bind(userId, schoolId).first<{ id: string }>();
   return r?.id ?? null; // a private chat id equals the Telegram user id
 }
 
@@ -149,13 +150,13 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
 }
 
 async function studentChat(env: Env, it: Item, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM students s JOIN channel_identities ci ON ci.user_id = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
+  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM students s JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
     WHERE s.id = ? AND s.school_id = ?`).bind(it.studentId, schoolId).first<{ id: string }>();
   return r ? [r.id] : [];
 }
 
 async function guardianChats(env: Env, it: Item, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM student_guardians g JOIN channel_identities ci ON ci.user_id = g.guardian_id AND ci.channel = 'telegram' AND ci.school_id = g.school_id
+  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM student_guardians g JOIN channel_identities ci ON ${actsAs(env)} = g.guardian_id AND ci.channel = 'telegram' AND ci.school_id = g.school_id
     WHERE g.student_id = ? AND g.school_id = ? AND g.opted_in_at IS NOT NULL`).bind(it.studentId, schoolId).all<{ id: string }>();
   return r.results.map((x) => x.id);
 }
@@ -179,7 +180,7 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
   for (const s of schools) try {
     const c = localClock(now, s.timezone);
     if (!force && (c.minutes < 450 || c.minutes >= 465)) continue;
-    const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel_user_id AS chatId FROM users u JOIN channel_identities ci ON ci.user_id = u.id AND ci.channel = 'telegram'
+    const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel_user_id AS chatId FROM users u JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.channel = 'telegram'
       WHERE u.school_id = ? AND u.role = 'teacher'`).bind(s.id).all<{ id: string; name: string; chatId: string }>()).results;
     for (const t of teachers) {
       const slots = (await env.DB.prepare(`SELECT ts.start, ts."end", r.name AS room, c.name AS class, ts.subject FROM timetable_slots ts JOIN rooms r ON r.id = ts.room_id

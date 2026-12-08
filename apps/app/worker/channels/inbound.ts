@@ -5,6 +5,7 @@ import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, ProviderError, type Inbound }
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
+import { actsAs } from "./persona";
 
 type Meta = Omit<Inbound, "envelope">;
 // Longer than the worst route: a 30 s download plus model calls with fallback. Finishing writes check the lease is still ours.
@@ -71,7 +72,7 @@ export const MODEL_UNREADABLE_REPLY = "I couldn't read that. Please send it agai
 async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promise<boolean> {
   const api = tg(env);
   let who = await env.DB.prepare(
-    `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role FROM channel_identities ci JOIN users u ON u.id = ci.user_id
+    `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role FROM channel_identities ci JOIN users u ON u.id = ${actsAs(env)}
      WHERE ci.channel = ? AND ci.channel_user_id = ?`,
   ).bind(e.channel, e.from.channelUserId).first<Identity>();
   const cc = e.chat.type === "group"
@@ -365,10 +366,10 @@ async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Arra
 async function onAs(env: Env, e: Envelope, persona: string | undefined, meta: Meta, reply: Reply) {
   if ((env as { ENVIRONMENT?: string }).ENVIRONMENT !== "dev") return reply("Persona switching is only available in development.");
   if (!persona) return reply("Use /as teacher, /as student, /as parent, /as admin, or /as me to switch back.");
-  const r = await deps.switchPersona(env, { channel: e.channel, channelUserId: e.from.channelUserId, persona: persona.toLowerCase() });
-  if (!r.ok) return reply(`Can't switch: ${r.reason}.`);
+  const r = await deps.switchPersona(env, { channel: e.channel, channelUserId: e.from.channelUserId, persona, correlationId: e.correlationId });
+  if (!r.ok) return reply(`Can't switch: ${r.reason.replace(/_/g, " ")}.${r.personas ? ` Try: ${r.personas.join(", ")}.` : ""}`);
   if (meta.discord?.guildId) await syncRoles(env, meta.discord.guildId);
-  return reply(`You are now ${r.name} (${r.role}). Send /as me to switch back.`);
+  return reply(r.testingAs ? `Testing as ${r.testingAs}. Send /as me to switch back.` : "Back to yourself.");
 }
 
 // /hallpass setup | sync: a linked Hallpass admin who is also a Discord server admin.

@@ -3,6 +3,7 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { ValidationError } from "@hallpass/core";
 import { deps } from "../channels/deps";
 import { enqueue } from "../channels/outbox";
+import { actsAs } from "../channels/persona";
 import { buttonData } from "@hallpass/channels";
 
 // parse -> store proposal -> ask the teacher -> wait for approval -> commit. Each step is retried and its
@@ -40,7 +41,7 @@ export class ParseDocument extends WorkflowEntrypoint<Env, ParseParams> {
       parsed.ambiguities.length ? "needs_clarification" : "pending", requestedBy, event.instanceId, Date.now()).run().then(() => undefined));
 
     await step.do("ask for approval", async () => {
-      const chat = await this.env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities WHERE channel = 'telegram' AND user_id = ? AND school_id = ?`).bind(requestedBy, schoolId).first<{ id: string }>();
+      const chat = await this.env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities ci WHERE channel = 'telegram' AND ${actsAs(this.env)} = ? AND school_id = ?`).bind(requestedBy, schoolId).first<{ id: string }>();
       if (!chat) return; // web-only teacher: the review screen shows it
       await enqueue(this.env, {
         idemKey: `proposal:${proposalId}:ask`, schoolId, correlationId, chatId: chat.id,
@@ -84,7 +85,7 @@ export class ParseDocument extends WorkflowEntrypoint<Env, ParseParams> {
       this.env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at)
         VALUES (?, ?, ?, 'agent', 'model_failure', 'proposal', ?, 'failed', ?, ?)`).bind(crypto.randomUUID(), schoolId, correlationId, proposalId, JSON.stringify({ retryable: !unreadable, instanceId: event.instanceId }), now),
     ]);
-    const chat = await this.env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities WHERE channel = 'telegram' AND user_id = ? AND school_id = ?`).bind(requestedBy, schoolId).first<{ id: string }>();
+    const chat = await this.env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities ci WHERE channel = 'telegram' AND ${actsAs(this.env)} = ? AND school_id = ?`).bind(requestedBy, schoolId).first<{ id: string }>();
     if (!chat) return;
     await enqueue(this.env, {
       idemKey: `proposal:${proposalId}:failed:${event.instanceId}`, schoolId, correlationId, chatId: chat.id,

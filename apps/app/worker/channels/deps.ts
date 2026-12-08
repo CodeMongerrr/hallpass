@@ -36,8 +36,9 @@ export const deps = {
 
   // Backend seat (dev only): point this chat account at a seeded persona ("teacher", "student", "parent", "admin",
   // or "me" to switch back). Returns who it is now, or a reason it refused. Backend audits and refuses outside dev.
-  switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string }): Promise<{ ok: true; userId: string; role: string; name: string } | { ok: false; reason: string }> =>
-    ({ ok: false, reason: "persona switch not available" }),
+  // Matches Backend's switchPersona in api/repo.ts; wire it as deps.switchPersona = (env, a) => switchPersona(db(env.DB), env, a).
+  switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string; correlationId: string }):
+    Promise<{ ok: true; testingAs: string | null } | { ok: false; reason: string; personas?: string[] }> => ({ ok: false, reason: "persona_switch_not_wired" }),
 
   // AI seat: document -> proposal payload for ParseDocument.
   extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {
