@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AttendanceRow, DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -261,4 +261,24 @@ export const deadItems: DeadItem[] = [
   { kind: "outbox", id: "ob_91a", status: "dead", attempts: 8, error: "403 Forbidden: bot was blocked by the user", correlationId: "cor_d1a930", at: new Date(NOW - 3 * HOUR).toISOString() },
   { kind: "outbox", id: "ob_77c", status: "dead", attempts: 8, error: "400 Bad Request: chat not found", correlationId: "cor_c90d12", at: new Date(NOW - 50 * MIN).toISOString() },
   { kind: "inbound", id: "in_3f2", status: "failed", attempts: 5, error: "fetch file: 502 Bad Gateway", correlationId: "cor_77e01b", at: new Date(NOW - 18 * MIN).toISOString() },
+];
+
+// Twenty school days of attendance for 7-B and the staff. Kabir has missed the last three days and Reyansh is
+// under 75%, so both show as flagged; Vikram Iyer is on leave today, which drives the cover desk.
+import { schoolDays } from "../lib/attendance";
+const todayStr = new Date(NOW - new Date(NOW).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+const days = schoolDays(todayStr, 20);
+let aid = 0;
+const att = (subjectKind: "student" | "teacher", subjectId: string, date: string, status: AttendanceRow["status"], classId?: string): AttendanceRow =>
+  ({ id: `att_${aid++}`, subjectKind, subjectId, classId, date, status, markedBy: subjectKind === "student" ? "t_rao" : "u_meena", source: "web", createdAt: Date.parse(`${date}T03:30:00Z`) });
+export const attendance: AttendanceRow[] = [
+  ...students.flatMap((st) => days.slice(0, -1).map((d, i) => {
+    const r = rand();
+    const status: AttendanceRow["status"] =
+      st.name.startsWith("Kabir") && i >= days.length - 4 ? "absent" :
+      st.name.startsWith("Reyansh") && i % 3 !== 0 ? "absent" :
+      r < 0.06 ? "absent" : r < 0.1 ? "late" : r < 0.12 ? "leave" : "present";
+    return att("student", st.id, d, status, st.classId);
+  })),
+  ...teachers.flatMap((t) => days.map((d, i) => att("teacher", t.id, d, t.id === "t_iyer" && i === days.length - 1 ? "leave" : rand() < 0.04 ? "absent" : "present"))),
 ];
