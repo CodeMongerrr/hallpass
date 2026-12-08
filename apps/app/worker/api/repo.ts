@@ -1,13 +1,13 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
+import { ASSIGNMENT, WORK, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, type TraceEvent } from "@hallpass/ai";
+import { coverFacts, coverTemplate, insightEvidenceHash, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -570,7 +570,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .map((x) => ({ kind: "late" as const, by: "student" as const, id: x.id, studentId: studentOf.get(x.workItemId) ?? "", workItemId: x.workItemId, minutesLate: Math.round((x.createdAt.getTime() - a.dueAt.getTime()) / 60_000) })),
       ...work.filter((w) => a.dueAt < now() && !subs.some((x) => x.workItemId === w.id)).map((w) => ({ kind: "missing" as const, by: "student" as const, id: w.id, studentId: w.studentId })),
     ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
-    const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
+    // The same hash the insight generator stores (packages/ai), so "stale" compares like with like.
+    const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+    const evidenceHash = await insightEvidenceHash({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items });
     return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
   }
 
@@ -742,24 +744,74 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (id) { const prev = await db.query.assignments.findFirst({ where: and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id)) }); if (prev) return (await summaries([prev]))[0]!; }
       const dueAt = new Date(r.dueAt);
       if (Number.isNaN(dueAt.getTime())) throw new ValidationError("dueAt must be an ISO date");
-      const targets = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
-      for (const tg of targets) await checkTarget(r.classId, tg);
+      const given = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
+      const aud = await audience(r.classId, given);
+      if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
+      // Snapshot: a group or individual audience is stored as its resolved students, so a later group edit
+      // can't add or remove work. The group rows stay for "where is this group used". A class stays a class.
+      const classWide = given.some((tg) => tg.kind === "class");
+      const targets = classWide ? given : [...given.filter((tg) => tg.kind === "group"), ...aud.studentIds.map((sid) => ({ kind: "student" as const, id: sid }))];
       const a = { id: id ?? uid(), schoolId: S, classId: r.classId, createdBy: actor.userId, title: r.title.trim(), subject: r.subject ?? null, instructions: r.instructions, dueAt, state: "draft" as const };
       await batch(db, [
         db.insert(t.assignments).values(a),
-        ...targets.map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
-        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: targets.length }),
+        ...[...new Map(targets.map((tg) => [`${tg.kind}:${tg.id}`, tg])).values()].map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
+        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: given.length, recipients: aud.recipients }),
       ]);
       live({ type: "assignment.changed", assignmentId: a.id, classId: a.classId, state: "draft" });
       return (await summaries([{ ...a, sourceDocumentId: null, telegramTopicId: null, createdAt: now() }]))[0]!;
     },
+    async previewAudience(r: T.AudiencePreviewReq): Promise<T.AudiencePreview> {
+      await getClass(r.classId, "assignment.create");
+      await guard("assignment.create", { classId: r.classId }, ["class", r.classId]);
+      const { studentIds: _, ...p } = await audience(r.classId, r.targets);
+      return p;
+    },
+    async listGroups(classId: string): Promise<T.StudentGroup[]> {
+      await getClass(classId, "assignment.create");
+      await guard("assignment.create", { classId }, ["class", classId]);
+      const groups = await db.select().from(t.studentGroups).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.classId, classId))).orderBy(asc(t.studentGroups.name));
+      if (!groups.length) return [];
+      const ids = groups.map((g) => g.id);
+      const members = await db.select({ g: t.studentGroupMembers.groupId, s: t.studentGroupMembers.studentId }).from(t.studentGroupMembers)
+        .innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId)).where(and(inArray(t.studentGroupMembers.groupId, ids), eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const uses = await db.select({ g: t.assignmentTargets.targetId, n: sql<number>`count(*)` }).from(t.assignmentTargets).innerJoin(t.assignments, eq(t.assignments.id, t.assignmentTargets.assignmentId))
+        .where(and(eq(t.assignments.schoolId, S), eq(t.assignmentTargets.kind, "group"), inArray(t.assignmentTargets.targetId, ids), inArray(t.assignments.state, ["pending_approval", "published"]))).groupBy(t.assignmentTargets.targetId);
+      return groups.map((g) => ({ id: g.id, name: g.name, studentIds: members.filter((m) => m.g === g.id).map((m) => m.s), inUse: Number(uses.find((u) => u.g === g.id)?.n ?? 0) }));
+    },
+    async saveGroup(classId: string | null, groupId: string | null, r: T.SaveGroupReq): Promise<{ id: string }> {
+      const g = groupId ? await found(await db.query.studentGroups.findFirst({ where: and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, groupId)) }), "group", groupId, "group.save") : null;
+      const cid = g?.classId ?? classId!;
+      await getClass(cid, "group.save");
+      await guard("assignment.create", { classId: cid }, ["class", cid]);
+      const name = r.name.trim(), studentIds = [...new Set(r.studentIds)];
+      if (!name) throw new ValidationError("a group needs a name");
+      if (!studentIds.length) throw new ValidationError("a group needs at least one student");
+      const ok = await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, cid), inArray(t.students.id, studentIds)));
+      if (ok.length !== studentIds.length) throw new ValidationError("every member must be a student of this class");
+      const id = g?.id ?? uid();
+      await batch(db, [
+        g ? db.update(t.studentGroups).set({ name }).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, id))) : db.insert(t.studentGroups).values({ id, schoolId: S, classId: cid, name }),
+        db.delete(t.studentGroupMembers).where(eq(t.studentGroupMembers.groupId, id)),
+        ...studentIds.map((sid) => db.insert(t.studentGroupMembers).values({ groupId: id, studentId: sid })),
+        audit("group.save", "group", id, "ok", { classId: cid, members: studentIds.length }),
+      ]);
+      return { id };
+    },
     async getAssignment(id: string): Promise<T.AssignmentDetail> {
       const a = await getAssignment(id, "progress.view");
-      await guard("progress.view", { classId: a.classId }, ["assignment", id]);
-      const targets = await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
+      // Students and parents only reach work set for them; anyone else gets the same answer as a wrong id.
+      if (actor.role === "student" || actor.role === "guardian") {
+        const mine = actor.role === "student" ? (actor.studentId ? [actor.studentId] : []) : (actor.childIds ?? []);
+        const w = mine.length ? await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), inArray(t.workItems.studentId, mine)) }) : undefined;
+        if (!w) { await audit("progress.view", "assignment", id, "denied", { reason: "not_a_recipient" }); throw new NotFoundError("assignment"); }
+        await guard("progress.view", { studentId: w.studentId }, ["assignment", id]);
+      } else await guard("progress.view", { classId: a.classId }, ["assignment", id]);
+      const own = actor.role === "student" ? [actor.studentId!] : actor.role === "guardian" ? (actor.childIds ?? []) : null;
+      // Who else got targeted work is staff-only: students and parents see no targets and only their own work.
+      const targets = own ? [] : await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
       const work = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, studentName: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
-        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id))).orderBy(asc(t.students.name));
+        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), own ? inArray(t.workItems.studentId, own) : undefined)).orderBy(asc(t.students.name));
       return { ...(await summaries([a]))[0]!, instructions: a.instructions, targets, work: work.map(toWorkItem) };
     },
     async transitionAssignment(id: string, event: AssignmentEvent): Promise<T.AssignmentSummary> {
@@ -1521,14 +1573,28 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
+  /** Unique students an audience reaches now, with a hash the teacher's preview is checked against. */
+  async function audience(classId: string, targets: T.Target[]) {
+    for (const tg of targets) await checkTarget(classId, tg);
+    const ids = new Set<string>();
+    for (const tg of targets) {
+      if (tg.kind === "student") ids.add(tg.id);
+      if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
+        .where(and(eq(t.studentGroupMembers.groupId, tg.id), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+    }
+    const studentIds = [...ids].sort();
+    if (!studentIds.length) throw new ValidationError("no students in this audience");
+    const linked = studentIds.length ? (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds), isNotNull(t.students.userId)))).length : 0;
+    return { studentIds, recipients: studentIds.length, chat: linked, webOnly: studentIds.length - linked, audienceHash: await sha256Hex(`${classId}|${studentIds.join(",")}`) };
+  }
   async function targetStudents(assignmentId: string, classId: string) {
     const targets = await db.select().from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, assignmentId));
     const ids = new Set<string>();
+    // Group rows are skipped: their members were snapshotted as student rows when the assignment was created.
     for (const tg of targets) {
       if (tg.kind === "student") ids.add(tg.targetId);
       if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
-      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
-        .where(and(eq(t.studentGroupMembers.groupId, tg.targetId), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
     }
     return [...ids];
   }
