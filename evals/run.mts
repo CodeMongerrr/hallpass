@@ -1,11 +1,12 @@
 // pnpm eval            -> offline: keyword rules play the model for intents, fixtures for briefs
-// pnpm eval --real     -> OpenRouter with OPENROUTER_API_KEY from env, .env or apps/app/.dev.vars
+// HALLPASS_LIVE_EVAL=1 pnpm eval --real -> OpenRouter with OPENROUTER_API_KEY from env, .env or apps/app/.dev.vars.
+//   A separate, approved stage: refused without the flag, and stops making calls once HALLPASS_LIVE_BUDGET_USD (default 0.25) is spent.
 // Prints accuracy per intent and per brief, writes evals/results/<mode>-<prompt>.json, exits 1 under threshold.
 // The offline run also runs inside `pnpm test` (eval.test.ts).
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fakeClient, openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
+import { fakeClient, ModelNotConfigured, openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
 import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runInsights, runIntents, runMessages, runTranslations, THRESHOLDS } from "./lib.mts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,13 +26,22 @@ function loadEnv() {
 
 const rows: RunRow[] = [];
 let client: ModelClient;
+const budgetUsd = Number(process.env.HALLPASS_LIVE_BUDGET_USD ?? 0.25);
+if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) { console.error("HALLPASS_LIVE_BUDGET_USD must be a positive number."); process.exit(2); }
+const spent = () => rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
 if (real) {
+  if (process.env.HALLPASS_LIVE_EVAL !== "1") {
+    console.error("Live model calls cost money and are a separate approved stage. Run: HALLPASS_LIVE_EVAL=1 pnpm eval --real (see docs/TESTING.md).");
+    process.exit(2);
+  }
   loadEnv();
   if (!process.env.OPENROUTER_API_KEY) {
     console.error("OPENROUTER_API_KEY is not set (env, .env or apps/app/.dev.vars). Run `pnpm eval` for the offline run.");
     process.exit(2);
   }
-  client = openRouterClient(process.env, (r) => { rows.push(r); }, { timeoutMs: 45_000 });
+  const live = openRouterClient(process.env, (r) => { rows.push(r); }, { timeoutMs: 45_000 });
+  // Over budget, every further call fails like a missing key: the run finishes on fallbacks and is marked over budget.
+  client = { complete: (req) => (spent() >= budgetUsd ? Promise.reject(new ModelNotConfigured("live_budget_spent")) : live.complete(req)) } as ModelClient;
 } else {
   client = offlineClient((r) => { rows.push(r); });
 }
@@ -54,10 +64,14 @@ const errors = [...new Set(rows.filter((r) => !r.ok).map((r) => `${r.task} ${r.m
 if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e}`).join("\n")}`);
 
 // one invented fact sent to a parent fails the run
-const pass = passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0 && insights.passed === insights.total && !translations.leaked;
+const overBudget = real && cost >= budgetUsd;
+if (overBudget) console.log(`\nLive budget USD ${budgetUsd} spent: later calls were not made, so this run cannot pass.`);
+const pass = !overBudget && passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0 && insights.passed === insights.total && !translations.leaked;
 mkdirSync(join(here, "results"), { recursive: true });
 writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
-  at: new Date().toISOString(), mode: real ? "real" : "offline", promptVersion, models, threshold: THRESHOLD, pass,
+  at: new Date().toISOString(), mode: real ? "real" : "offline",
+  // Offline results prove the pipeline only; never cite them as staging or live-model proof (#90).
+  stage: real ? "live-provider" : "offline-pipeline-only", budgetUsd: real ? budgetUsd : 0, overBudget, promptVersion, models, threshold: THRESHOLD, pass,
   intents, briefs, insights, translations: translations.per, messageScore: msg,
   messages: messages.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented, text: m.result.text })),
   inventedDrafts: inventedRuns.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented })), calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),

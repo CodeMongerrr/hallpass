@@ -1,6 +1,6 @@
 // Reminder ladder: state-aware, quiet hours, guardian only if opted in, one decision row per rule, never two sends.
 import { beforeEach, describe, expect, it } from "vitest";
-import { decide, quietUntil, reminderSweep, morningBriefing, DEFAULT_LADDER } from "../../apps/app/worker/jobs/reminders";
+import { decide, decideReminder, quietUntil, reminderSweep, morningBriefing, DEFAULT_LADDER } from "../../apps/app/worker/jobs/reminders";
 import { makeEnv, seed } from "./harness";
 
 const H = 3_600_000;
@@ -69,11 +69,14 @@ describe("sweep", () => {
     expect(h.sql(`SELECT count(*) AS n FROM outbox WHERE chat_id = '777'`)[0].n).toBe(0);
   });
 
-  it("opted-in guardian gets the escalation, with no grades and no other children", async () => {
+  it("opted-in guardian gets the escalation only once a teacher approves it, with no grades and no other children", async () => {
     h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('gA', 'schA', 'guardian', 'Parent', 'en', 0)`);
     h.sql(`INSERT INTO student_guardians (school_id, student_id, guardian_id, opted_in_at) VALUES ('schA', 'stuA', 'gA', 1)`);
     h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '777', 'gA', 'schA', 0)`);
     await reminderSweep(h.env, NOON, "schA");
+    expect(h.sql(`SELECT count(*) AS n FROM outbox WHERE chat_id = '777'`)[0].n).toBe(0);
+    const { id } = h.sql(`SELECT id FROM reminder_decisions WHERE rule = 'overdue_guardian' AND decision = 'pending_approval'`)[0];
+    await decideReminder(h.env, { userId: "tchA", schoolId: "schA", role: "teacher", classIds: ["clsA"] }, id, "approve", "c", NOON);
     const text = JSON.parse(h.sql(`SELECT payload FROM outbox WHERE chat_id = '777'`)[0].payload).text as string;
     expect(text).toContain("Riya");
     expect(text).not.toMatch(/Riya B|grade|marks/i);

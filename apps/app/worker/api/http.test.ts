@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
@@ -98,12 +98,15 @@ describe("Idempotency-Key", SLOW, () => {
       return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": key, "content-length": "200" }, body: form });
     };
     // Bodies go into the failure messages: this test has failed rarely under full-suite load, cause not yet seen.
+    // Each body is read exactly once, into a variable, and reused in the failure messages.
     const first = await send();
-    expect(first.status, await first.clone().text()).toBe(201);
+    const firstBody = await first.text();
+    expect(first.status, firstBody).toBe(201);
     const again = await send();
-    expect(again.status, await again.clone().text()).toBe(201);
-    expect(again.headers.get("idempotent-replayed"), `${again.status} ${await again.clone().text()}`).toBe("true");
-    expect(await again.json()).toEqual(await first.json());
+    const againBody = await again.text();
+    expect(again.status, againBody).toBe(201);
+    expect(again.headers.get("idempotent-replayed"), `${again.status} ${againBody}`).toBe("true");
+    expect(againBody).toBe(firstBody);
     expect(await env.d1.prepare("SELECT count(*) AS n FROM submissions WHERE work_item_id = 'wi_riya_fr'").first()).toEqual({ n: 1 });
   });
 
@@ -125,10 +128,12 @@ describe("Idempotency-Key", SLOW, () => {
     const body = { schoolName: "Idem School", adminName: "Head", email: "idem@new.test", password: "longenough1", turnstileToken: "x" };
     const text = JSON.stringify(body);
     const send = () => call("/register", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "reg-key-0001", "content-length": String(text.length) }, body: text });
+    // Each body is read once, straight after its request.
     const first = await send();
+    const firstBody = await first.text();
     const again = await send();
     expect(again.status).toBe(201);
-    expect(await again.json()).toEqual(await first.json());
+    expect(await again.text()).toBe(firstBody);
     expect(await env.d1.prepare("SELECT count(*) AS n FROM schools WHERE name = 'Idem School'").first()).toEqual({ n: 1 });
   });
 
@@ -280,6 +285,153 @@ describe("parent language and translations", SLOW, () => {
 });
 
 
+
+describe("Roster CSV", () => {
+  const post = (cookie: string, value: unknown) => ({ method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(value) });
+  it("previews a scoped CSV and saves only the reviewed roster decisions", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const csv = 'Student name,Class\nAarav Shah,7-B\nRiya Sharm,7-B\n"Kavya, Rao",7-B';
+    const response = await call("/classes/cls_7b/roster/file", post(cookie, { csv }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ issues: [], rows: [
+      { name: "Aarav Shah", match: "exact" },
+      { name: "Riya Sharm", match: "near", candidates: [{ id: "stu_riya", name: "Riya Sharma" }] },
+      { name: "Kavya, Rao", match: "none" },
+    ] });
+    const malformed = await call("/classes/cls_8a/roster/file", post(cookie, { csv }));
+    expect(await malformed.json()).toMatchObject({ rows: [], issues: expect.any(Array) });
+    const rows = [{ name: "Aarav Shah", decision: "skip" }, { name: "Riya Sharm", decision: { mergeInto: "stu_riya" } }, { name: "Kavya, Rao", decision: "new" }];
+    const imported = await call("/classes/cls_7b/roster/commit", post(cookie, { rows }));
+    expect(await imported.json()).toMatchObject({ created: 1, skipped: 1, merged: 1 });
+    const repeated = await call("/classes/cls_7b/roster/commit", post(cookie, { rows: [rows[2]] }));
+    expect(await repeated.json()).toMatchObject({ created: 0, skipped: 1 });
+    const otherTeacher = await signIn("das@hallpass.test");
+    expect((await call("/classes/cls_7b/roster/file", post(otherTeacher, { csv }))).status).toBe(403);
+  });
+});
+
+describe("Roster source and review", SLOW, () => {
+  const source = "/classes/cls_7b/roster/source";
+  const post = (cookie: string, value: unknown) => {
+    const body = JSON.stringify(value);
+    return { method: "POST", headers: { cookie, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }, body };
+  };
+
+  async function upload(cookie: string, file: File, ai?: { run?: unknown; toMarkdown?: unknown }) {
+    const form = new FormData();
+    form.set("file", file);
+    const encoded = new Response(form);
+    const bytes = await encoded.arrayBuffer();
+    return app.request(`/api${source}`, {
+      method: "POST",
+      headers: { cookie, "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) },
+      body: bytes,
+    }, { ...bindings, AI: ai });
+  }
+
+  it("reads quoted CSV and spreadsheet paste without a document service or student writes", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const csv = await upload(cookie, new File(['Student name,Class\n"Kavya, Rao",7-B'], "students.csv"));
+    expect(csv.status).toBe(200);
+    expect(await csv.json()).toMatchObject([{
+      fromImage: false, guesses: ["name", "className"], rows: [{ source: "Row 2", cells: ["Kavya, Rao", "7-B"] }],
+    }]);
+    const tsv = "Student name\tRoom\nRiya Sharma\t7-B";
+    for (const response of [await call(source, post(cookie, { text: tsv })), await upload(cookie, new File([tsv], "students.tsv"))]) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject([{ guesses: ["name", null], rows: [{ cells: ["Riya Sharma", "7-B"] }] }]);
+    }
+    expect(await env.d1.prepare("SELECT id FROM students WHERE name = 'Kavya, Rao'").first()).toBeNull();
+  });
+
+  it("preserves separate office tables and checks access before reading a file", async () => {
+    const toMarkdown = vi.fn(async (_file: { name: string; blob: Blob }) => ({
+      format: "markdown",
+      data: "# roster.xlsx\n\n## Class 7-B\n| Student name | Class |\n| --- | --- |\n| Aanya Rao | 7-B |\n| Student name | Guardian name |\n| --- | --- |\n| Kabir Shah | Rani Shah |",
+    }));
+    const admin = await signIn("admin@hallpass.test");
+    const otherTeacher = await signIn("das@hallpass.test");
+    const zip = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const legacyExcel = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    const word = new File([zip], "students.docx");
+    expect((await upload(otherTeacher, word, { toMarkdown })).status).toBe(403);
+    expect(toMarkdown).not.toHaveBeenCalled();
+    for (const file of [word, new File([zip], "students.xlsx"), new File([zip], "students.ods"), new File([legacyExcel], "students.xls")]) {
+      const response = await upload(admin, file, { toMarkdown });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject([
+        { label: "Class 7-B · Table 1", guesses: ["name", "className"], rows: [{ source: "Table 1, row 2", cells: ["Aanya Rao", "7-B"] }] },
+        { guesses: ["name", "guardianName"], rows: [{ source: "Table 2, row 2", cells: ["Kabir Shah", "Rani Shah"] }] },
+      ]);
+    }
+    expect(toMarkdown.mock.calls.map(([doc]) => doc.blob.type)).toEqual([
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.oasis.opendocument.spreadsheet",
+      "application/vnd.ms-excel",
+    ]);
+  });
+
+  it("requires a recognizable image, keeps uncertain rows, and rejects truncated scan output", async () => {
+    const answer = JSON.stringify({ rows: [{ name: "Aanya Rao", className: "7-B", guardianName: null, guardianPhone: null, unclear: true }] });
+    const run = vi.fn(async (_model: string, _input: { image: string }) => ({ answer, finish_reason: "stop" }));
+    const cookie = await signIn("admin@hallpass.test");
+    const images = [
+      new File([Uint8Array.from([0xff, 0xd8, 0xff])], "students.jpg"),
+      new File([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "students.png"),
+      new File(["RIFF0000WEBP"], "students.webp"),
+    ];
+    expect((await upload(cookie, new File(["not an image"], "students.jpg"), { run })).status).toBe(400);
+    expect(run).not.toHaveBeenCalled();
+    for (const image of images) {
+      const response = await upload(cookie, image, { run });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject([{
+        fromImage: true, rows: [{ source: "Detected row 1", unclear: true, cells: ["Aanya Rao", "7-B", "", ""] }],
+      }]);
+    }
+    expect(run.mock.calls.map(([, input]) => input.image.split(";")[0])).toEqual(["data:image/jpeg", "data:image/png", "data:image/webp"]);
+    run.mockResolvedValueOnce({ answer, finish_reason: "length" });
+    expect((await upload(cookie, images[0]!, { run })).status).toBe(400);
+  });
+
+  it("commits identical concurrent imports once with one guardian and accurate receipts", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const rows = [{ name: "Aanya Rao", guardianName: "Kiran Rao", guardianPhone: "+919123456789", decision: "new" }];
+    const results = await Promise.all(Array.from({ length: 2 }, () => call("/classes/cls_7b/roster/commit", post(cookie, { rows }))));
+    const receipts = await Promise.all(results.map(async (response) => {
+      expect(response.status).toBe(200);
+      return await response.json() as { created: number; skipped: number; merged: number; correlationId: string };
+    }));
+    expect(receipts.map((receipt) => receipt.created).sort()).toEqual([0, 1]);
+    expect(await env.d1.prepare("SELECT count(*) AS count FROM users WHERE phone = '9123456789'").first()).toEqual({ count: 1 });
+    expect(await env.d1.prepare("SELECT count(*) AS count FROM student_guardians WHERE student_id IN (SELECT id FROM students WHERE name = 'Aanya Rao')").first()).toEqual({ count: 1 });
+    for (const { correlationId, ...counts } of receipts) {
+      const event = await env.d1.prepare("SELECT detail FROM audit_events WHERE correlation_id = ? AND action = 'roster.import'").bind(correlationId).first<{ detail: string }>();
+      expect(JSON.parse(event!.detail)).toEqual(counts);
+    }
+  });
+
+  it("flags rows from the wrong class, invalid guardian mobiles, and repeat rows before saving", async () => {
+    const cookie = await signIn("admin@hallpass.test");
+    const review = (rows: unknown[]) => call("/classes/cls_7b/roster/review", post(cookie, { rows }));
+    const bad = await review([
+      { name: "Aanya Rao", className: "8-A", guardianPhone: "123" },
+      { name: "Kabir Shah" }, { name: "Kabir Shah" },
+    ]);
+    expect(await bad.json()).toMatchObject({ rows: [], issues: [
+      { line: 1, question: expect.stringContaining("different class") },
+      { line: 1, question: expect.stringContaining("mobile number") },
+      { line: 3, question: expect.stringContaining("appears twice") },
+    ] });
+    const fixed = await review([{ name: "Aanya Rao", className: "Class 7-B" }, { name: "Riya Sharm" }]);
+    expect(await fixed.json()).toMatchObject({ issues: [], rows: [
+      { name: "Aanya Rao", match: "none" }, { name: "Riya Sharm", match: "near" },
+    ] });
+    expect(await env.d1.prepare("SELECT id FROM students WHERE name = 'Aanya Rao'").first()).toBeNull();
+  });
+});
+
 describe("assignment audience", { timeout: 45_000 }, () => { // three scrypt sign-ins per test
   const send = (cookie: string, path: string, method: string, body?: unknown) =>
     call(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -337,3 +489,17 @@ describe("assignment audience", { timeout: 45_000 }, () => { // three scrypt sig
     expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: "Empty", studentIds: [] })).status).toBe(400);
   });
 });
+describe("briefs over HTTP", SLOW, () => {
+  it("reads a pasted brief through the harness and leaves it for review, never published", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const text = JSON.stringify({ classId: "cls_7b", text: "Fractions worksheet for 7-B. Do Q1 to Q10. Hand in by Friday." });
+    const r = await call("/briefs", { method: "POST", headers: { cookie, "content-type": "application/json", "content-length": String(text.length) }, body: text });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    const b = (await (await call(`/briefs/${id}`, { headers: { cookie } })).json()) as { state: string; classId: string; assignmentId: string | null };
+    expect(["needs_input", "ready", "failed"]).toContain(b.state);
+    expect(b).toMatchObject({ classId: "cls_7b", assignmentId: null });
+    expect((await call(`/briefs/${id}`, { headers: { cookie: await signIn("das@hallpass.test") } })).status).toBe(403);
+  });
+});
+

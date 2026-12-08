@@ -9,11 +9,14 @@
     "db:migrate": "pnpm --filter @hallpass/app db:migrate",
     "db:seed": "pnpm --filter @hallpass/app db:seed",
     "test": "vitest run",
+    "check": "vitest run --project core",
+    "check:deep": "vitest run --project core --project deep",
     "typecheck": "pnpm -r typecheck",
     "eval": "tsx evals/run.mts"
   },
   "devDependencies": {
     "@types/node": "^22",
+    "happy-dom": "^21.0.4",
     "miniflare": "5.20261203.0-beta",
     "tsx": "^4",
     "typescript": "^5",
