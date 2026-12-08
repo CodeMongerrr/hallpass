@@ -104,3 +104,22 @@ export async function answerPolicy(
 }
 
 const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+
+// Student questions, for "similar questions in this class". Vector ids are doubt:<id>. Only schoolId is a
+// metadata index, so the query filters by school and the caller keeps matches from the same class after
+// re-checking them in D1. No Vectorize (local dev) means no suggestions, never an error.
+type DoubtRef = { schoolId: string; classId: string; doubtId: string; text: string };
+export async function indexDoubt(ai: WorkersAI, index: VectorIndex | undefined, d: DoubtRef, meta: AiMeta): Promise<number[] | null> {
+  if (!index) return null;
+  const [values] = await embed(ai, [d.text.slice(0, 2000)], { ...meta, schoolId: d.schoolId });
+  await index.upsert([{ id: `doubt:${d.doubtId}`, values: values!, metadata: { schoolId: d.schoolId, classId: d.classId, kind: "doubt", doubtId: d.doubtId } }]);
+  return values!;
+}
+export async function similarDoubts(ai: WorkersAI, index: VectorIndex | undefined, d: DoubtRef, meta: AiMeta, minScore = 0.6): Promise<{ doubtId: string; score: number }[]> {
+  if (!index) return [];
+  const vector = await indexDoubt(ai, index, d, meta); // keeps this one findable too
+  const res = await index.query(vector!, { topK: 20, filter: { schoolId: d.schoolId }, returnMetadata: "all" });
+  return res.matches
+    .filter((m) => m.metadata?.kind === "doubt" && m.metadata.classId === d.classId && m.metadata.doubtId !== d.doubtId && m.score >= minScore)
+    .slice(0, 5).map((m) => ({ doubtId: String(m.metadata!.doubtId), score: m.score }));
+}

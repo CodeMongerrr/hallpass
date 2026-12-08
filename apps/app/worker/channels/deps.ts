@@ -17,6 +17,8 @@ export type IntentCtx = {
   // The assignment whose forum topic the message was sent in (a Telegram topic in a linked class group), when there is
   // one. Resolved from stored links, never from text: handlers use it when the classifier names no assignment.
   topicAssignmentId?: string;
+  // The person spoke to the bot (private chat, Discord command or mention): a "didn't catch that" is worth sending.
+  addressed?: boolean;
 };
 
 export type Session = { userId: string; schoolId: string; role: Actor["role"] };
@@ -42,6 +44,13 @@ export const deps = {
   // Matches Backend's switchPersona in api/repo.ts; wire it as deps.switchPersona = (env, a) => switchPersona(db(env.DB), env, a).
   switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string; correlationId: string }):
     Promise<{ ok: true; testingAs: string | null } | { ok: false; reason: string; personas?: string[] }> => ({ ok: false, reason: "persona_switch_not_wired" }),
+
+  // AI seat: a brief's fields from plain text (chat drafts and their answers), in the school's time zone.
+  readBriefText: async (env: Env, text: string, timezone: string, correlationId: string, schoolId: string) => {
+    const meta = { correlationId, schoolId };
+    return createHarness(env, { sink: d1RunSink(db(env.DB)) })
+      .extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  },
 
   // AI seat: document -> proposal payload for ParseDocument.
   extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {

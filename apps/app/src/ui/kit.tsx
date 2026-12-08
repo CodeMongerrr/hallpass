@@ -129,6 +129,9 @@ export function ProblemNotice({ problem, onRetry, compact }: { problem: { title:
   );
 }
 
+/** "1 student", "3 students". */
+export const plural = (n: number, word: string) => `${n} ${n === 1 ? word : `${word}s`}`;
+
 export function Skeleton() {
   return (
     <div aria-busy="true" aria-live="polite" className="animate-pulse space-y-4">

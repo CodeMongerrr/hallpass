@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO, api, mockWrite, useMutation } from "../lib/api";
-import { LANGS, OFFERED, dueInWords, isLang, t, type Lang } from "../lib/translate";
+import { LANGS, OFFERED, dueInWords, homeSummary, isLang, t, type Lang } from "../lib/translate";
 import { MISSING } from "../lib/remote";
 
 import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
@@ -77,12 +77,12 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
         <ul className="space-y-3">
           {kids.map((k) => {
             const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
-            const late = items.filter(({ w, a }) => a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted").length;
+            const sum = homeSummary(items.map(({ w, a }) => ({ state: w.state, dueAt: a.dueAt })));
             const first = k.name.split(" ")[0];
             return (
               <li key={k.id}>
-                <Link to="/guardian/children" className={cx("block rounded-lg border-2 border-ink p-5 text-lg shadow-slip hover:brightness-95", late ? "bg-pen-soft" : "bg-go-soft")}>
-                  {late ? t(lang, "homeBehind", { name: first ?? "", n: late }) : t(lang, "homeOnTrack", { name: first ?? "" })}
+                <Link to="/guardian/children" className={cx("block rounded-lg border-2 border-ink p-5 text-lg shadow-slip hover:brightness-95", sum.key === "homeOnTrack" || sum.key === "homeOpen" ? "bg-go-soft" : "bg-pen-soft")}>
+                  {t(lang, sum.key, { name: first ?? "", n: sum.n })}
                 </Link>
               </li>
             );
