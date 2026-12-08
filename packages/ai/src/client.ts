@@ -57,6 +57,7 @@ export const DEFAULT_MODELS = { fast: "anthropic/claude-haiku-5.5", smart: "anth
 // 401/402 end as ModelNotConfigured and 403 (e.g. moderation) as ValidationError, neither retried by queues.
 // schema: output did not validate -> one repair attempt on the same route, then stop.
 export class ModelError extends Error {
+  usage?: Usage; // a billed attempt that still failed (cut off, refused): its cost counts toward the school's spend
   constructor(message: string, readonly kind: "transport" | "model" | "client" | "schema", readonly status?: number) {
     super(message);
   }
@@ -68,6 +69,17 @@ export { ModelNotConfigured }; // lives in @hallpass/core; re-exported for exist
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
 const DIRECT = "https://openrouter.ai/api/v1";
+const MAX_TOKENS_CAP = 8000;
+
+// The gateway's own error code (2016 prompt blocked, 2017 response blocked). The message is never read: it can echo the prompt.
+async function gatewayCode(res: Response): Promise<number> {
+  try {
+    const b = (await res.clone().json()) as { error?: { code?: number }[] | { code?: number } };
+    return Number((Array.isArray(b.error) ? b.error[0]?.code : b.error?.code) ?? 0);
+  } catch {
+    return 0;
+  }
+}
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function openRouterClient(
@@ -80,7 +92,7 @@ export function openRouterClient(
   const sleep = opts.sleep ?? sleepMs;
   const timeoutMs = opts.timeoutMs ?? 20_000;
 
-  async function attempt(req: ModelRequest, base: string, model: string, repair?: { bad: string; issues: string }) {
+  async function attempt(req: ModelRequest, base: string, model: string, repair?: { bad: string; issues: string }, maxTokens = req.maxTokens ?? 1200) {
     const userContent = req.attachment
       ? [{ type: "text", text: req.user }, req.attachment.mime === "application/pdf"
         ? { type: "file", file: { filename: req.attachment.name ?? "document.pdf", file_data: `data:application/pdf;base64,${req.attachment.base64}` } }
@@ -90,7 +102,7 @@ export function openRouterClient(
     if (repair) {
       messages.push({ role: "assistant", content: repair.bad.slice(0, 4000) }, { role: "user", content: `That reply did not match the JSON schema: ${repair.issues}. Reply again with JSON only, matching the schema exactly.` });
     }
-    const body: Record<string, unknown> = { model, messages, max_tokens: req.maxTokens ?? 1200, temperature: 0, usage: { include: true } };
+    const body: Record<string, unknown> = { model, messages, max_tokens: maxTokens, temperature: 0, usage: { include: true } };
     // Fast-tier calls are routing and short text: reasoning tokens ate the whole budget and returned no JSON.
     if (req.tier === "fast") body.reasoning = { enabled: false };
     if (req.schema) {
@@ -100,6 +112,8 @@ export function openRouterClient(
     }
     const headers: Record<string, string> = { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "Hallpass" };
     if (base === gateway) {
+      // D1 already caches what is worth caching; the gateway cache would keep student text that logging is off to keep out
+      headers["cf-aig-skip-cache"] = "true";
       if (env.AI_GATEWAY_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.AI_GATEWAY_TOKEN}`;
       // Student messages never sit in the gateway's log; ai_runs is the record. Also set off in the gateway settings.
       headers["cf-aig-collect-log"] = "false";
@@ -113,9 +127,11 @@ export function openRouterClient(
     // status only: provider error bodies can echo the prompt, and ai_runs keeps metadata only
     if (!res.ok) {
       const st = res.status;
+      // A gateway policy (DLP, guardrails) said no: a refusal, never retried around the gateway. Only the code is read.
+      if (base === gateway && (res.headers.has("cf-aig-dlp") || [2016, 2017].includes(await gatewayCode(res)))) throw new ModelError(`gateway_blocked_${st}`, "client", 403);
       throw new ModelError(`http_${st}`, st === 408 || st === 429 || st >= 500 ? "transport" : st === 400 || st === 404 ? "model" : "client", st);
     }
-    let json: { choices?: { message?: { content?: string }; finish_reason?: string }[]; usage?: Usage };
+    let json: { choices?: { message?: { content?: string | null; refusal?: string | null }; finish_reason?: string; native_finish_reason?: string; error?: unknown }[]; usage?: Usage };
     try {
       json = await res.json();
     } catch {
@@ -123,9 +139,14 @@ export function openRouterClient(
     }
     const choice = json.choices?.[0];
     const text = choice?.message?.content ?? "";
-    // at temperature 0 the same model truncates again, so move on to another model
+    const fail = (message: string, kind: ModelError["kind"], status?: number) => Object.assign(new ModelError(message, kind, status), { usage: json.usage });
+    const reasons = [choice?.finish_reason, choice?.native_finish_reason];
+    // A refusal is an answer: repairing or retrying it on another model only asks again
+    if (choice?.message?.refusal || reasons.some((r) => r === "content_filter" || r === "refusal")) throw fail("refused", "client", 403);
+    if (choice?.error) throw fail("provider_error", "model");
     // a cut-off reply is never used: half a JSON object fails, and half a message can drop what matters
-    if (choice?.finish_reason === "length") throw new ModelError("truncated: hit max_tokens", "model");
+    if (choice?.finish_reason === "length") throw fail("truncated: hit max_tokens", "model");
+    if (!text.trim()) throw fail("empty_reply", "model");
     return { text, usage: json.usage ?? {} };
   }
 
@@ -161,16 +182,21 @@ export function openRouterClient(
       const plan = [{ base, model: primary }, { base, model: primary }, { base, model: fallback }, ...(gateway ? [{ base: DIRECT, model: fallback }] : [])];
       let repair: { bad: string; issues: string } | undefined;
       let repaired = false;
+      let maxTokens = req.maxTokens ?? 1200;
+      let gatewayDown = false;
+      let grown = false;
       let last = "";
       for (let i = 0, n = 0; i < plan.length; n++) {
         const { base: url, model } = plan[i]!;
+        // direct OpenRouter is for a gateway that is down, not one that said no (rate limit, budget)
+        if (url === DIRECT && gateway && !gatewayDown) break;
         if (n > 0 && !repair) await sleep(Math.round(250 * 2 ** Math.min(i, 3) * (0.5 + Math.random())));
         const started = Date.now();
         const runId = crypto.randomUUID();
         const row: RunRow = { id: runId, schoolId: req.schoolId, correlationId: req.correlationId, task: req.task, model, promptVersion: req.promptVersion, ok: false, at: new Date(started) };
         let text = "";
         try {
-          const out = await attempt(req, url, model, repair);
+          const out = await attempt(req, url, model, repair, maxTokens);
           text = out.text;
           Object.assign(row, { inputTokens: out.usage.prompt_tokens, outputTokens: out.usage.completion_tokens, costUsd: out.usage.cost });
           const data = req.schema ? parseJson(text, req.schema, schemaFor(req.schema).json) : text;
@@ -179,7 +205,11 @@ export function openRouterClient(
         } catch (e) {
           const err = e instanceof ModelError ? e : new ModelError(String((e as Error).message ?? e), "transport");
           last = err.message.slice(0, 300);
+          if (err.usage) Object.assign(row, { inputTokens: err.usage.prompt_tokens, outputTokens: err.usage.completion_tokens, costUsd: err.usage.cost });
+          const refused = err.message === "refused" || err.message.startsWith("gateway_blocked");
+          if (url === gateway && !refused && (err.kind === "transport" ? !err.status || err.status >= 500 : [401, 403, 404].includes(err.status ?? 0))) gatewayDown = true;
           await safeSink(sink, { ...row, latencyMs: Date.now() - started, error: `${err.kind}: ${last}` });
+          if (refused) throw new ValidationError(`model refused the request: ${req.task}`, { task: req.task, correlationId: req.correlationId });
           if (err.kind === "client") {
             const direct = plan.findIndex((p) => p.base === DIRECT);
             if (url === gateway && [401, 403, 404].includes(err.status ?? 0) && direct > i) { i = direct; repair = undefined; continue; }
@@ -188,6 +218,8 @@ export function openRouterClient(
             break;
           }
           if (err.kind === "model") {
+            // a cut-off reply needs room, not another model: retry once with twice the budget
+            if (err.message.startsWith("truncated") && !grown && maxTokens < MAX_TOKENS_CAP) { grown = true; maxTokens = Math.min(maxTokens * 2, MAX_TOKENS_CAP); repair = undefined; continue; }
             const next = plan.findIndex((p, k) => k > i && (p.model !== model || p.base !== url));
             if (next < 0) break;
             i = next; repair = undefined;

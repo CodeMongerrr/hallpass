@@ -7,7 +7,7 @@ import { MISSING, remote } from "../lib/remote";
 import { AssignmentReminders } from "./reminders";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
-import { ago, schoolDate } from "../lib/tracker";
+import { ago, dayAround, minuteOf, schoolDate, schoolMinute, toMin } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
@@ -15,7 +15,7 @@ import { LessonCompletion } from "./lessons";
 import { resolve, targets, type Audience } from "../lib/audience";
 import { saveGroup, useAudiencePreview, useGroups } from "../lib/groups";
 import { AudiencePicker, StudentChecklist } from "../ui/AudiencePicker";
-import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue, plural } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const meId = (s: State) => s.me?.userId ?? "t_rao";
@@ -273,7 +273,10 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
   const [due, setDue] = useState(() => { const p = Date.parse(prefill.get("dueAt") ?? ""); if (p) return p; const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
   const [title, setTitle] = useState(prefill.get("title") ?? "");
-  const [subject, setSubject] = useState<string>("Science");
+  // The teacher's own subjects come first and the first is the default (a Maths teacher shouldn't start on Science).
+  const mine = s.teachers.find((t) => t.id === s.me?.userId)?.subjects ?? [];
+  const subjects = [...new Set([...mine, ...SUBJECTS])];
+  const [subject, setSubject] = useState<string>(subjects[0] ?? "Other");
   const [instructions, setInstructions] = useState(prefill.get("instructions") ?? "");
   return (
     <>
@@ -283,7 +286,7 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-            <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{SUBJECTS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
+            <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{subjects.map((x) => <option key={x}>{x}</option>)}</Select></Field>
           </div>
           <AudiencePicker classId={classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={pickAudience} counts={pv.counts} />
           {stale && <p role="alert" className="rounded-md bg-pen-soft p-3 text-sm font-semibold text-pen">{stale}</p>}
@@ -437,85 +440,117 @@ const counts = (s: State, assignmentId: string) => {
   return { total: w.length, toMark: w.filter((x) => x.state === "submitted").length, stuck: w.filter((x) => x.state === "blocked").length, done: w.filter((x) => x.state === "completed").length };
 };
 
-function Tile({ to, label, value, hint, alert, onClick }: { to?: string; label: string; value: ReactNode; hint?: ReactNode; alert?: boolean; onClick?: () => void }) {
-  const body = (
-    <>
-      <span className="block text-sm font-medium text-ink-2">{label}</span>
-      <span className={cx("block font-display text-4xl font-black tabular-nums", alert && "text-pen")}>{value}</span>
-      {hint && <span className="mt-1 block text-sm text-ink-2">{hint}</span>}
-    </>
-  );
-  const cls = cx("block rounded-lg border-2 border-ink p-4 text-left shadow-slip hover:bg-bus-soft", alert ? "bg-pen-soft" : "bg-white");
-  return to ? <Link to={to} className={cls}>{body}</Link> : <button type="button" onClick={onClick} className={cls}>{body}</button>;
+
+/** What a period needs from this teacher: open questions for its subject, attendance, and hand-ins to mark. */
+function periodNeeds(s: State, classId: string | undefined, subject: string | undefined, date: string) {
+  if (!classId) return { questions: 0, attendance: false, toMark: 0 };
+  const subjectOf = (assignmentId: string | null) => s.assignments.find((a) => a.id === assignmentId)?.subject;
+  const questions = s.doubts.filter((d) => d.classId === classId && (d.state === "open" || d.state === "acknowledged") && (!d.assignmentId || !subject || subjectOf(d.assignmentId) === subject)).length;
+  const attendance = !s.attendance.some((r) => r.classId === classId && r.date === date);
+  const work = new Set(s.assignments.filter((a) => a.classId === classId && (!subject || a.subject === subject)).map((a) => a.id));
+  const toMark = s.workItems.filter((w) => w.state === "submitted" && work.has(w.assignmentId)).length;
+  return { questions, attendance, toMark };
 }
 
 export function TeacherOverview() {
   const s = useStore(), me = meId(s);
   const [briefing, setBriefing] = useState(false);
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setClock(Date.now()), 60_000); return () => clearInterval(t); }, []);
+  const minute = DEMO ? minuteOf(clock) : schoolMinute(s.school.timezone, new Date(clock));
+  const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
+  const day = dayAround(s.timetable.filter((x) => x.teacherId === me), minute);
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
-  const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).length;
-  const authored = new Set(list.filter((assignment) => assignment.createdBy === me).map((assignment) => assignment.id));
-  const ownRequests = s.workItems.filter((item) => item.state === "blocked" && authored.has(item.assignmentId))
-    .sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 3);
-  const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).length;
-  const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
-  const slots = s.timetable.filter((x) => x.teacherId === me).sort((a, b) => a.start.localeCompare(b.start));
   const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
+  const room = (id?: string) => s.rooms.find((r) => r.id === id)?.name;
+  const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
+  // Oldest hand-in first: it has waited longest for feedback.
+  const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+  const notTaken = myClasses(s).filter((c) => !s.attendance.some((r) => r.classId === c.id && r.date === date));
+
+  /** One card: time, class, subject, room, and the one thing to do now. */
+  const PeriodCard = ({ tag, slot }: { tag: "Now" | "Next"; slot?: typeof day.all[number] }) => {
+    if (!slot) {
+      const text = tag === "Now" ? (day.next ? `Free until ${day.next.start}.` : day.done ? "No more classes today." : "No classes on your timetable today.") : day.done || !day.all.length ? "Nothing else on your timetable today." : "That's your last class today.";
+      return <Card className="p-5" as="div"><p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag}</p><p className="mt-2 text-lg font-semibold">{text}</p></Card>;
+    }
+    const n = periodNeeds(s, slot.classId, slot.subject, date);
+    const action = tag === "Now" && n.attendance && slot.classId ? { to: `/teacher/classes/${slot.classId}`, label: "Take attendance" }
+      : n.questions && slot.classId ? { to: "/teacher/inbox", label: `Answer ${plural(n.questions, "question")}` }
+      : slot.classId ? { to: `/teacher/classes/${slot.classId}`, label: "Open class" } : null;
+    return (
+      <Card className={cx("p-5", tag === "Now" && "bg-bus-soft")} as="div">
+        <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {slot.start}–{slot.end}</p>
+        <p className="mt-1 text-2xl font-black">{cls(slot.classId) ?? "Duty"} {slot.subject}</p>
+        <p className="text-sm text-ink-2">{room(slot.roomId) ?? "Room not set"}</p>
+        {action && <LinkButton to={action.to} tone={tag === "Now" ? "bus" : "ghost"} className="mt-3">{action.label}</LinkButton>}
+      </Card>
+    );
+  };
+
   return (
     <>
-      <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title={`Good to see you, ${s.me?.name ?? ""}`}>
+      <PageHeader kicker={new Date(clock).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title={`Good to see you, ${s.me?.name ?? ""}`}>
         <Button tone="ghost" onClick={() => setBriefing(true)}>Morning briefing</Button>
         <LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton>
       </PageHeader>
-      {waiting.length > 0 && (
-        <Link to={`/teacher/work/review/${waiting[0]!.id}`} className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-pen bg-pen-soft p-3 font-semibold text-pen">
-          <span>{waiting[0]!.documentName}: {waiting[0]!.questions.filter((q) => !q.answer).length} questions before it can go out</span><span aria-hidden>→</span>
-        </Link>
-      )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {(() => {
-          const open = s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length;
-          return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${open} doubts · ${stuck} stuck`} />;
-        })()}
-        <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
-        {(() => {
-          const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
-          const notTaken = myClasses(s).filter((c) => !s.attendance.some((r) => r.classId === c.id && r.date === date));
-          return <Tile to={notTaken[0] ? `/teacher/classes/${notTaken[0].id}` : "/teacher/classes"} label="Attendance not taken" value={notTaken.length} alert={notTaken.length > 0} hint={notTaken.map((c) => c.name).join(", ") || "all classes done today"} />;
-        })()}
-        <Tile to="/tracker" label="Where is everyone" value={<span aria-hidden>→</span>} hint="staff map and cover" />
+      <div className="grid gap-3 md:grid-cols-2">
+        <PeriodCard tag="Now" slot={day.now} />
+        <PeriodCard tag="Next" slot={day.next} />
       </div>
+
       <Card className="mt-6 p-5">
         <h2 className="text-lg font-extrabold">Today</h2>
-        {slots.length === 0 ? <p className="mt-2 text-ink-2">No periods on your timetable today.</p> : (
+        {day.all.length === 0 ? <p className="mt-2 text-ink-2">No periods on your timetable today. Holidays and days without a timetable look like this.</p> : (
           <ol className="mt-3 divide-y divide-rule">
-            {slots.map((x) => (
-              <li key={x.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <span className="tabular-nums"><strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}</span>
-                <span className="text-sm text-ink-2">{s.rooms.find((r) => r.id === x.roomId)?.name}</span>
-              </li>
-            ))}
+            {(() => { const shown = new Set<string>(); return day.all.map((x) => {
+              const n = periodNeeds(s, x.classId, x.subject, date);
+              const past = toMin(x.end) <= minute, current = x === day.now;
+              // Say why once, on the class and subject's next period, not on every one.
+              const key = `${x.classId}|${x.subject}`, first = !past && !shown.has(key);
+              if (!past) shown.add(key);
+              const why = [n.questions ? `${plural(n.questions, "question")} on ${x.subject ?? "this class"} still open` : "", n.toMark ? `${n.toMark} to mark` : "", n.attendance ? "attendance not taken today" : ""].filter(Boolean);
+              return (
+                <li key={x.id} aria-current={current ? "time" : undefined} className={cx("flex flex-wrap items-start justify-between gap-2 py-2.5", past && "text-ink-2")}>
+                  <span className="tabular-nums">
+                    <strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
+                    {why.length > 0 && first && <span className="block text-sm text-ink-2">Why this is here: {why.join(", ")}.</span>}
+                  </span>
+                  <span className="text-sm text-ink-2">{room(x.roomId)}</span>
+                </li>
+              );
+            }); })()}
           </ol>
         )}
       </Card>
-      <section className="mt-6 overflow-hidden rounded-xl border border-rule bg-white">
+
+      <section className="mt-6 overflow-hidden rounded-xl border border-rule bg-white" aria-labelledby="review-next">
         <div className="flex items-center justify-between gap-3 border-b border-rule px-4 py-3">
-          <h2 className="text-lg font-extrabold">Students asking for help</h2>
-          <Link to="/teacher/inbox" className="inline-flex items-center text-sm font-semibold underline">Open inbox</Link>
+          <h2 id="review-next" className="text-lg font-extrabold">Review next</h2>
+          <Link to="/teacher/work" className="inline-flex min-h-11 items-center text-sm font-semibold underline">All work</Link>
         </div>
-        {ownRequests.length === 0 ? <p className="p-4 text-sm text-ink-2">No students are stuck on your assignments.</p> : (
+        {waiting.length + toMark.length + notTaken.length === 0 ? <p className="p-4 text-sm text-ink-2">Nothing waiting on you. Briefs to approve and work to mark show here.</p> : (
           <ul className="divide-y divide-rule">
-            {ownRequests.map((item) => {
-              const assignment = list.find((entry) => entry.id === item.assignmentId)!;
-              const student = s.students.find((entry) => entry.id === item.studentId);
-              return <li key={item.id}>
-                <Link to={`/teacher/work/${assignment.id}`} className="block px-4 py-3 hover:bg-bus-soft">
-                  <p className="font-semibold">{student?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(assignment.classId)} · {assignment.subject}</span></p>
-                  <p className="text-sm">{item.blockedReason ?? "Marked stuck"}</p>
-                </Link>
-              </li>;
+            {waiting.slice(0, 2).map((p) => (
+              <li key={p.id}><Link to={`/teacher/work/review/${p.id}`} className="block px-4 py-3 hover:bg-bus-soft">
+                <p className="font-semibold">Approve the brief: {p.documentName}</p>
+                <p className="text-sm text-ink-2">{p.questions.filter((q) => !q.answer).length ? `${plural(p.questions.filter((q) => !q.answer).length, "question")} before it can go out.` : "Ready for your approval."}</p>
+              </Link></li>
+            ))}
+            {toMark.slice(0, 3).map((w) => {
+              const a = list.find((x) => x.id === w.assignmentId)!, st = s.students.find((x) => x.id === w.studentId);
+              return <li key={w.id}><Link to={`/teacher/work/submission/${w.id}`} className="block px-4 py-3 hover:bg-bus-soft">
+                <p className="font-semibold">Give feedback: {st?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(a.classId)} · {a.subject}: {a.title}</span></p>
+                <p className="text-sm text-ink-2">Handed in {ago(w.lastActivityAt)}.</p>
+              </Link></li>;
             })}
+            {notTaken.map((c) => (
+              <li key={c.id}><Link to={`/teacher/classes/${c.id}`} className="block px-4 py-3 hover:bg-bus-soft">
+                <p className="font-semibold">Take attendance for {c.name}</p><p className="text-sm text-ink-2">Not marked today.</p>
+              </Link></li>
+            ))}
+            {toMark.length > 3 && <li className="px-4 py-3 text-sm"><Link className="underline" to="/teacher/work">{toMark.length - 3} more to mark</Link></li>}
           </ul>
         )}
       </section>
@@ -541,7 +576,7 @@ export function TeacherClasses() {
                 <Link to={`/teacher/classes/${c.id}`} className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft">
                   <span className="block text-sm text-ink-2">{c.grade}</span>
                   <span className="block font-display text-3xl font-black">{c.name}</span>
-                  <span className="mt-2 block text-sm">{c.studentCount} students · {live.length} live assignments{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
+                  <span className="mt-2 block text-sm">{plural(c.studentCount, "student")} · {live.length} live assignments{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
                 </Link>
               </li>
             );
