@@ -89,3 +89,27 @@ describe("ops hardening", () => {
     expect((await call("/ops/run?job=sweep", { method: "POST", headers: { origin: "https://x" } })).status).toBe(200);
   });
 });
+
+const { telegramWebhook } = await import("../../apps/app/worker/channels/gateway");
+const { fakeTelegram, msgUpdate, post, queueMsg } = await import("./harness");
+describe("queue consumer under deployed queue names", () => {
+  for (const env of ["", "-staging", "-production", "-pr-12"]) {
+    it(`processes hallpass-inbound${env} and hallpass-outbox${env}`, async () => {
+      fakeTelegram();
+      await telegramWebhook(post(msgUpdate({ from: 502, chat: -1009, text: "/link JOINA" })), h.env);
+      const m = queueMsg(h.inbound[0]!.body);
+      await worker.queue!({ queue: `hallpass-inbound${env}`, messages: [m] } as any, h.env, {} as any);
+      expect(m.acked).toBe(true);
+      expect(h.sql(`SELECT status, attempts FROM inbound_messages`)[0]).toEqual({ status: "done", attempts: 1 });
+      expect(h.sql(`SELECT class_id FROM class_chats WHERE chat_id = '-1009'`)).toEqual([{ class_id: "clsA" }]);
+      const out = queueMsg(h.outbox[0]!.body);
+      await worker.queue!({ queue: `hallpass-outbox${env}`, messages: [out] } as any, h.env, {} as any);
+      expect(h.sql(`SELECT status FROM outbox`)[0].status).toBe("sent");
+    });
+  }
+  it("an unknown queue is not acked silently", async () => {
+    const m = queueMsg({ inboundId: "x" });
+    await expect(worker.queue!({ queue: "hallpass-dlq-staging", messages: [m] } as any, h.env, {} as any)).rejects.toThrow(/no consumer/);
+    expect(m.acked).toBe(false);
+  });
+});
