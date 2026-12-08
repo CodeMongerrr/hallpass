@@ -8,7 +8,7 @@ import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago, schoolDate } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
-import { DoubtList } from "./doubts";
+import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
 import { resolve, targets, type Audience } from "../lib/audience";
@@ -637,8 +637,7 @@ export function TeacherInbox() {
   return (
     <>
       <PageHeader title="Inbox" />
-      <h2 className="mb-3 text-xl font-black">Doubts</h2>
-      <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" />
+      <TriageInbox doubts={s.doubts.filter((d) => classIds.has(d.classId))} classes={myClasses(s)} />
       <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">
