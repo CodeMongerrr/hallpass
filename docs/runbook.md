@@ -44,3 +44,18 @@ Both are idempotent: running them twice sends nothing new.
 
 - Webhook secret: `wrangler secret put TELEGRAM_WEBHOOK_SECRET`, then rerun `telegram-setup.ts` so Telegram sends the new one. Between the two steps the webhook answers 401 and Telegram retries.
 - Bot token: revoke in BotFather, `wrangler secret put TELEGRAM_BOT_TOKEN`, rerun `telegram-setup.ts`.
+
+## The clock (Ticker)
+
+Deployed environments have no cron triggers (the account's free-plan slots are taken). The `Ticker` Durable Object
+(`apps/app/worker/jobs/ticker.ts`) holds an alarm for the next minute. Each alarm re-arms first, then runs the
+reconciler, and on quarter hours the reminder sweep, briefings, stale check-ins, Discord role sync and idempotency
+purge. A missed quarter hour runs on the next tick. Any request to the Worker re-arms a lost alarm, and so does the
+deploy scripts' health check.
+
+```bash
+curl -X POST "https://<host>/ops/ticker?action=status" -H "Authorization: Bearer $OPS_TOKEN"  # nextAlarm, lastQuarter, stopped
+curl -X POST "https://<host>/ops/ticker?action=stop"   -H "Authorization: Bearer $OPS_TOKEN"  # stops it; holds until start
+curl -X POST "https://<host>/ops/ticker?action=start"  -H "Authorization: Bearer $OPS_TOKEN"  # arms the next minute
+```
+Logs: `wrangler tail --env <env>` and look for `"at":"tick"` (a job failed) or `"at":"ticker"`.

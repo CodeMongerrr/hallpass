@@ -22,8 +22,8 @@
   },
   // Live dashboards (WebSocket per school) and teacher tracker presence.
   // DISCORD_GW: the single Discord Gateway connection (optional, DISCORD_GATEWAY=on).
-  "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SchoolLive"] }, { "tag": "v2", "new_sqlite_classes": ["DiscordGateway"] }],
+  "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }, { "name": "TICKER", "class_name": "Ticker" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SchoolLive"] }, { "tag": "v2", "new_sqlite_classes": ["DiscordGateway"] }, { "tag": "v3", "new_sqlite_classes": ["Ticker"] }],
   // Document parse -> wait for teacher approval -> commit. Durable across restarts.
   "workflows": [{ "name": "parse-document", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
   // Workers AI: toMarkdown for PDF/DOCX/images, Whisper for voice notes, embeddings.
@@ -32,9 +32,10 @@
   "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs" }],
   // Per-key limits for sign-in, registration and /ops (Workers Rate Limiting).
   "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }],
-  // Every minute: reconciler (re-enqueue rows a queue lost); on minutes divisible by 15 also the reminder sweep,
-  // morning briefings, stale check-ins and Discord role sync. One trigger per Worker (Free plan: 5 per account).
-  "triggers": { "crons": ["* * * * *"] },
+  // No cron triggers: the account's free-plan slots are taken. The Ticker Durable Object (jobs/ticker.ts) is the clock:
+  // an alarm every minute runs the reconciler, and on quarter hours the reminder sweep, briefings, stale check-ins,
+  // Discord role sync and idempotency purge. TICKER: one instance per environment, idFromName("ticker").
+  "triggers": { "crons": [] },
 
   // Deployed environments. Each has its own Worker, database, bucket, queues and index; nothing is shared.
   // Bindings are not inherited by Wrangler envs, so each env lists all of them. Secrets: `wrangler secret put X --env <env>`.
@@ -52,12 +53,12 @@
           { "queue": "hallpass-outbox-staging", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-staging" }
         ]
       },
-      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }, { "name": "TICKER", "class_name": "Ticker" }] },
       "workflows": [{ "name": "parse-document-staging", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
       "ai": { "binding": "AI" },
       "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-staging" }],
       "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } }],
-      "triggers": { "crons": ["* * * * *"] }
+      "triggers": { "crons": [] }
     },
     "production": {
       "name": "hallpass-production",
@@ -71,7 +72,7 @@
           { "queue": "hallpass-outbox-production", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-production" }
         ]
       },
-      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }] },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }, { "name": "DISCORD_GW", "class_name": "DiscordGateway" }, { "name": "TICKER", "class_name": "Ticker" }] },
       "workflows": [{ "name": "parse-document-production", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
       "ai": { "binding": "AI" },
       "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-production" }],

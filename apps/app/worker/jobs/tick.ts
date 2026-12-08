@@ -1,0 +1,28 @@
+// What runs on the clock, once per minute: the reconciler every minute, the rest on quarter hours.
+// Called by the Ticker Durable Object's alarm (deployed) and by scheduled() (local dev cron, if any).
+import { db as makeDb } from "@hallpass/db";
+import { purgeIdempotency } from "../api/repo";
+import { syncAllGuilds } from "../channels/discord-guild";
+import { gatewayOn } from "../channels/discord-gateway";
+import { reconcile } from "./reconcile";
+import { expireCheckins, morningBriefing, reminderSweep } from "./reminders";
+
+export const MINUTE = 60_000;
+export const QUARTER = 15 * MINUTE;
+
+// Runs the jobs for minute `now` and waits for all of them. A job's error is logged, never thrown, so one job can't
+// stop the others or the clock. Returns the names of the jobs it started.
+export async function runTick(env: Env, now: number, quarter: boolean): Promise<string[]> {
+  const jobs: [string, () => Promise<unknown>][] = [["reconcile", () => reconcile(env, now)]];
+  if (quarter) jobs.push(
+    ["reminders", () => reminderSweep(env, now)],
+    ["briefing", () => morningBriefing(env, now)],
+    ["checkins", () => expireCheckins(env, now)],
+    ["discord_roles", () => syncAllGuilds(env)],
+    ["idempotency_purge", () => purgeIdempotency(makeDb(env.DB), new Date(now))],
+    ...(gatewayOn(env) ? [["discord_gateway", () => env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] as [string, () => Promise<unknown>]] : []),
+  );
+  const results = await Promise.allSettled(jobs.map(([, run]) => run()));
+  results.forEach((r, i) => { if (r.status === "rejected") console.error(JSON.stringify({ at: "tick", job: jobs[i]![0], minute: new Date(now).toISOString(), error: String(r.reason).slice(0, 200) })); });
+  return jobs.map(([name]) => name);
+}
