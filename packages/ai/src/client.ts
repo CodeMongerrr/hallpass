@@ -1,6 +1,7 @@
 // Model client: OpenRouter's OpenAI-compatible chat API, optionally through Cloudflare AI Gateway.
 // Every attempt (first try, retry, fallback) writes one ai_runs row through the RunSink.
 import { z } from "zod";
+import { dropOptionalNulls, toStrictSchema } from "./strict-schema";
 import { AppError, ModelNotConfigured, UpstreamError, ValidationError } from "@hallpass/core";
 import { aiRuns } from "@hallpass/db/schema";
 import type { DB } from "@hallpass/db";
@@ -77,7 +78,9 @@ export function openRouterClient(
     // Fast-tier calls are routing and short text: reasoning tokens ate the whole budget and returned no JSON.
     if (req.tier === "fast") body.reasoning = { enabled: false };
     if (req.schema) {
-      body.response_format = { type: "json_schema", json_schema: { name: req.task, schema: z.toJSONSchema(req.schema, { io: "input", unrepresentable: "any" }) } };
+      const { json, strict } = schemaFor(req.schema);
+      body.response_format = { type: "json_schema", json_schema: { name: req.task, strict: !!strict, schema: strict ?? json } };
+      // shortcut: no provider.require_parameters; on 9 Dec 2026 it left no endpoint for Haiku 5.5 (404). Revisit when it does.
     }
     const headers: Record<string, string> = { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "Hallpass" };
     if (base === gateway) {
@@ -131,7 +134,7 @@ export function openRouterClient(
           const out = await attempt(req, url, model, repair);
           text = out.text;
           Object.assign(row, { inputTokens: out.usage.prompt_tokens, outputTokens: out.usage.completion_tokens, costUsd: out.usage.cost });
-          const data = req.schema ? parseJson(text, req.schema) : text;
+          const data = req.schema ? parseJson(text, req.schema, schemaFor(req.schema).json) : text;
           await safeSink(sink, { ...row, ok: true, latencyMs: Date.now() - started });
           return { data, text, model, runId } as ModelResult<never>;
         } catch (e) {
@@ -166,6 +169,18 @@ export function openRouterClient(
   } as ModelClient;
 }
 
+// The JSON Schema for a zod schema, and its strict form if it has one; built once per schema.
+const schemas = new WeakMap<z.ZodType, { json: Record<string, unknown>; strict: Record<string, unknown> | null }>();
+function schemaFor(schema: z.ZodType) {
+  let s = schemas.get(schema);
+  if (!s) {
+    const json = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+    s = { json, strict: toStrictSchema(json) };
+    schemas.set(schema, s);
+  }
+  return s;
+}
+
 // A logging failure must never fail or repeat a model call.
 async function safeSink(sink: RunSink, row: RunRow) {
   try {
@@ -176,7 +191,7 @@ async function safeSink(sink: RunSink, row: RunRow) {
 }
 
 // Models sometimes wrap JSON in a fence even when asked for a schema.
-export function parseJson<T>(text: string, schema: z.ZodType<T>): T {
+export function parseJson<T>(text: string, schema: z.ZodType<T>, json?: Record<string, unknown>): T {
   const raw = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "");
   let value: unknown;
   try {
@@ -184,7 +199,7 @@ export function parseJson<T>(text: string, schema: z.ZodType<T>): T {
   } catch {
     throw new ModelError("invalid_json", "schema");
   }
-  const parsed = schema.safeParse(value);
+  const parsed = schema.safeParse(json ? dropOptionalNulls(value, json) : value);
   if (!parsed.success) throw new ModelError(`schema: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ").slice(0, 300)}`, "schema");
   return parsed.data;
 }
