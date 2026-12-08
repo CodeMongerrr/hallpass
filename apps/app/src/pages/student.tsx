@@ -103,7 +103,7 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
                   <LinkButton to={`/student/submit/${w.id}`} tone="bus">{w.state === "revision_requested" ? "Hand in again" : "Hand in"}</LinkButton>
                   {w.state === "assigned" && <OnIt workId={w.id} />}
                   {w.state !== "blocked" && <Button tone="ghost" onClick={() => setStuck(w.id)}>I'm stuck</Button>}
-                  {DEMO && <LinkButton to={`/student/doubts?assignment=${a.id}`} tone="ghost">Ask a doubt</LinkButton>}
+                  <LinkButton to={`/student/doubts?assignment=${a.id}`} tone="ghost">Ask a doubt</LinkButton>
                 </div>
               )}
               {stuck === w.id && <StuckForm workId={w.id} onDone={() => setStuck(undefined)} />}
