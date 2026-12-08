@@ -5,7 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { createHarness, d1RunSink, d1TranslateCache } from "@hallpass/ai";
+import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import type * as T from "./types";
@@ -55,7 +55,7 @@ async function bodyHash(c: C) {
 }
 
 const MAX_UPLOAD_BODY = 21 * 1024 * 1024;
-const isUpload = (path: string) => path.endsWith("/submissions") || /\/lessons\/[^/]+\/notes$/.test(path);
+const isUpload = (path: string) => path.endsWith("/submissions") || /\/lessons\/[^/]+\/notes$/.test(path) || /\/classes\/[^/]+\/documents$/.test(path);
 const MAX_JSON_BODY = 512 * 1024; // the timetable CSV is the largest non-file body
 const MAX_STORED_RESPONSE = 512 * 1024;
 // Free the key on outcomes a retry should re-run: server errors, conflicts and rate limits.
@@ -301,6 +301,27 @@ api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.en
 api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));
 api.post("/reminders/preview", async (c) => c.json(await staffRun(c.env, c.var.actor, true, c.get("correlationId"))));
 api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor, false, c.get("correlationId"))));
+
+// ---------- documents and extracts ----------
+api.post("/classes/:id/documents", async (c) => {
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required");
+  if (len > MAX_UPLOAD_BODY) throw new ValidationError("too_large");
+  const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
+    .catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ValidationError("file required");
+  return c.json(await c.var.repo.uploadDocument(param(c, "id"), { bytes: await file.arrayBuffer() }), 201);
+});
+api.post("/documents/:id/extract", async (c) => {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, sink: d1RunSink(makeDb(c.env.DB)) };
+  return c.json(await c.var.repo.extractDocument(param(c, "id"), (file) => toText(c.env.AI as never, file, meta)));
+});
+api.get("/documents/:id/extract", async (c) => {
+  const ids = (c.req.query("sections") ?? "").split(",").filter(Boolean).map(Number);
+  if (ids.some((n) => !Number.isInteger(n) || n < 0) || ids.length > 50) throw new ValidationError("sections must be ids like 0,2,5");
+  return c.json(await c.var.repo.extractSections(param(c, "id"), ids));
+});
 
 // ---------- lessons and class notes ----------
 api.post("/lessons", async (c) => c.json(await c.var.repo.openLesson(await body(c, z.object({ slotId: id, date }))), 201));

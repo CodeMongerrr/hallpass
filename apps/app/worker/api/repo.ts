@@ -285,6 +285,34 @@ export function decidingEvent(events: TraceEvent[]) {
   return last((o) => o === "denied" || o === "failed") ?? last((o) => o === "skipped") ?? sorted.at(-1);
 }
 
+// ---------- document sections (pure) ----------
+export const EXTRACTOR_VERSION = "md-v1";
+const SECTION_TARGET = 3000; // characters; long sections are cut at paragraph breaks near this size
+// Markdown -> numbered sections: one per heading (#, ##, ###); text before the first heading is "Introduction".
+// A document with no headings is cut into paragraph runs, so the model still gets small pieces.
+export function splitSections(md: string): { id: number; heading: string; text: string }[] {
+  const lines = md.replace(/\r/g, "").split("\n");
+  const raw: { heading: string; text: string[] }[] = [{ heading: "Introduction", text: [] }];
+  for (const line of lines) {
+    const h = /^#{1,3}\s+(.+?)\s*#*$/.exec(line);
+    if (h) raw.push({ heading: h[1]!.trim().slice(0, 120), text: [] });
+    else raw.at(-1)!.text.push(line);
+  }
+  const out: { heading: string; text: string }[] = [];
+  for (const r of raw) {
+    const body = r.text.join("\n").trim();
+    if (!body && r.heading === "Introduction") continue;
+    if (body.length <= SECTION_TARGET) { out.push({ heading: r.heading, text: body }); continue; }
+    let chunk = "", part = 1;
+    for (const para of body.split(/\n\s*\n/)) {
+      if (chunk && chunk.length + para.length > SECTION_TARGET) { out.push({ heading: `${r.heading} (part ${part++})`, text: chunk.trim() }); chunk = ""; }
+      chunk += para + "\n\n";
+    }
+    if (chunk.trim()) out.push({ heading: part > 1 ? `${r.heading} (part ${part})` : r.heading, text: chunk.trim() });
+  }
+  return out.map((x, id) => ({ id, ...x }));
+}
+
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);
@@ -544,6 +572,27 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
     const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
     return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
+  }
+
+  // ----- documents -----
+  // R2 first, then the documents row; the same bytes in a school are one document (sha256), so a re-upload reuses it.
+  async function storeDocument(bytes: ArrayBuffer, type: "notes" | "assignment_brief", classId: string) {
+    if (bytes.byteLength > MAX_UPLOAD) throw new ValidationError("too_large", { maxBytes: MAX_UPLOAD });
+    const mime = sniffMime(new Uint8Array(bytes));
+    if (!mime) throw new ValidationError("unsupported file type");
+    if (!ctx.files) throw new Error("R2 binding missing");
+    const sha = await sha256Hex(bytes);
+    const fileKey = `${S}/${sha}`;
+    await ctx.files.put(fileKey, bytes, { httpMetadata: { contentType: mime } });
+    await db.insert(t.documents).values({ id: uid(), schoolId: S, sha256: sha, fileKey, mime, bytes: bytes.byteLength, type, ownerKind: "class", ownerId: classId, uploadedBy: actor.userId }).onConflictDoNothing();
+    return (await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.sha256, sha)) }))!;
+  }
+  // A document is the class's work material: its teachers, the uploader and admins may extract or read it.
+  async function getReadableDocument(id: string) {
+    const d = await found(await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.id, id)) }), "document", id, "assignment.create");
+    if (d.uploadedBy === actor.userId) return d;
+    await guard("assignment.create", { classId: d.ownerKind === "class" ? d.ownerId : undefined }, ["document", id]);
+    return d;
   }
 
   const self = {
@@ -1130,6 +1179,42 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
     },
 
+    // ===== documents and extracts =====
+    async uploadDocument(classId: string, file: { bytes: ArrayBuffer }): Promise<T.Document> {
+      await getClass(classId, "assignment.create");
+      await guard("assignment.create", { classId }, ["class", classId]);
+      const d = await storeDocument(file.bytes, "assignment_brief", classId);
+      await audit("document.upload", "document", d.id, "ok", { classId, mime: d.mime });
+      return { id: d.id, sha256: d.sha256, mime: d.mime, bytes: d.bytes, type: d.type, createdAt: d.createdAt.toISOString() };
+    },
+    // convert turns the file into markdown (Workers AI toMarkdown in the Worker, a stub in tests). It runs once per
+    // document; the same bytes in a school are always the same document, so this is also once per file.
+    async extractDocument(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>): Promise<T.DocumentExtract> {
+      const d = await getReadableDocument(id);
+      const view = (x: typeof t.documentExtracts.$inferSelect, cached: boolean): T.DocumentExtract => ({ documentId: id, sha256: x.sha256, extractorVersion: x.extractorVersion, cached, sections: x.sections });
+      const mine = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, id)) });
+      if (mine) return view(mine, true);
+      if (!ctx.files) throw new Error("R2 binding missing");
+      const obj = await ctx.files.get(d.fileKey);
+      if (!obj) throw new NotFoundError("file");
+      const markdown = await convert({ name: `${d.id}`, mime: d.mime, bytes: await obj.arrayBuffer() });
+      const parts = splitSections(markdown);
+      const markdownKey = `${S}/extracts/${d.sha256}.md`;
+      await ctx.files.put(markdownKey, markdown, { httpMetadata: { contentType: "text/markdown" } }); // R2 first, then the row
+      const row = { documentId: id, schoolId: S, sha256: d.sha256, markdownKey, sections: parts.map(({ id, heading, text }) => ({ id, heading, chars: text.length })), extractorVersion: EXTRACTOR_VERSION, createdAt: now() };
+      await batch(db, [db.insert(t.documentExtracts).values(row).onConflictDoNothing(), audit("document.extract", "document", id, "ok", { sections: parts.length, chars: markdown.length })]);
+      return view(row, false);
+    },
+    async extractSections(id: string, sectionIds: number[]): Promise<T.ExtractSectionsRes> {
+      await getReadableDocument(id);
+      const x = await found(await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, id)) }), "extract", id, "assignment.create");
+      const obj = await ctx.files?.get(x.markdownKey);
+      if (!obj) throw new NotFoundError("extract");
+      const parts = splitSections(await obj.text());
+      const want = new Set(sectionIds);
+      return { sections: parts.filter((p) => want.has(p.id)).map(({ id, heading, text }) => ({ id, heading, text })) };
+    },
+
     // ===== lessons and class notes =====
     async openLesson(r: T.OpenLessonReq): Promise<T.Lesson> {
       checkDate(r.date);
@@ -1168,15 +1253,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async attachNotes(id: string, file: { bytes: ArrayBuffer }): Promise<T.Lesson> {
       const l = await getLessonRow(id, "notes.share");
       await guard("notes.share", { classId: l.classId }, ["lesson", id]);
-      if (file.bytes.byteLength > MAX_UPLOAD) throw new ValidationError("too_large", { maxBytes: MAX_UPLOAD });
-      const mime = sniffMime(new Uint8Array(file.bytes));
-      if (!mime) throw new ValidationError("unsupported file type");
-      if (!ctx.files) throw new Error("R2 binding missing");
-      const sha = await sha256Hex(file.bytes);
-      const fileKey = `${S}/${sha}`;
-      await ctx.files.put(fileKey, file.bytes, { httpMetadata: { contentType: mime } }); // R2 first, then the rows
-      await db.insert(t.documents).values({ id: uid(), schoolId: S, sha256: sha, fileKey, mime, bytes: file.bytes.byteLength, type: "notes", ownerKind: "class", ownerId: l.classId, uploadedBy: actor.userId }).onConflictDoNothing();
-      const doc = (await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.sha256, sha)) }))!;
+      const doc = await storeDocument(file.bytes, "notes", l.classId);
       await batch(db, [db.update(t.lessons).set({ notesDocumentId: doc.id }).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.id, id))), audit("notes.share", "lesson", id, "ok", { documentId: doc.id })]);
       return (await lessonViews([(await getLessonRow(id, "notes.share"))]))[0]!;
     },
