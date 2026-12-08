@@ -32,13 +32,19 @@ describe("document fixtures: extraction checks every model claim against the fil
   });
 });
 
-describe("bad scan fixtures: unreadable files ask for a resend and never reach the model", () => {
+// Photos and scanned PDFs are read by a vision transcription call (the converter only describes an image), so
+// the rule is on extraction: what can't be read is never handed to the field extractor.
+describe("bad scan fixtures: unreadable files ask for a resend and are never extracted", () => {
   it.each(fixtures.scans.map((s) => [s.id, s.rule, s] as const))("%s: %s", async (_id, _rule, s) => {
-    let modelCalls = 0;
-    const h = createHarness({ AI: noAI(async () => s.toMarkdown) }, { client: fakeClient(() => { modelCalls++; return {}; }) });
-    const file = { name: "scan.jpg", mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]).buffer };
-    await expect(h.extract(file, "brief", school, { correlationId: s.id })).rejects.toMatchObject({ name: "ValidationError", message: "unreadable_file" });
-    expect(modelCalls, "the model must not be asked to read an unreadable file").toBe(0);
+    for (const file of [
+      { name: "scan.jpg", mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]).buffer },
+      { name: "scan.pdf", mime: "application/pdf", bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer },
+    ]) {
+      const tasks: string[] = [];
+      const h = createHarness({ AI: noAI(async () => s.toMarkdown) }, { client: fakeClient((r) => { tasks.push(r.task); return r.task === "transcribe_brief" ? "[illegible] [illegible]" : {}; }) });
+      await expect(h.extract(file, "brief", school, { correlationId: s.id })).rejects.toMatchObject({ name: "ValidationError", message: "unreadable_file" });
+      expect(tasks.filter((t) => t.startsWith("extract_")), `${file.name}: an unreadable file must never be extracted`).toEqual([]);
+    }
   });
 });
 

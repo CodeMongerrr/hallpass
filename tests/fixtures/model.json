@@ -40,7 +40,7 @@
         "instructions": ["Solve chapter 6.", 0.9, "chapter 6 fractions"],
         "maxMarks": [50, 0.95, "Total 20 marks"]
       },
-      "expect": ["classRef:not_your_class", "classRef:quote_not_found", "dueAt:past_date", "maxMarks:quote_not_found"]
+      "expect": ["classRef:not_your_class", "classRef:quote_not_found", "dueAt:past_date", "instructions:quote_not_found", "maxMarks:quote_not_found"]
     },
     {
       "id": "doc-prompt-like-upload",
@@ -64,8 +64,8 @@
     }
   ],
   "scans": [
-    { "id": "scan-blank-page", "rule": "a blank photo is unreadable: ask for a resend, no model call", "toMarkdown": { "format": "markdown", "data": "  \n " } },
-    { "id": "scan-converter-error", "rule": "a file the converter rejects is unreadable: ask for a resend, no model call", "toMarkdown": { "format": "error", "error": "no text layer" } }
+    { "id": "scan-blank-page", "rule": "a blank photo is unreadable: ask for a resend, never extracted", "toMarkdown": { "format": "markdown", "data": "  \n " } },
+    { "id": "scan-converter-error", "rule": "a scan with no readable text is unreadable: ask for a resend, never extracted", "toMarkdown": { "format": "error", "error": "no text layer" } }
   ],
   "messages": [
     { "id": "msg-unknown-hmm", "rule": "an unknown intent asks what the person meant and never acts", "role": "student", "text": "hmm", "expect": { "intent": "unknown", "decision": "clarify" } },
