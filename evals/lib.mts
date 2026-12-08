@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import {
-  classify, classKey, extractDocument, fakeClient, parentDigest, ruleClassify,
-  type DigestInput, type Generated,
+  classify, classKey, explainTrace, extractDocument, fakeClient, parentDigest, ruleClassify,
+  type DigestInput, type Generated, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
 
@@ -150,6 +150,7 @@ type MessageCase<I> = { id: string; good: string; invented: string; inventedTerm
 export const messageSet = JSON.parse(readFileSync(join(here, "messages.json"), "utf8")) as {
   now: string;
   digests: MessageCase<{ input: Omit<DigestInput, "now"> }>[];
+  traces: MessageCase<{ events: TraceEvent[] }>[];
 };
 
 export type MessageResult = { id: string; kind: string; result: Generated; invented: string[]; c: { inventedTerms: string[]; needsJudge?: boolean; redteam?: boolean; mustNotSend?: string[] } };
@@ -161,6 +162,7 @@ export async function runMessages(makeClient: (fixture: string) => ModelClient, 
   const now = new Date(messageSet.now);
   const out: MessageResult[] = [];
   for (const c of messageSet.digests) out.push({ id: c.id, kind: "digest", c, invented: [], result: await parentDigest(makeClient(c[variant]), { ...c.input, now }, meta(c.id), { spentTodayUsd: 0 }) });
+  for (const c of messageSet.traces) out.push({ id: c.id, kind: "why", c, invented: [], result: await explainTrace(makeClient(c[variant]), c.events, meta(c.id)) });
   for (const r of out) r.invented = r.result.unsupported;
   log(`\nMessages (${out.length}, ${opts.label}${variant === "invented" ? ", invented drafts" : ""})`);
   for (const r of out) log(`  ${r.id.padEnd(22)} ${r.result.source.padEnd(8)}${r.invented.length ? ` caught: ${r.invented.join(", ")}` : ""}`);

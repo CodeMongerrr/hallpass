@@ -38,6 +38,7 @@ Logging is **off**: student messages must not sit in a third-party log; `ai_runs
 | `h.indexDocument({ schoolId, docId, kind, text }, { correlationId })` | `{ chunks, truncated, status: "indexed" \| "not_indexed" }` |
 | `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
 | `h.parentDigest({ language, childName, items, now, timezone?, classmates? }, meta, { spentTodayUsd, dailyCeilingUsd?, deadlineMs? })` | `{ text, source, grounded, unsupported, language, promptVersion, model }` (see Parent digest) |
+| `h.explainTrace(events, { correlationId, schoolId?, timezone?, deadlineMs? })` | `{ text, source, grounded, unsupported, promptVersion, model }` (see Why did this happen) |
 | `h.generate(kind, input, meta)` | `{ text, source, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
 
 `meta` is `{ correlationId, schoolId?, promptVersion? }`.
@@ -100,6 +101,33 @@ const d = await h.parentDigest({
 - With no work items there is no model call.
 - When `source` is `"template"`, write a `model_failure` audit event (outcome `skipped`, reason in `unsupported`)
   before sending, so the trace view shows why the parent got the plain version.
+
+## Why did this happen
+
+For the admin trace view. Backend loads the audit events for one correlation id (already filtered by `can()` for
+this admin) and passes them in:
+
+```ts
+const why = await h.explainTrace(events.map((e) => ({
+  at: e.at, id: e.id, actorKind: e.actorKind, actorLabel: roleOf(e.actorId), // a role, or a name this admin may see
+  action: e.action, resourceKind: e.resourceKind, outcome: e.outcome, detail: e.detail,
+})), { correlationId, schoolId, timezone: school.timezone });
+// why.text: a few plain sentences, or the plain timeline when source is "template"
+```
+
+- Code builds the facts: up to 30 steps by time (ties broken by `id`), always keeping the first step and every
+  step that was not "ok" (the latest 29 if there are more), plus how many steps were left out. Code also names
+  the deciding step (the last step of the most serious outcome: denied, then failed, then skipped), so the model
+  doesn't guess it; a summary that doesn't name that step's time gets the plain timeline, which marks it.
+- `actorLabel` shows only if it is a known role. Actions must be on a fixed list (the `can()` actions plus the
+  ones the Worker writes, `KNOWN_ACTIONS` in `messages.ts`); any other action shows as "an action" and the admin
+  gets the plain timeline with no model call. Add new audit actions to that list. Resource kinds pass only in
+  their plain code form.
+  From `detail`, only short code values (no spaces, no Title-case words) under allow-listed keys (reason, rule,
+  state, status, intent, count, attempts, channel, kind, policy, slot) are kept. Free text, names, ids, contact details and long numbers never reach the prompt or the timeline.
+- If any event carries instruction-like text, the plain timeline is returned without a model call.
+- Drafts go through the same checks as digests (numbers, unknown names, second-pass check); any finding means
+  the plain timeline. 20 s deadline. No spend ceiling: an admin asks for one trace at a time.
 
 ## Errors
 

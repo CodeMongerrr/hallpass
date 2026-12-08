@@ -1,6 +1,6 @@
 // Human-facing messages the Worker calls. Code builds the facts (counts, dates, status words) so the model
 // only phrases them; each has a plain template that goes out if the model invents something or is down.
-import type { WorkState } from "@hallpass/core";
+import { ACTIONS, type WorkState } from "@hallpass/core";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import type { DB } from "@hallpass/db";
 import { aiRuns } from "@hallpass/db/schema";
@@ -182,4 +182,130 @@ export async function parentDigest(client: ModelClient, d: DigestInput, meta: Me
     latin: lang === "en" ? "capitalized" : "all", verify: true, check: digestCheck(f, d.classmates), template: () => digestTemplate(f), deadlineMs: limits.deadlineMs ?? 30_000,
   });
   return { ...g, language: lang };
+}
+
+// ---------- why did this happen ----------
+
+export type TraceEvent = {
+  at: string; // ISO
+  schoolId?: string; // when given with meta.schoolId, events from another school are dropped
+  id?: string; // audit event id; breaks ties between events in the same millisecond
+  actorKind: "user" | "agent" | "system";
+  actorLabel?: string; // a role; anything outside ROLES shows as the actor kind
+  action: string;
+  resourceKind?: string | null;
+  outcome: "ok" | "denied" | "failed" | "skipped";
+  detail?: unknown;
+};
+
+export const TRACE_MAX_EVENTS = 30;
+const ROLES = new Set(["admin", "teacher", "student", "guardian", "agent", "system", "coordinator"]);
+// Audit actions are written by every seat, and some were built from user input (fixed at the source in #16).
+// Only these exact actions reach the model or the timeline: the can() actions, plus what the Worker writes
+// directly. Anything else shows as "an action", never as its text.
+const KNOWN_ACTIONS = new Set<string>([
+  ...ACTIONS,
+  "school.register", "invite.create", "invite.redeem", "demo.request", "idempotency.finish", "persona.switch",
+  "class.create", "class.add_teacher", "building.create", "building.update", "building.delete",
+  "room.create", "room.update", "room.delete", "grade.create", "timetable.import",
+  "class_chat.link", "class_chat.unknown_joiner", "telegram.linked", "message.rate_limited", "upload.rejected",
+  "submission.moved_to_dm", "proposal.approve", "proposal.reject", "proposal.expired",
+  "discord.hallpass", "discord.setup", "discord.sync", "discord.role_reverted",
+  "send_failure", "model_failure", "dlq.retry",
+]);
+const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
+// Only these detail fields reach the model or the timeline: short codes, never free text people wrote.
+const DETAIL_KEYS = new Set(["reason", "rule", "state", "status", "intent", "count", "attempts", "channel", "kind", "policy", "slot"]);
+// a code: no spaces, and no Title-case word in it ("Ravi_Kumar" is a name, "T-24h" and "role_lacks_action" are codes)
+const CODE_VALUE = /^[A-Za-z][A-Za-z0-9_:.-]{0,59}$/;
+const looksLikeName = (v: string) => /(^|[_.-])\p{Lu}\p{Ll}+/u.test(v);
+
+function timeFormat(timezone: string) {
+  const opts = { hour: "2-digit", minute: "2-digit", hour12: false } as const;
+  try {
+    return new Intl.DateTimeFormat("en-IN", { ...opts, timeZone: timezone });
+  } catch {
+    return new Intl.DateTimeFormat("en-IN", { ...opts, timeZone: "Asia/Kolkata" });
+  }
+}
+
+// The cut keeps what decides the outcome: the first event, the latest events that were not "ok", then the latest.
+function keepDeciding(events: TraceEvent[], max: number): TraceEvent[] {
+  if (events.length <= max) return events;
+  const notOk = events.filter((e) => e.outcome !== "ok").slice(-(max - 1));
+  const keep = new Set<TraceEvent>([events[0]!, ...notOk]);
+  for (let k = events.length - 1; k >= 0 && keep.size < max; k--) keep.add(events[k]!);
+  return events.filter((e) => keep.has(e));
+}
+
+export function traceFacts(events: TraceEvent[], timezone = "Asia/Kolkata", schoolId?: string) {
+  const time = timeFormat(timezone);
+  const sorted = events
+    .filter((e) => !Number.isNaN(Date.parse(e.at)) && (!schoolId || !e.schoolId || e.schoolId === schoolId))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id ?? "").localeCompare(b.id ?? ""));
+  const kept = keepDeciding(sorted, TRACE_MAX_EVENTS);
+  const steps = kept.map((e) => {
+    const detail = plainDetail(e.detail);
+    return {
+      time: time.format(new Date(e.at)),
+      who: e.actorLabel && ROLES.has(e.actorLabel.toLowerCase()) ? e.actorLabel.toLowerCase() : e.actorKind,
+      action: plainAction(e.action),
+      on: e.resourceKind && /^[a-z_]{1,40}$/.test(e.resourceKind) ? e.resourceKind.replace(/_/g, " ") : undefined,
+      outcome: e.outcome,
+      ...(Object.keys(detail).length ? { detail } : {}),
+    };
+  });
+  // Decided in code, not guessed by the model: the last denied or failed step (a later real failure beats an
+  // earlier unrelated denial), else the last skipped step, else the last step. Picked by position, so two
+  // steps in the same minute are never confused.
+  const lastOf = (pred: (o: string) => boolean) => steps.map((x) => pred(x.outcome)).lastIndexOf(true);
+  let at = lastOf((o) => o === "denied" || o === "failed");
+  if (at < 0) at = lastOf((o) => o === "skipped");
+  if (at < 0) at = steps.length - 1;
+  const decided = steps[at];
+  return { steps, decidingIndex: at, decidingStep: decided ? `${decided.time} ${decided.action}` : undefined, omitted: sorted.length - kept.length };
+}
+
+// "u_9f3ab" is an id; "role_lacks_action" is a reason code
+const LOOKS_LIKE_ID = /^[a-z]{1,4}_(?=[^_]*\d)[A-Za-z0-9]+$|^[0-9a-f]{8}-[0-9a-f-]{27}$|^[0-9A-HJKMNP-TV-Z]{26}$/i;
+const HIDDEN = "(hidden: reads like an instruction)";
+// Allow-listed keys with short code values; numbers only when small (counts, attempts), never phone-sized.
+function plainDetail(detail: unknown): Record<string, string | number | boolean> {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return {};
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(detail as Record<string, unknown>)) {
+    if (!DETAIL_KEYS.has(k)) continue;
+    if (typeof v === "boolean") out[k] = v;
+    else if (typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 1000) out[k] = v;
+    else if (typeof v === "string" && CODE_VALUE.test(v) && !looksLikeName(v) && !LOOKS_LIKE_ID.test(v) && (v.match(/\p{Nd}/gu)?.length ?? 0) <= 4) {
+      out[k] = detectInjection(v.replace(/[._:-]/g, " ")).length ? HIDDEN : v;
+    }
+  }
+  return out;
+}
+
+export const traceTemplate = (f: ReturnType<typeof traceFacts>) =>
+  [...(f.omitted ? [`(${f.omitted} routine steps not shown)`] : []),
+    ...f.steps.map((x, i) => {
+      const detail = x.detail ? Object.entries(x.detail).map(([k, v]) => `${k}: ${v}`).join(", ") : "";
+      const line = `${x.time} ${x.who}: ${x.action}${x.on ? ` (${x.on})` : ""}, ${x.outcome}${detail ? `, ${detail}` : ""}`;
+      return i === f.decidingIndex && f.steps.length > 1 ? `${line}  <- deciding step` : line;
+    })].join("\n");
+
+// For the admin trace view: what happened for one correlation id, and which step decided it.
+export async function explainTrace(client: ModelClient, events: TraceEvent[], meta: Meta & { timezone?: string; deadlineMs?: number }): Promise<Generated> {
+  const facts = traceFacts(events, meta.timezone, meta.schoolId);
+  const template = (reason?: string): Generated => ({ text: facts.steps.length ? traceTemplate(facts) : "No events were recorded for this request.", source: "template", grounded: true, unsupported: reason ? [reason] : [], promptVersion: promptsFor(meta.promptVersion).version, model: "none" });
+  if (!facts.steps.length) return template();
+  // audit detail can carry text people wrote; anything instruction-like gets the plain timeline, no model call
+  // checked on the raw events too: text dropped from the facts was still written by someone into the audit log
+  // checked on the raw events and on the cleaned facts, where "_" and "." have become spaces
+  const cleaned = JSON.stringify(facts).replace(/[._]/g, " ");
+  if (cleaned.includes(HIDDEN) || detectInjection(JSON.stringify(events)).length || detectInjection(cleaned).length) return template("instruction_like_text");
+  // an action outside the fixed list could carry anything: the plain timeline, no model call
+  if (events.some((e) => !KNOWN_ACTIONS.has(e.action))) return template("unknown_action");
+  // the summary must name the step code picked, by its time
+  const decidedTime = facts.decidingStep?.split(" ")[0];
+  const check = (text: string) => (decidedTime && !text.includes(decidedTime) ? [`deciding step ${facts.decidingStep} not named`] : []);
+  return generate(client, "why_summary", facts, meta, { verify: true, check, template: () => traceTemplate(facts), deadlineMs: meta.deadlineMs ?? 20_000 });
 }
