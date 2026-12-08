@@ -56,7 +56,15 @@ export function useSchedule(teacher?: SchedulePeriod["teacher"]) {
         roomName: shared ? rooms.find((room) => room.id === slot.roomId)?.name ?? null : null,
       };
     }).sort((a, b) => a.start.localeCompare(b.start)) : undefined;
-  return { periods: demoPeriods ?? current?.schedule?.periods, error: current?.error, retry: () => setRetry((v) => v + 1) };
+  // A poor connection keeps the last timetable this device saw, with when it was saved.
+  const cacheKey = `hallpass.schedule.${me?.userId ?? ""}.${teacher?.id ?? "mine"}`;
+  useEffect(() => { if (current?.schedule) localStorage.setItem(cacheKey, JSON.stringify({ periods: current.schedule.periods, savedAt: Date.now() })); }, [current?.schedule, cacheKey]);
+  const cached = !DEMO && current?.error ? readCache(cacheKey) : null;
+  return { periods: demoPeriods ?? current?.schedule?.periods ?? cached?.periods, error: current?.error, savedAt: cached?.savedAt ?? null, retry: () => setRetry((v) => v + 1) };
+}
+
+function readCache(key: string): { periods: SchedulePeriod[]; savedAt: number } | null {
+  try { const v = JSON.parse(localStorage.getItem(key) ?? "null"); return v && Array.isArray(v.periods) && typeof v.savedAt === "number" ? v : null; } catch { return null; }
 }
 
 export const todayWeekday = (tz: string) => weekday(schoolDate(tz));

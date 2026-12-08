@@ -12,6 +12,7 @@ import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type 
 import { generate, type Generated, type GenKind } from "./generate";
 import { assignmentInsight, type Insight, type InsightCache, type InsightInput } from "./insights";
 import { translateValues, type TranslateCache, type Translated } from "./translate";
+import { draftTeachingAction, type TeachingDraft, type TeachingInput } from "./teaching";
 import { parseBrief, type BriefParse, type BriefSchool, type BriefSource } from "./brief";
 import { answerFromLibrary, type LibraryAnswer, type LibrarySection } from "./library";
 import { draftQuestions, type DraftResult, type PaperSection, type QuestionType } from "./paper";
@@ -30,6 +31,7 @@ export * from "./teacher-text";
 export * from "./style";
 export * from "./insights";
 export * from "./translate";
+export * from "./teaching";
 export * from "./brief";
 export * from "./library";
 export * from "./paper";
@@ -58,6 +60,8 @@ export interface Harness {
   assignmentInsight(input: InsightInput, meta: { correlationId: string; cache?: InsightCache }): Promise<Insight>;
   // pass d1TranslateCache(db): a text translated once is never sent to the model again
   translateValues(texts: string[], lang: string, meta: { correlationId: string; schoolId?: string; cache?: TranslateCache; keep: string[] }): Promise<Translated[]>;
+  // #81: a draft recap plan, reply to the group, or practice questions for one insight group. Drafts only.
+  draftTeachingAction(input: TeachingInput, meta: { correlationId: string; schoolId?: string }): Promise<TeachingDraft>;
   // #66: a teacher's brief (file or pasted text) to reviewable fields; pass Backend's cached markdown when there is one
   parseBrief(input: { source: BriefSource; markdown?: string; school: BriefSchool }, meta: { correlationId: string; schoolId?: string; promptVersion?: string }): Promise<BriefParse>;
   // #80: answer a question from sections of published documents the asker may see, quoting them
@@ -100,6 +104,7 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     explainCoverPlan: (p, meta) => explainCoverPlan(client, p, meta),
     assignmentInsight: (input, meta) => assignmentInsight(client, input, { ...meta, sink }),
     translateValues: (texts, lang, meta) => translateValues(client, texts, lang, { ...meta, sink }),
+    draftTeachingAction: (input, meta) => draftTeachingAction(client, input, meta),
     parseBrief: (input, meta) => parseBrief(client, env.AI, input, meta),
     answerFromLibrary: (q, meta) => answerFromLibrary(client, q, meta),
     draftQuestions: (input, meta) => draftQuestions(client, input, meta),
