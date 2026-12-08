@@ -109,6 +109,18 @@ describe("dead outbox retry", () => {
   });
 });
 
+describe("forced briefing", () => {
+  it("a routine run outside 07:30-07:59 doesn't send the briefing; force=1 does", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 8, 0, 30)); // 06:00 IST
+    try {
+      const auth = { method: "POST", headers: { Authorization: "Bearer ops-token" } };
+      expect(((await (await call("/ops/run?job=all&school=schA", auth)).json()) as any).briefing).toEqual({ sent: 0 });
+      expect(((await (await call("/ops/run?job=briefing&school=schA&force=1", auth)).json()) as any).briefing).toEqual({ sent: 1 });
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("ops hardening", () => {
   it("refuses a cross-site POST even with an admin session", async () => {
     (h.env as any).ENVIRONMENT = "dev";

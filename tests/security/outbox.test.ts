@@ -123,3 +123,36 @@ describe("dead inbound rows", () => {
     expect(h.sql(`SELECT json_extract(envelope, '$.text') AS t FROM inbound_messages`)[0].t).toBe("keep me");
   });
 });
+
+describe("delivered but not marked sent", () => {
+  it("if the provider took it and the 'sent' update fails, the retry closes it instead of sending again", async () => {
+    const api = fakeTelegram();
+    const id = await put("acc");
+    const prepare = h.env.DB.prepare.bind(h.env.DB);
+    (h.env.DB as any).prepare = (sql: string) => { if (sql.includes("SET status = 'sent', provider_message_id")) throw new Error("D1 busy"); return prepare(sql); };
+    const m1 = queueMsg({ outboxId: id });
+    await deliver(h.env, m1 as any);
+    (h.env.DB as any).prepare = prepare;
+    expect(api.sends()).toHaveLength(1);
+    expect(row(id)).toMatchObject({ status: "pending", provider_message_id: "1000" });
+    const m2 = queueMsg({ outboxId: id }); // the retry, or the reconciler
+    await deliver(h.env, m2 as any);
+    expect(api.sends()).toHaveLength(1); // not sent twice
+    expect(row(id).status).toBe("sent");
+    expect(m2.acked).toBe(true);
+  });
+
+  it("on the last attempt, a delivered message whose bookkeeping failed is never marked dead", async () => {
+    const api = fakeTelegram();
+    const id = await put("last");
+    h.sql(`UPDATE outbox SET attempts = ? WHERE id = ?`, MAX_SEND_ATTEMPTS - 1, id);
+    const prepare = h.env.DB.prepare.bind(h.env.DB);
+    let fail = 1;
+    (h.env.DB as any).prepare = (sql: string) => { if (fail-- > 0 && sql.includes("SET status = 'sent', provider_message_id")) throw new Error("D1 busy"); return prepare(sql); };
+    await deliver(h.env, queueMsg({ outboxId: id }) as any);
+    (h.env.DB as any).prepare = prepare;
+    expect(api.sends()).toHaveLength(1);
+    expect(row(id).status).toBe("sent");
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'send_failure'`)[0].n).toBe(0);
+  });
+});

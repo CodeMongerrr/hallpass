@@ -36,7 +36,7 @@ D1 keeps 30 days of history on the paid plan (7 on free). A restore rewinds the 
 
 ```bash
 curl -X POST "https://<host>/ops/run?job=sweep" -H "Authorization: Bearer $OPS_TOKEN"     # reminders
-curl -X POST "https://<host>/ops/run?job=briefing" -H "Authorization: Bearer $OPS_TOKEN"  # 07:30 briefing now
+curl -X POST "https://<host>/ops/run?job=briefing&force=1" -H "Authorization: Bearer $OPS_TOKEN"  # briefing now (without force=1 it only sends 07:30-07:59)
 ```
 Both are idempotent: running them twice sends nothing new.
 

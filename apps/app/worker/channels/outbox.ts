@@ -40,13 +40,18 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE outbox SET locked_until = ?, attempts = attempts + 1
-     WHERE id = ? AND status = 'pending' AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
+     WHERE id = ? AND status = 'pending' AND provider_message_id IS NULL AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
      RETURNING id, school_id, correlation_id, channel, chat_id, topic_id, payload, attempts`,
   ).bind(now + LEASE_MS, msg.body.outboxId, now, now).first<Row>();
 
   if (!row) {
-    const cur = await env.DB.prepare(`SELECT status, not_before FROM outbox WHERE id = ?`).bind(msg.body.outboxId).first<{ status: string; not_before: number | null }>();
+    const cur = await env.DB.prepare(`SELECT status, not_before, provider_message_id FROM outbox WHERE id = ?`).bind(msg.body.outboxId).first<{ status: string; not_before: number | null; provider_message_id: string | null }>();
     if (!cur || cur.status !== "pending") return msg.ack(); // sent, failed or unknown: nothing to do
+    if (cur.provider_message_id) {
+      // The provider took it, but marking it sent failed last time: close it now, never send it again.
+      await env.DB.prepare(`UPDATE outbox SET status = 'sent', error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ? AND status = 'pending'`).bind(msg.body.outboxId).run();
+      return msg.ack();
+    }
     if (cur.not_before && cur.not_before > now) {
       // Quiet hours: a fresh delayed message, so waiting does not use up retries.
       await env.OUTBOX.send(msg.body, { delaySeconds: delayFor(cur.not_before, now) });
@@ -56,16 +61,25 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
   }
 
   const p = JSON.parse(row.payload) as OutPayload;
+  let providerId: string | null = null;
   try {
-    let providerId: string | null = null;
     const api = row.channel === "discord" ? dc(env) : tg(env);
     if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
     else if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
     else await api.deleteMessage(row.chat_id, p.messageId);
+    // Record the provider's id on its own, first: if the status update below fails, the row still shows it was
+    // delivered, so no retry sends it twice (the claim above skips rows that have one).
+    if (providerId) await env.DB.prepare(`UPDATE outbox SET provider_message_id = ? WHERE id = ?`).bind(providerId, row.id).run();
     // A sent follow-up's interaction token is a live credential for 15 min: drop it from the row.
     await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ?`).bind(providerId, row.id).run();
     msg.ack();
   } catch (err) {
+    if (providerId) {
+      // The provider took it; only our bookkeeping failed. It went out, so never count it as a failure.
+      try { await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ?`).bind(providerId, row.id).run(); }
+      catch { /* still failing: the row keeps its id (if written) and the next delivery closes it */ }
+      return msg.retry({ delaySeconds: 10 });
+    }
     const te = err instanceof ProviderError ? err : null;
     const permanent = te && !te.retryable;
     const status = permanent ? "failed" : row.attempts >= MAX_SEND_ATTEMPTS ? "dead" : "pending";
