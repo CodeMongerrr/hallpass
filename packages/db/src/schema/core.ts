@@ -140,3 +140,27 @@ export const auditEvents = sqliteTable("audit_events", {
   detail: text("detail", { mode: "json" }),
   at: createdAt(),
 }, (t) => [index("audit_school_at").on(t.schoolId, t.at), index("audit_corr").on(t.correlationId)]);
+
+// Better Auth tables (email + password, sessions). auth_user.id == users.id for anyone with a web login.
+// Column names follow Better Auth's defaults; dates are ISO text because D1 has no date type.
+export const authUser = sqliteTable("auth_user", {
+  id: text("id").primaryKey(), name: text("name").notNull(), email: text("email").notNull().unique(),
+  emailVerified: integer("emailVerified").notNull().default(0), image: text("image"),
+  createdAt: text("createdAt").notNull(), updatedAt: text("updatedAt").notNull(),
+});
+export const authSession = sqliteTable("auth_session", {
+  id: text("id").primaryKey(), userId: text("userId").notNull(), token: text("token").notNull().unique(),
+  expiresAt: text("expiresAt").notNull(), ipAddress: text("ipAddress"), userAgent: text("userAgent"),
+  createdAt: text("createdAt").notNull(), updatedAt: text("updatedAt").notNull(),
+}, (t) => [index("auth_session_user").on(t.userId)]);
+export const authAccount = sqliteTable("auth_account", {
+  id: text("id").primaryKey(), userId: text("userId").notNull(), accountId: text("accountId").notNull(),
+  providerId: text("providerId").notNull(), password: text("password"),
+  accessToken: text("accessToken"), refreshToken: text("refreshToken"), idToken: text("idToken"),
+  accessTokenExpiresAt: text("accessTokenExpiresAt"), refreshTokenExpiresAt: text("refreshTokenExpiresAt"), scope: text("scope"),
+  createdAt: text("createdAt").notNull(), updatedAt: text("updatedAt").notNull(),
+}, (t) => [index("auth_account_user").on(t.userId)]);
+export const authVerification = sqliteTable("auth_verification", {
+  id: text("id").primaryKey(), identifier: text("identifier").notNull(), value: text("value").notNull(),
+  expiresAt: text("expiresAt").notNull(), createdAt: text("createdAt"), updatedAt: text("updatedAt"),
+});
