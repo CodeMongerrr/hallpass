@@ -131,7 +131,8 @@ describe("tracker through the repo", () => {
     expect(first.explanation).toBe("Ms Iyer is the only teacher free for 09:00-09:45 (7-B): teaches the same subject, is in the same building, has no cover this week.");
     await expect(as(db, actors.teacher).assignCover(first.id, "tA3")).rejects.toThrow(ForbiddenError);
     await expect(as(db, actors.admin).assignCover(first.id, "tA2")).rejects.toThrow(ConflictError);
-    expect(await as(db, actors.admin).assignCover(first.id, "tA3")).toMatchObject({ state: "assigned", coverTeacherId: "tA3", explanation: "" });
+    await expect(as(db, actors.coord8).assignCover(first.id, "tA3")).rejects.toThrow(ForbiddenError); // 7-B is not their grade
+    expect(await as(db, actors.coord7).assignCover(first.id, "tA3")).toMatchObject({ state: "assigned", coverTeacherId: "tA3", explanation: "" });
     expect(await as(db, actors.admin).whereIs("tA", at("09:10"))).toMatchObject({ status: "on_leave" });
     expect(await as(db, actors.admin).whereIs("tA3", at("09:10"))).toMatchObject({ status: "in_class", source: "timetable" });
     const second = (await as(db, actors.admin).listCover("2026-12-07")).find((c) => c.slot.start === "10:30")!;

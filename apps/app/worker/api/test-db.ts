@@ -53,6 +53,8 @@ export async function fixture(db: DB) {
       { id: "u3", schoolId: "A", role: "student", name: "Kabir" },
       { id: "gA", schoolId: "A", role: "guardian", name: "Riya's parent", phone: "9876543210" },
       { id: "tB", schoolId: "B", role: "teacher", name: "Ms B", email: "b@b.test" },
+      { id: "crd7", schoolId: "A", role: "coordinator", name: "Coordinator Seven" },
+      { id: "crd8", schoolId: "A", role: "coordinator", name: "Coordinator Eight" },
     ]),
     db.insert(t.teacherClasses).values([
       { schoolId: "A", teacherId: "tA", classId: "c7b", subject: "Maths" },
@@ -67,6 +69,7 @@ export async function fixture(db: DB) {
       { id: "sB", schoolId: "B", classId: "cB", name: "Other Kid", rosterKey: "other kid|cB|" },
     ]),
     db.insert(t.studentGuardians).values({ schoolId: "A", studentId: "s1", guardianId: "gA", optedInAt: new Date() }),
+    db.insert(t.coordinatorScopes).values([{ schoolId: "A", userId: "crd7", gradeId: "gA7" }, { schoolId: "A", userId: "crd8", gradeId: "gA8" }]),
   ]);
 }
 
@@ -78,6 +81,8 @@ export const actors = {
   student8a: { userId: "u3", schoolId: "A", role: "student", studentId: "s3" } as Actor,
   guardian: { userId: "gA", schoolId: "A", role: "guardian", childIds: ["s1"] } as Actor,
   teacherB: { userId: "tB", schoolId: "B", role: "teacher", classIds: ["cB"] } as Actor,
+  coord7: { userId: "crd7", schoolId: "A", role: "coordinator", classIds: ["c7b"], teacherIds: ["tA"] } as Actor,
+  coord8: { userId: "crd8", schoolId: "A", role: "coordinator", classIds: ["c8a"], teacherIds: ["tA2", "tA3"] } as Actor,
 };
 
 export const as = (db: DB, actor: Actor, extra: Partial<RepoCtx> = {}) => repo(db, actor, { correlationId: "corr-test", ...extra });
