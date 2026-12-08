@@ -185,6 +185,10 @@ export type TimetableSlot = { id: string; teacherId: string; classId: string | n
 //   teacher_email,class,room,subject,weekday,start,end   (weekday 1=Mon, times HH:MM)
 //   -> TimetableImportRes. replace=true clears that teacher's slots first.
 export type TimetableImportRes = { imported: number; errors: { line: number; message: string }[] };
+export type SchedulePeriod = Pick<TimetableSlot, "id" | "weekday" | "start" | "end"> & {
+  teacher: { id: string; name: string }; subject: string | null; className: string | null; roomName: string | null;
+};
+export type SchoolSchedule = { periods: SchedulePeriod[] };
 
 export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown";
 export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
@@ -278,6 +282,12 @@ export type CreateDoubtReq = { assignmentId?: string; questionRef?: string; chap
 // POST /api/doubts/:id/messages { body, internal? } -> DoubtDetail
 //   A teacher's reply (not internal) marks it answered; a student's reply on an answered doubt reopens it.
 export type DoubtReplyReq = { body: string; internal?: boolean };
+// POST /api/doubts/transcribe  multipart `file` (WebM, MP4, OGG or MP3, up to 5 MB), students only, rate limited
+//   -> { text }; nothing is stored. A failed transcription is a 502 and the student types instead.
+export type TranscribeRes = { text: string };
+// GET /api/doubts/:id/similar  staff who can see the doubt -> up to 5 earlier questions from the same class that read
+//   alike, as citations: the question's own words and its thread id. A suggestion only; the teacher decides.
+export type SimilarDoubt = { id: string; question: string; questionRef: string | null; assignmentTitle: string | null; state: DoubtState; createdAt: string };
 // POST /api/doubts/:id/transition -> DoubtDetail
 //   acknowledge, schedule (needs scheduledFor YYYY-MM-DD or lessonId) and resolve: teacher of the class.
 //   resolve and reopen: also the student who asked. Resolving unblocks the work item it blocked.
@@ -353,7 +363,8 @@ export type Brief = {
 // POST /api/briefs { classId, documentId? | text? } -> Brief (reading; the read runs in the background)
 //   documentId from POST /api/classes/:id/documents (PDF, DOCX, photo); text for a pasted brief (max 20,000 chars).
 export type CreateBriefReq = { classId: string; documentId?: string; text?: string };
-// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief
+// GET  /api/briefs?classId=&state= -> Brief[]        GET /api/briefs/:id -> Brief & { source }
+//   source: the brief's text (pasted, or read from the file; at most 20,000 characters) for the excerpt view.
 // POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
 // PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
 export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };

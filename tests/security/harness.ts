@@ -15,7 +15,14 @@ export function d1(db: DatabaseSync) {
     first: async (col?: string) => { const r = (db.prepare(sql).all(...norm(params))[0] ?? null) as any; return col && r ? r[col] : r; },
     runSync: () => { const r = db.prepare(sql).run(...norm(params)); return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     run: async () => stmt(sql, params).runSync(),
-    raw: async () => db.prepare(sql).all(...norm(params)).map((r) => Object.values(r as object)),
+    // Rows as arrays, like D1. node:sqlite only returns objects, which drop a repeated column name (a join selecting
+    // work_items.state and assignments.state): wrapped as a subquery, SQLite renames the repeats ("state:1").
+    raw: async () => {
+      const st = db.prepare(sql);
+      const names = st.columns().map((c) => c.name);
+      const wrap = new Set(names).size !== names.length && /^\s*(select|with)\b/i.test(sql);
+      return (wrap ? db.prepare(`SELECT * FROM (${sql})`) : st).all(...norm(params)).map((r) => Object.values(r as object));
+    },
   });
   return {
     prepare: (sql: string) => stmt(sql),

@@ -6,7 +6,7 @@ import { remote, today } from "../lib/remote";
 import type * as T from "../../worker/api/types";
 import { PERIODS } from "../mocks/data";
 import type { Room, TeacherStatus } from "../mocks/types";
-import { DAY_END as DEFAULT_END, DAY_START as DEFAULT_START, ago, atSchoolMinute, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
+import { DAY_END as DEFAULT_END, DAY_START as DEFAULT_START, ago, atSchoolMinute, fromMin, minuteOf, periodStep, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
 import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../ui/kit";
 
 type Status = TeacherStatus | "unknown";
@@ -100,7 +100,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
       {list?.length === 0 && <p className="mt-2 text-ink-2">Nobody is away today.</p>}
       {[...byTeacher].map(([tid, reqs]) => (
         <div key={tid} className="mt-3">
-          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} periods covered</span></p>
+          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} {reqs.length === 1 ? "period" : "periods"} covered</span></p>
           <ol className="mt-3 space-y-3">
             {reqs.sort((a, b) => a.slot.start.localeCompare(b.slot.start)).map((r) => (
               <li key={r.id} className={cx("rounded-md border-2 p-3", r.coverTeacherId ? "border-go bg-go-soft" : "border-pen bg-white")}>
@@ -157,7 +157,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
         const covered = slots.filter((x) => s.coverApprovals[x.id]).length;
         return (
           <div key={c.teacherId} className="mt-3">
-            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} periods covered</span></p>
+            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} {slots.length === 1 ? "period" : "periods"} covered</span></p>
             <ol className="mt-3 space-y-3">
               {slots.map((slot) => {
                 const chosen = s.coverApprovals[slot.id];
@@ -212,8 +212,10 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
   const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
   const floorRooms = s.rooms.filter((r) => r.floor === floor);
   // Period starts come from today's timetable when there is one.
-  const starts = DEMO || !s.timetable.length ? PERIODS.map((p) => p.start) : [...new Set(s.timetable.map((x) => x.start))].sort();
-  const nextStart = starts.find((t) => toMin(t) > minute);
+  const daySlots = (DEMO ? PERIODS : s.timetable).filter((slot) => toMin(slot.start) >= DAY_START && toMin(slot.start) <= DAY_END);
+  const starts = [...new Set(daySlots.map((slot) => toMin(slot.start)))].sort((a, b) => a - b);
+  const lastEnd = Math.max(0, ...daySlots.map((slot) => Math.min(toMin(slot.end), DAY_END)));
+  const period = starts.indexOf(minute);
   const roomOf = (id?: string) => s.rooms.find((r) => r.id === id);
   const sel = selected ? positions.find((p) => p.teacherId === selected) : undefined;
   const selT = s.teachers.find((t) => t.id === selected);
@@ -235,17 +237,22 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
         <div role="tablist" aria-label="Floor" className="flex gap-1">
           {floors.map((f) => <Button key={f} role="tab" aria-selected={floor === f} tone={floor === f ? "ink" : "ghost"} onClick={() => setFloor(f)}>{f === 0 ? "Ground" : `Floor ${f}`}</Button>)}
         </div>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap items-center gap-2">
           <Button tone={view === null ? "bus" : "ghost"} onClick={() => setView(null)}>Now</Button>
-          {nextStart && <Button tone="ghost" onClick={() => setView(toMin(nextStart) + 1)}>Next period ({nextStart})</Button>}
+          <div role="group" aria-label="Move between periods" className="flex items-center gap-1">
+            {[-2, -1, 0, 1, 2].map((step) => {
+              if (step === 0) return <output key={step} className="min-w-20 px-1 text-center text-sm font-semibold tabular-nums">{fromMin(minute)}<span className="block text-xs font-normal text-ink-2">{view === null ? "Now" : period === -1 ? "Timetable" : `Period ${period + 1}`}</span></output>;
+              const target = periodStep(starts, lastEnd, minute, step);
+              const count = Math.abs(step);
+              const label = `${step < 0 ? "Back" : "Forward"} ${count} ${count === 1 ? "period" : "periods"}`;
+              return <Button key={step} tone="ghost" className="size-11 p-0 shadow-none" aria-label={label} title={label} disabled={target === undefined} onClick={() => { if (target !== undefined) setView(target); }}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={step < 0 ? "rotate-180" : undefined}>
+                  {count === 1 ? <path d="m9 5 7 7-7 7" /> : <path d="m5 6 6 6-6 6m8-12 6 6-6 6" />}
+                </svg>
+              </Button>;
+            })}
+          </div>
         </div>
-        <label className="min-w-64 flex-1">
-          <span className="mb-1 flex justify-between text-sm font-semibold"><span>Time</span><span className="font-mono tabular-nums">{fromMin(minute)}{view === null && " · now"}</span></span>
-          <input type="range" min={DAY_START} max={DAY_END} step={5} value={minute} onChange={(e) => setView(Number(e.target.value))} className="w-full accent-ink" aria-valuetext={fromMin(minute)} />
-          <span className="relative block h-4 text-[10px] text-ink-2" aria-hidden>
-            {starts.filter((t) => toMin(t) >= DAY_START && toMin(t) <= DAY_END).map((t, i) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${((toMin(t) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{i + 1}</span>)}
-          </span>
-        </label>
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
