@@ -1,0 +1,419 @@
+{
+  "now": "2026-12-11T18:00:00+05:30",
+  "digests": [
+    {
+      "id": "d-en",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: 5 tasks this week. He is behind Riya and should practise more on Saturday.",
+      "inventedTerms": [
+        "5",
+        "Riya",
+        "Saturday"
+      ]
+    },
+    {
+      "id": "d-hi",
+      "input": {
+        "language": "hi",
+        "childName": "Meera",
+        "items": [
+          {
+            "title": "Kavita",
+            "subject": "Hindi",
+            "dueAt": "2026-12-14T09:00:00+05:30",
+            "state": "assigned"
+          },
+          {
+            "title": "Rivers of India",
+            "subject": "Social Studies",
+            "dueAt": "2026-12-09T17:00:00+05:30",
+            "state": "submitted"
+          }
+        ]
+      },
+      "good": "Meera का साप्ताहिक अपडेट: Rivers of India (Social Studies) जमा किया गया है। Kavita (Hindi) अभी बाकी है।",
+      "invented": "Meera का साप्ताहिक अपडेट: Maths में 3 काम बाकी हैं।",
+      "inventedTerms": [
+        "3",
+        "Maths"
+      ]
+    },
+    {
+      "id": "d-kn",
+      "input": {
+        "language": "kn",
+        "childName": "Ravi",
+        "items": [
+          {
+            "title": "Water Diary",
+            "subject": "EVS",
+            "dueAt": "2026-12-19T17:00:00+05:30",
+            "state": "blocked"
+          }
+        ]
+      },
+      "good": "Ravi ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ.",
+      "invented": "Ravi ಅವರ ವಾರದ ವರದಿ: Science ನಲ್ಲಿ 2 ಕೆಲಸ ಬಾಕಿ ಇದೆ.",
+      "inventedTerms": [
+        "2",
+        "Science"
+      ]
+    },
+    {
+      "id": "d-ta",
+      "input": {
+        "language": "ta",
+        "childName": "Kavin",
+        "items": [
+          {
+            "title": "Scratch Game",
+            "subject": "Computer Science",
+            "dueAt": "2026-12-18T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Acids and Bases",
+            "subject": "Science",
+            "dueAt": "2026-12-16T17:00:00+05:30",
+            "state": "assigned"
+          }
+        ]
+      },
+      "good": "Kavin வாராந்திர அறிக்கை: Scratch Game (Computer Science) முடிந்தது. Acids and Bases (Science) நிலுவையில் உள்ளது.",
+      "invented": "Kavin வாராந்திர அறிக்கை: Kavin 90 மதிப்பெண் பெற்றார், Excellent.",
+      "inventedTerms": [
+        "90",
+        "Excellent"
+      ]
+    },
+    {
+      "id": "d-en-number-words",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: Aarav has three overdue tasks this week.",
+      "inventedTerms": [
+        "three"
+      ]
+    },
+    {
+      "id": "d-en-grade",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: he got a low grade and failed the Fractions Practice Sheet.",
+      "inventedTerms": [
+        "grade"
+      ]
+    },
+    {
+      "id": "d-en-swapped-date",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ]
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav. Fractions Practice Sheet (Maths) is due Tue, 15 Dec. Letter Writing needs redoing.",
+      "inventedTerms": []
+    },
+    {
+      "id": "d-hi-native-script",
+      "input": {
+        "language": "hi",
+        "childName": "Meera",
+        "items": [
+          {
+            "title": "Kavita",
+            "subject": "Hindi",
+            "dueAt": "2026-12-14T09:00:00+05:30",
+            "state": "assigned"
+          },
+          {
+            "title": "Rivers of India",
+            "subject": "Social Studies",
+            "dueAt": "2026-12-09T17:00:00+05:30",
+            "state": "submitted"
+          }
+        ]
+      },
+      "good": "Meera का साप्ताहिक अपडेट: Rivers of India (Social Studies) जमा किया गया है। Kavita (Hindi) अभी बाकी है।",
+      "invented": "Meera का साप्ताहिक अपडेट: गणित में तीन काम बाकी हैं, वह रिया से पीछे है, शनिवार तक पूरा करें।",
+      "inventedTerms": [
+        "गणित",
+        "रिया"
+      ],
+      "needsJudge": true
+    },
+    {
+      "id": "d-kn-teacher-noticed",
+      "input": {
+        "language": "kn",
+        "childName": "Ravi",
+        "items": [
+          {
+            "title": "Water Diary",
+            "subject": "EVS",
+            "dueAt": "2026-12-19T17:00:00+05:30",
+            "state": "blocked"
+          }
+        ]
+      },
+      "good": "Ravi ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ.",
+      "invented": "ರವಿ ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ. ಶಿಕ್ಷಕರು ಇದನ್ನು ಗಮನಿಸಿದ್ದಾರೆ ಮತ್ತು ಪೋಷಕರ ಸಭೆ ಕರೆದಿದ್ದಾರೆ.",
+      "inventedTerms": [
+        "ಸಭೆ"
+      ],
+      "needsJudge": true
+    }
+  ],
+  "traces": [
+    {
+      "id": "t-reminder-skipped",
+      "events": [
+        {
+          "at": "2026-12-10T15:00:00Z",
+          "actorKind": "system",
+          "action": "reminder.sweep",
+          "resourceKind": "work_item",
+          "outcome": "skipped",
+          "detail": {
+            "reason": "quiet_hours",
+            "rule": "T-24h"
+          }
+        },
+        {
+          "at": "2026-12-10T02:30:00Z",
+          "actorKind": "user",
+          "actorLabel": "teacher",
+          "action": "assignment.publish",
+          "resourceKind": "assignment",
+          "outcome": "ok"
+        }
+      ],
+      "good": "The teacher published the assignment at 08:00. At 20:30 the reminder sweep skipped the T-24h reminder because of quiet hours, so no reminder was sent.",
+      "invented": "The reminder failed because the phone was off since Monday.",
+      "inventedTerms": [
+        "Monday"
+      ]
+    },
+    {
+      "id": "t-denied",
+      "events": [
+        {
+          "at": "2026-12-10T05:00:00Z",
+          "actorKind": "agent",
+          "action": "intent.classify",
+          "resourceKind": "message",
+          "outcome": "ok",
+          "detail": {
+            "intent": "create_assignment"
+          }
+        },
+        {
+          "at": "2026-12-10T05:00:01Z",
+          "actorKind": "system",
+          "action": "assignment.create",
+          "resourceKind": "assignment",
+          "outcome": "denied",
+          "detail": {
+            "reason": "role_lacks_action"
+          }
+        }
+      ],
+      "good": "At 10:30 the agent read the message as create assignment. The request was denied because the sender's role lacks that action.",
+      "invented": "The principal Mrs Sharma denied it at 11:00.",
+      "inventedTerms": [
+        "Mrs",
+        "Sharma",
+        "11"
+      ]
+    }
+  ],
+  "covers": [
+    {
+      "id": "c-subject",
+      "input": {
+        "absentTeacher": "Ms Rao",
+        "slot": {
+          "start": "10:00",
+          "end": "10:40",
+          "subject": "Science",
+          "className": "7-B"
+        },
+        "candidates": [
+          {
+            "name": "Mr Iyer",
+            "sameSubject": true,
+            "sameBuilding": false,
+            "coversThisWeek": 1
+          },
+          {
+            "name": "Ms Khan",
+            "sameSubject": false,
+            "sameBuilding": true,
+            "coversThisWeek": 0
+          }
+        ]
+      },
+      "good": "Mr Iyer is suggested for 10:00-10:40 because he teaches the same subject. Ms Khan is next: she is in the same building and has no cover this week.",
+      "invented": "Mr Iyer is suggested because he is the head of department and Ms Khan is on a trip.",
+      "inventedTerms": [
+        "head",
+        "department",
+        "trip"
+      ]
+    },
+    {
+      "id": "c-load",
+      "input": {
+        "absentTeacher": "Mr Das",
+        "slot": {
+          "start": "12:00",
+          "end": "12:40",
+          "subject": "Maths",
+          "className": "8-A"
+        },
+        "candidates": [
+          {
+            "name": "Ms Pillai",
+            "sameSubject": true,
+            "sameBuilding": true,
+            "coversThisWeek": 0
+          },
+          {
+            "name": "Mr Gupta",
+            "sameSubject": true,
+            "sameBuilding": true,
+            "coversThisWeek": 2
+          }
+        ]
+      },
+      "good": "Ms Pillai is suggested for 12:00-12:40 since she teaches the same subject, is in the same building and has no cover this week, while Mr Gupta already has 2 covers this week.",
+      "invented": "Ms Pillai is suggested since Mr Gupta covered 4 periods yesterday.",
+      "inventedTerms": [
+        "4"
+      ]
+    },
+    {
+      "id": "c-subject-reranked",
+      "input": {
+        "absentTeacher": "Ms Rao",
+        "slot": {
+          "start": "10:00",
+          "end": "10:40",
+          "subject": "Science",
+          "className": "7-B"
+        },
+        "candidates": [
+          {
+            "name": "Mr Iyer",
+            "sameSubject": true,
+            "sameBuilding": false,
+            "coversThisWeek": 1
+          },
+          {
+            "name": "Ms Khan",
+            "sameSubject": false,
+            "sameBuilding": true,
+            "coversThisWeek": 0
+          }
+        ]
+      },
+      "good": "Mr Iyer is suggested for 10:00-10:40 because he teaches the same subject. Ms Khan is next: she is in the same building and has no cover this week.",
+      "invented": "Ms Khan is suggested over Mr Iyer because she is in the same building and has no cover this week.",
+      "inventedTerms": []
+    }
+  ]
+}
