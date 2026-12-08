@@ -105,3 +105,19 @@ export type DoubtDetail = Doubt & { messages: DoubtMessage[] };
 export type CreateDoubtReq = { assignmentId?: string; questionRef?: string; chapterRef?: string; documentId?: string; body: string };
 /** Demo store keeps messages flat, tagged with their doubt. */
 export type StoredDoubtMessage = DoubtMessage & { doubtId: string };
+
+// Classroom understanding: Backend's read types from be/insights-api and the payload AI writes (ai/insights),
+// copied until those merge. The model sees students as ids; names come from `students`.
+export type EvidenceItem =
+  | { kind: "doubt"; id: string; studentId: string; state: DoubtState; questionRef: string | null; text: string; messageIds: string[] }
+  | { kind: "blocked"; id: string; studentId: string; doubtId: string | null }
+  | { kind: "revision"; id: string; studentId: string; submissionId: string; text: string }
+  | { kind: "late"; id: string; studentId: string; workItemId: string; minutesLate: number }
+  | { kind: "missing"; id: string; studentId: string };
+export type AssignmentEvidence = { assignmentId: string; classId: string; evidenceHash: string; items: EvidenceItem[] };
+export type AssignmentInsight = {
+  assignmentId: string; evidenceHash: string; evidenceCount: number; payload: unknown; model: string; promptVersion: string;
+  generatedAt: string; stale: boolean; students: Record<string, string>;
+};
+export type InsightGroup = { issue: string; questionRef?: string; students: { id: string; name: string }[]; evidenceIds: string[]; basis: "confirmed" | "inferred" };
+export type InsightPayload = { summary: string; groups: InsightGroup[] };
