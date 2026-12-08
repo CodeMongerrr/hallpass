@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { ReminderRunPanel } from "./reminders";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
@@ -181,6 +182,7 @@ export function AdminOperations() {
     <>
       <OpsHeader />
       <FailedDeliveries />
+      <ReminderRunPanel />
       <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>
     </>
   );
