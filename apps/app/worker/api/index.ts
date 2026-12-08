@@ -5,7 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { createHarness, d1RunSink } from "@hallpass/ai";
+import { createHarness, d1RunSink, d1TranslateCache } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
 import type * as T from "./types";
 
@@ -168,6 +168,22 @@ const param = (c: C, name: string) => id.parse(c.req.param(name));
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 api.get("/me", async (c) => c.json(await c.var.repo.me()));
+api.patch("/me", async (c) => { await c.var.repo.setLocale((await body(c, z.object({ locale: z.string().regex(/^[a-z]{2}$/) }))).locale); return c.body(null, 204); });
+
+// Parent portal translations: refs only, never raw text, resolved under the guardian's scope.
+api.post("/translations", async (c) => {
+  await limit(c, "translations");
+  const r = await body(c, z.object({ locale: z.string().regex(/^[a-z]{2}$/), refs: z.array(z.object({ kind: z.enum(["assignment", "feedback", "note", "digest"]), id })).min(1).max(50) }));
+  const src = await c.var.repo.translationSources(r.refs);
+  const keys = [...src.texts.keys()];
+  const originals = Object.fromEntries(src.texts) as T.TranslationsRes;
+  // English, a language the school doesn't offer, nothing to translate, or no budget left today: the English text.
+  if (r.locale === "en" || !src.allowed.includes(r.locale) || !keys.length || src.budgetLeft <= 0) return c.json(originals);
+  const db = makeDb(c.env.DB);
+  const out = await createHarness(c.env as never, { sink: d1RunSink(db) }).translateValues(keys.map((k) => src.texts.get(k)!), r.locale,
+    { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, cache: d1TranslateCache(db), keep: src.keep });
+  return c.json(Object.fromEntries(keys.map((k, i) => [k, out[i]?.text ?? originals[k]!])) satisfies T.TranslationsRes);
+});
 
 api.post("/invites", async (c) => {
   const r = await body(c, z.discriminatedUnion("role", [

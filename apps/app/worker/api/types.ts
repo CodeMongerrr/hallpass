@@ -29,6 +29,17 @@ export type RegisterSchoolRes = { schoolId: string; userId: string };
 export type RedeemReq = { code: string; name: string; email: string; password: string; turnstileToken: string };
 export type RedeemRes = { userId: string; role: Role };
 
+// PATCH /api/me { locale } -> 204   any signed-in user; one of the school's parent languages (policy), else 400
+export type UpdateMeReq = { locale: string };
+
+// POST /api/translations  guardians only, rate limited. Each ref names a value on their own child's page; the
+// server looks the text up, so nothing else can be translated. Today only "assignment" (the title) resolves:
+// guardians never see feedback text or the notes list, and digests have no stored id. Refs the guardian may
+// not see are left out of the answer. Over the school's daily AI cap, or for English, the original text comes back.
+export type TranslationRef = { kind: "assignment" | "feedback" | "note" | "digest"; id: string };
+export type TranslationsReq = { locale: string; refs: TranslationRef[] };
+export type TranslationsRes = Record<string, string>; // "kind:id" -> text
+
 // GET /api/me
 export type Me = {
   user: { id: string; name: string; email: string | null; role: Role; locale: string; locationOptIn: boolean };
