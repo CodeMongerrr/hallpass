@@ -212,6 +212,20 @@ describe("Idempotency-Key", SLOW, () => {
   });
 });
 
+describe("Student timetable", () => {
+  it("allows students to see their teachers' schedules without exposing other classes or locations", async () => {
+    await env.d1.prepare("INSERT INTO timetable_slots (id, school_id, teacher_id, class_id, room_id, subject, weekday, start, end) VALUES ('tt_hidden', 'sch_demo', 'usr_rao', 'cls_8a', 'rm_8a', 'Maths', 1, '15:00', '15:30')").run();
+    const student = await signIn("riya@hallpass.test");
+    const mine = await (await call("/schedule", { headers: { cookie: student } })).json();
+    expect(mine).toMatchObject({ periods: expect.arrayContaining([expect.objectContaining({ teacher: { id: "usr_rao", name: "Ms. Rao" }, className: "7-B" })]) });
+    const teacher = await (await call("/schedule?teacherId=usr_rao", { headers: { cookie: student } })).json();
+    expect(teacher).toMatchObject({ periods: expect.arrayContaining([expect.objectContaining({ id: "tt_hidden", className: null, roomName: null, subject: null })]) });
+    expect((await call("/schedule?teacherId=usr_das", { headers: { cookie: student } })).status).toBe(404);
+    const guardian = await signIn("sunita@hallpass.test");
+    expect((await call("/schedule", { headers: { cookie: guardian } })).status).toBe(403);
+  });
+});
+
 describe("guardian and assignment views", SLOW, () => {
   it("gives a guardian the plain projection only", async () => {
     const cookie = await signIn("sunita@hallpass.test");
@@ -526,3 +540,65 @@ describe("briefs over HTTP", SLOW, () => {
   });
 });
 
+
+describe("spoken questions", { timeout: 45_000 }, () => {
+  const webm = () => new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4])], "q.webm", { type: "audio/webm" });
+  const send = async (cookie: string, file: File) => {
+    const form = new FormData(); form.append("file", file);
+    const req = new Request("http://x/api/doubts/transcribe", { method: "POST", body: form });
+    const raw = await req.arrayBuffer();
+    return call("/doubts/transcribe", { method: "POST", headers: { cookie, "content-type": req.headers.get("content-type")!, "content-length": String(raw.byteLength) }, body: raw });
+  };
+  it("gives a student the words to edit, and nobody else", async () => {
+    bindings.AI = { run: async () => ({ text: " Why do we flip the second fraction? " }) };
+    const riya = await signIn("riya@hallpass.test");
+    const ok = await send(riya, webm());
+    expect(ok.status, await ok.clone().text()).toBe(200);
+    expect(await ok.json()).toEqual({ text: "Why do we flip the second fraction?" });
+    expect((await send(riya, new File(["not audio"], "x.txt"))).status).toBe(400);
+    expect((await send(await signIn("rao@hallpass.test"), webm())).status).toBe(403);
+  });
+  it("says so when the speech model fails, so the student can type instead", async () => {
+    bindings.AI = { run: async () => { throw new Error("model down"); } };
+    const r = await send(await signIn("riya@hallpass.test"), webm());
+    expect(r.status).toBe(502);
+  });
+});
+
+describe("similar questions", { timeout: 45_000 }, () => {
+  it("cites earlier questions from the same class to its teacher only", async () => {
+    const stored: { id: string; metadata?: Record<string, string> }[] = [];
+    bindings.AI = { run: async () => ({ data: [[1, 0, 0]] }) };
+    bindings.VECTORS = {
+      upsert: async (v: typeof stored) => { for (const x of v) { const i = stored.findIndex((s) => s.id === x.id); if (i >= 0) stored[i] = x; else stored.push(x); } },
+      deleteByIds: async () => {},
+      query: async () => ({ matches: stored.map((s) => ({ id: s.id, score: 0.9, metadata: s.metadata })) }),
+    };
+    const ask = async (email: string, body: string) => (await (await call("/doubts", { method: "POST", headers: { cookie: await signIn(email), "content-type": "application/json" }, body: JSON.stringify({ body }) })).json()) as { id: string };
+    const first = await ask("riya@hallpass.test", "How do I find a common denominator?");
+    const other = await ask("meera@hallpass.test", "Same denominator question, but in 8-A");
+    const second = await ask("aarav@hallpass.test", "What's the common denominator for 2/3 and 3/4?");
+    const rao = await signIn("rao@hallpass.test");
+    const r = await call(`/doubts/${second.id}/similar`, { headers: { cookie: rao } });
+    expect(r.status, await r.clone().text()).toBe(200);
+    const list = (await r.json()) as { id: string; question: string }[];
+    expect(list).toEqual([expect.objectContaining({ id: first.id, question: "How do I find a common denominator?" })]);
+    expect(other.id).toBeTruthy(); // 8-A question, from another class
+    expect(list.some((x) => x.id === other.id)).toBe(false);
+    expect((await call(`/doubts/${second.id}/similar`, { headers: { cookie: await signIn("aarav@hallpass.test") } })).status).toBe(403);
+  });
+});
+
+describe("audience preview chat count", { timeout: 45_000 }, () => {
+  it("counts only students the announcement can message in Telegram, not everyone with a web login", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const preview = async () => (await (await call("/assignments/preview", { method: "POST", headers: { cookie: rao, "content-type": "application/json" },
+      body: JSON.stringify({ classId: "cls_7b", targets: [{ kind: "class", id: "cls_7b" }] }) })).json()) as { recipients: number; chat: number; webOnly: number };
+    const before = await preview();
+    expect(before).toMatchObject({ chat: 0, webOnly: before.recipients });
+    await env.d1.prepare("INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '555', 'usr_riya', 'sch_demo', ?)").bind(Date.now()).run();
+    expect(await preview()).toMatchObject({ chat: 1, webOnly: before.recipients - 1 });
+    const roster = (await (await call("/classes/cls_7b/students", { headers: { cookie: rao } })).json()) as { id: string; linked: boolean }[];
+    expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
+  });
+});

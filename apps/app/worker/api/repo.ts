@@ -1,7 +1,7 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { reminderSettings } from "../jobs/reminders";
@@ -43,7 +43,7 @@ const DOUBT: Record<T.DoubtState, Partial<Record<DoubtStep, T.DoubtState>>> = {
   open: { acknowledge: "acknowledged", answer: "answered", schedule: "scheduled", resolve: "resolved" },
   acknowledged: { answer: "answered", schedule: "scheduled", resolve: "resolved" },
   answered: { schedule: "scheduled", resolve: "resolved", reopen: "open" },
-  scheduled: { answer: "answered", resolve: "resolved" },
+  scheduled: { answer: "answered", schedule: "scheduled", resolve: "resolved" }, // schedule again: move to another lesson, e.g. after a postponed one
   resolved: { reopen: "open" },
 };
 
@@ -703,7 +703,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await getClass(classId, "progress.view");
       await guard("progress.view", { classId }, ["class", classId]);
       const rows = await db.select().from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name));
-      return rows.map((s) => ({ id: s.id, name: s.name, classId: s.classId, linked: !!s.userId }));
+      // linked = reachable in Telegram, not merely signed up on the web.
+      const chat = await chatReachable(rows.map((x) => x.id));
+      return rows.map((s) => ({ id: s.id, name: s.name, classId: s.classId, linked: chat.has(s.id) }));
     },
     async listTeachers(): Promise<T.Teacher[]> {
       await guard("tracker.view", {});
@@ -1248,6 +1250,30 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== timetable =====
+    async studentSchedule(teacherId?: string): Promise<T.SchoolSchedule> {
+      if (actor.role !== "student") throw new ForbiddenError("role_lacks_action");
+      await guard("progress.view", { studentId: actor.studentId });
+      const student = await getStudent(actor.studentId!, "progress.view");
+      const slots = t.timetableSlots;
+      if (teacherId) {
+        const [shared] = await db.select({ id: slots.id }).from(slots)
+          .where(and(eq(slots.schoolId, S), eq(slots.classId, student.classId), eq(slots.teacherId, teacherId))).limit(1);
+        if (!shared) throw new NotFoundError("teacher schedule");
+      }
+      const periods = await db.select({
+        id: slots.id, weekday: slots.weekday, start: slots.start, end: slots.end,
+        classId: slots.classId, subject: slots.subject, className: t.classes.name, roomName: t.rooms.name,
+        teacher: { id: t.users.id, name: t.users.name },
+      }).from(slots)
+        .innerJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.role, "teacher"), eq(t.users.id, slots.teacherId)))
+        .leftJoin(t.rooms, and(eq(t.rooms.schoolId, S), eq(t.rooms.id, slots.roomId)))
+        .leftJoin(t.classes, and(eq(t.classes.schoolId, S), eq(t.classes.id, slots.classId)))
+        .where(and(eq(slots.schoolId, S), teacherId ? eq(slots.teacherId, teacherId) : eq(slots.classId, student.classId)))
+        .orderBy(asc(slots.weekday), asc(slots.start));
+      return { periods: periods.map(({ classId, ...period }) => classId === student.classId ? period
+        : { ...period, className: null, roomName: null, subject: null }) };
+    },
+
     async listTimetable(q: { teacherId?: string; weekday?: number }): Promise<T.TimetableSlot[]> {
       await guard("tracker.view", {});
       const rows = await db.select().from(t.timetableSlots).where(and(eq(t.timetableSlots.schoolId, S),
@@ -1577,6 +1603,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await guard("lesson.complete", { classId: l.classId }, ["lesson", id]);
       if (r.notesDocumentId) await found(await db.query.documents.findFirst({ where: and(eq(t.documents.schoolId, S), eq(t.documents.id, r.notesDocumentId)) }), "document", r.notesDocumentId, "lesson.complete");
       const doubtIds = r.resolvedDoubtIds ?? [];
+      // A lesson that didn't happen addressed nothing: its planned questions stay open for the next one.
+      if (r.status === "not_held" && doubtIds.length) throw new ValidationError("a lesson that wasn't held can't close questions");
       if (doubtIds.length) {
         const scheduled = await db.select({ id: t.doubts.id }).from(t.doubts).where(and(eq(t.doubts.schoolId, S), inArray(t.doubts.id, doubtIds), eq(t.doubts.scheduledLessonId, id)));
         if (scheduled.length !== new Set(doubtIds).size) throw new ValidationError("only doubts scheduled for this lesson can be closed here");
@@ -1699,6 +1727,20 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         if (wi?.state === "in_progress") live({ type: "work.changed", workItemId: wi.id, assignmentId: wi.assignmentId, classId: d.classId, state: "in_progress" });
       }
       return self.getDoubt(id);
+    },
+    /** Vector hits re-checked in D1: same school and class, and the first student message as the citation. */
+    async similarFrom(classId: string, hits: { doubtId: string }[]): Promise<T.SimilarDoubt[]> {
+      if (!hits.length) return [];
+      const ids = hits.map((h) => h.doubtId);
+      const rows = await db.select({ d: t.doubts, title: t.assignments.title }).from(t.doubts).leftJoin(t.assignments, eq(t.assignments.id, t.doubts.assignmentId))
+        .where(and(eq(t.doubts.schoolId, S), eq(t.doubts.classId, classId), inArray(t.doubts.id, ids)));
+      const first = await db.select({ doubtId: t.doubtMessages.doubtId, body: t.doubtMessages.body }).from(t.doubtMessages)
+        .where(and(eq(t.doubtMessages.schoolId, S), inArray(t.doubtMessages.doubtId, ids), eq(t.doubtMessages.internal, false))).orderBy(asc(t.doubtMessages.createdAt));
+      return ids.flatMap((id) => {
+        const r = rows.find((x) => x.d.id === id);
+        const q = first.find((m) => m.doubtId === id);
+        return r && q ? [{ id, question: q.body, questionRef: r.d.questionRef, assignmentTitle: r.title, state: r.d.state, createdAt: r.d.createdAt.toISOString() }] : [];
+      });
     },
     async groupDoubts(r: T.DoubtGroupReq): Promise<{ id: string }> {
       if (!r.doubtIds.length) throw new ValidationError("doubtIds required");
@@ -1860,6 +1902,14 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
+  /** Students the assignment announcement can DM: a Telegram identity for their user, as channels/announce.ts joins it. */
+  async function chatReachable(studentIds: string[]): Promise<Set<string>> {
+    if (!studentIds.length) return new Set();
+    const rows = await db.selectDistinct({ id: t.students.id }).from(t.students)
+      .innerJoin(t.channelIdentities, and(eq(t.channelIdentities.userId, t.students.userId), eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.channel, "telegram")))
+      .where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds)));
+    return new Set(rows.map((r) => r.id));
+  }
   /** Unique students an audience reaches now, with a hash the teacher's preview is checked against. */
   async function audience(classId: string, targets: T.Target[]) {
     for (const tg of targets) await checkTarget(classId, tg);
@@ -1872,7 +1922,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     }
     const studentIds = [...ids].sort();
     if (!studentIds.length) throw new ValidationError("no students in this audience");
-    const linked = studentIds.length ? (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds), isNotNull(t.students.userId)))).length : 0;
+    const linked = (await chatReachable(studentIds)).size;
     return { studentIds, recipients: studentIds.length, chat: linked, webOnly: studentIds.length - linked, audienceHash: await sha256Hex(`${classId}|${studentIds.join(",")}`) };
   }
   async function targetStudents(assignmentId: string, classId: string) {

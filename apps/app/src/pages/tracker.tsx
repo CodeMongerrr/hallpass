@@ -1,12 +1,13 @@
 // Teacher tracker (PLAN section 5): the school's own floor plan, drawn from rooms (x, y, w, h, floor).
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { remote, today } from "../lib/remote";
 import type * as T from "../../worker/api/types";
 import { PERIODS } from "../mocks/data";
 import type { Room, TeacherStatus } from "../mocks/types";
-import { DAY_END as DEFAULT_END, DAY_START as DEFAULT_START, ago, atSchoolMinute, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
+import { DAY_END as DEFAULT_END, DAY_START as DEFAULT_START, ago, atSchoolMinute, daySegments, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, segmentAt, toMin, type Position, type Segment } from "../lib/tracker";
 import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../ui/kit";
 
 type Status = TeacherStatus | "unknown";
@@ -100,7 +101,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
       {list?.length === 0 && <p className="mt-2 text-ink-2">Nobody is away today.</p>}
       {[...byTeacher].map(([tid, reqs]) => (
         <div key={tid} className="mt-3">
-          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} periods covered</span></p>
+          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} {reqs.length === 1 ? "period" : "periods"} covered</span></p>
           <ol className="mt-3 space-y-3">
             {reqs.sort((a, b) => a.slot.start.localeCompare(b.slot.start)).map((r) => (
               <li key={r.id} className={cx("rounded-md border-2 p-3", r.coverTeacherId ? "border-go bg-go-soft" : "border-pen bg-white")}>
@@ -157,7 +158,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
         const covered = slots.filter((x) => s.coverApprovals[x.id]).length;
         return (
           <div key={c.teacherId} className="mt-3">
-            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} periods covered</span></p>
+            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} {slots.length === 1 ? "period" : "periods"} covered</span></p>
             <ol className="mt-3 space-y-3">
               {slots.map((slot) => {
                 const chosen = s.coverApprovals[slot.id];
@@ -192,6 +193,37 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
   );
 }
 
+/** One row of chips for the school day. A radio group: arrow keys move, the chosen chip stays centred. */
+function DayStrip({ segs, selIdx, nowIdx, onPick }: { segs: Segment[]; selIdx: number; nowIdx: number; onPick: (i: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { ref.current?.querySelector(`[data-i="${selIdx}"]`)?.scrollIntoView({ inline: "center", block: "nearest" }); }, [selIdx]);
+  const move = (i: number) => { const n = Math.max(0, Math.min(segs.length - 1, i)); onPick(n); (ref.current?.querySelector(`[data-i="${n}"]`) as HTMLElement | null)?.focus(); };
+  const arrow = (flip: boolean) => <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={flip ? "rotate-180" : undefined}><path d="m9 5 7 7-7 7" /></svg>;
+  return (
+    <div className="mb-4 flex items-stretch gap-2">
+      <Button tone="ghost" className="w-11 shrink-0 p-0 shadow-none" aria-label="Previous part of the day" disabled={selIdx <= 0} onClick={() => move(selIdx - 1)}>{arrow(true)}</Button>
+      <div ref={ref} role="radiogroup" aria-label="Time of day" className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-1"
+        onKeyDown={(e) => {
+          const to = e.key === "ArrowRight" || e.key === "ArrowDown" ? selIdx + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? selIdx - 1 : e.key === "Home" ? 0 : e.key === "End" ? segs.length - 1 : null;
+          if (to !== null) { e.preventDefault(); move(to); }
+        }}>
+        {segs.map((x, i) => {
+          const on = i === selIdx, now = i === nowIdx;
+          return (
+            <button key={x.key} type="button" role="radio" data-i={i} aria-checked={on} tabIndex={on ? 0 : -1} aria-label={`${x.name}${now ? ", now" : ""}`} onClick={() => onPick(i)}
+              className={cx("shrink-0 rounded-md border-2 px-3 py-1.5 text-left", on ? "border-ink bg-ink text-bus" : now ? "border-ink bg-bus-soft" : "border-rule bg-white hover:border-ink",
+                x.kind === "break" ? "min-w-20" : "min-w-28")}>
+              <span className="flex items-center gap-1.5 text-sm font-bold">{x.label}{now && <span className={cx("rounded-sm px-1 font-mono text-[10px] uppercase", on ? "bg-bus text-ink" : "bg-ink text-bus")}>Now</span>}</span>
+              <span className={cx("block text-xs tabular-nums", on ? "text-bus" : "text-ink-2")}>{fromMin(x.start)}–{fromMin(x.end)}</span>
+            </button>
+          );
+        })}
+      </div>
+      <Button tone="ghost" className="w-11 shrink-0 p-0 shadow-none" aria-label="Next part of the day" disabled={selIdx >= segs.length - 1} onClick={() => move(selIdx + 1)}>{arrow(false)}</Button>
+    </div>
+  );
+}
+
 /** `embedded`: shown as a tab inside another page (Operations, Teachers), which supplies the heading. */
 export function Tracker({ embedded = false }: { embedded?: boolean }) {
   const s = useStore(), now = useClock();
@@ -201,19 +233,32 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
   const inDay = realMin >= DAY_START && realMin <= DAY_END;
   // Demo: outside school hours, "now" is late morning so the map has people on it. Real mode shows the real clock.
   const nowMin = inDay || !DEMO ? realMin : toMin("10:40");
-  const [view, setView] = useState<number | null>(null); // null = now
+  // The strip: ?at=P3 picks a segment so a link opens the same view; no ?at means "now".
+  const [params, setParams] = useSearchParams();
+  const daySlots = (DEMO ? PERIODS : s.timetable).filter((slot) => toMin(slot.start) >= DAY_START && toMin(slot.start) <= DAY_END);
+  const segs = daySegments(daySlots, DAY_START, DAY_END);
+  const nowIdx = segmentAt(segs, nowMin);
+  const asked = segs.findIndex((x) => x.key === params.get("at"));
+  // Outside school hours, open on the first period rather than an empty map.
+  const selIdx = asked >= 0 ? asked : nowIdx >= 0 ? nowIdx : segs.findIndex((x) => x.kind === "period");
+  const live = asked < 0 && nowIdx >= 0;
+  const view = live ? null : segs[selIdx]?.start ?? null;
   const minute = view ?? nowMin;
+  const go = (i: number) => setParams((p) => { const q = new URLSearchParams(p); if (i === nowIdx || i < 0) q.delete("at"); else q.set("at", segs[i]!.key); return q; }, { replace: true });
   const [floor, setFloor] = useState(0);
   const [selected, setSelected] = useState<string>();
   const isTeacher = s.me?.role === "teacher";
 
-  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, inDay);
-  const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now)) : real.positions ?? [];
+  // The server answers only for times inside the duty window, so ask whenever the chosen time is inside it.
+  // Outside school hours nobody's live position exists, so the map shows the planned rooms from the timetable
+  // already loaded here, with no server call that could hang or fail.
+  const planned = !DEMO && nowIdx < 0;
+  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, !planned && minute >= DAY_START && minute <= DAY_END);
+  const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now))
+    : planned ? s.teachers.map((t) => positionAt(t.id, minute, -1, [], s.timetable, now)) : real.positions ?? [];
+  const segName = (i: number) => segs[i] ? (segs[i]!.kind === "period" ? segs[i]!.label : segs[i]!.label.toLowerCase()) : "";
   const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
   const floorRooms = s.rooms.filter((r) => r.floor === floor);
-  // Period starts come from today's timetable when there is one.
-  const starts = DEMO || !s.timetable.length ? PERIODS.map((p) => p.start) : [...new Set(s.timetable.map((x) => x.start))].sort();
-  const nextStart = starts.find((t) => toMin(t) > minute);
   const roomOf = (id?: string) => s.rooms.find((r) => r.id === id);
   const sel = selected ? positions.find((p) => p.teacherId === selected) : undefined;
   const selT = s.teachers.find((t) => t.id === selected);
@@ -235,22 +280,16 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
         <div role="tablist" aria-label="Floor" className="flex gap-1">
           {floors.map((f) => <Button key={f} role="tab" aria-selected={floor === f} tone={floor === f ? "ink" : "ghost"} onClick={() => setFloor(f)}>{f === 0 ? "Ground" : `Floor ${f}`}</Button>)}
         </div>
-        <div className="flex flex-wrap gap-1">
-          <Button tone={view === null ? "bus" : "ghost"} onClick={() => setView(null)}>Now</Button>
-          {nextStart && <Button tone="ghost" onClick={() => setView(toMin(nextStart) + 1)}>Next period ({nextStart})</Button>}
-        </div>
-        <label className="min-w-64 flex-1">
-          <span className="mb-1 flex justify-between text-sm font-semibold"><span>Time</span><span className="font-mono tabular-nums">{fromMin(minute)}{view === null && " · now"}</span></span>
-          <input type="range" min={DAY_START} max={DAY_END} step={5} value={minute} onChange={(e) => setView(Number(e.target.value))} className="w-full accent-ink" aria-valuetext={fromMin(minute)} />
-          <span className="relative block h-4 text-[10px] text-ink-2" aria-hidden>
-            {starts.filter((t) => toMin(t) >= DAY_START && toMin(t) <= DAY_END).map((t, i) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${((toMin(t) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{i + 1}</span>)}
-          </span>
-        </label>
+        {asked >= 0 && nowIdx >= 0 && <Button tone="bus" onClick={() => go(nowIdx)}>Back to now</Button>}
       </div>
+      {segs.length > 0 && <DayStrip segs={segs} selIdx={selIdx} nowIdx={nowIdx} onPick={go} />}
+      {planned && segs[selIdx] && (
+        <p className="mb-3 rounded-md border-2 border-ink bg-bus-soft p-2 text-sm">{realMin < DAY_START ? `Positions appear from ${fromMin(DAY_START)}. These are the planned rooms for ${segName(selIdx)}.` : `School has finished for today. These are today's planned rooms for ${segName(selIdx)}.`}</p>
+      )}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
-          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{!inDay ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
+          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{planned ? `Planned rooms for ${segName(selIdx)}, ${fromMin(minute)}, from the timetable.` : !(minute >= DAY_START && minute <= DAY_END) ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : view === null ? `Showing now, ${fromMin(minute)}.` : `Showing ${fromMin(minute)}${nowIdx < 0 ? " from the timetable" : ""}.`}</p>}
           <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px] lg:min-w-0" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
@@ -312,7 +351,7 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
           )}
           <Card className="p-4" as="div">
             <h2 className="mb-2 font-extrabold">Everyone at {fromMin(minute)}</h2>
-            {!DEMO && !inDay && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
+            {!DEMO && !planned && !(minute >= DAY_START && minute <= DAY_END) && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
             <ul className="divide-y divide-rule">
               {positions.map((p) => {
                 const t = s.teachers.find((x) => x.id === p.teacherId)!, room = roomOf(p.roomId);
