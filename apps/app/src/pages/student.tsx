@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, write, type State } from "../lib/store";
 import { remote } from "../lib/remote";
+import { ClassNotes } from "./lessons";
 import { DEMO, useMutation } from "../lib/api";
 
 import { ago } from "../lib/tracker";
@@ -113,6 +114,8 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
       </ul>
       {view === "home" && open.length > 3 && <p className="mt-4"><Link to="/student/learning" className="inline-flex min-h-11 items-center font-semibold underline">All {open.length} things to do</Link></p>}
       {view === "learning" && <>
+      <h2 className="mt-8 mb-3 text-xl font-black">Class notes</h2>
+      <ClassNotes />
       <h2 className="mt-8 mb-3 text-xl font-black">Feedback</h2>
       {fb.length === 0 ? <Empty title="No feedback yet" /> : (
         <ol className="space-y-2">
