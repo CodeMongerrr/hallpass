@@ -116,6 +116,7 @@ describe("through the pipeline", () => {
     const id = h.sql(`SELECT id FROM outbox`)[0].id;
     await deliver(h.env, queueMsg({ outboxId: id }) as any);
     const sent = graph.find((g) => g.url.endsWith(`/${PNID}/messages`))!;
+    expect(sent.url).toBe(`https://graph.facebook.com/v27.0/${PNID}/messages`);
     expect(sent.body).toMatchObject({ messaging_product: "whatsapp", to: "919800000001", type: "interactive",
       interactive: { type: "button", action: { buttons: [{ reply: { id: "p:x:approve", title: "Approve" } }, { reply: { id: "p:x:reject", title: "Reject" } }] } } });
     expect(h.sql(`SELECT status, provider_message_id FROM outbox`)[0]).toMatchObject({ status: "sent" });
