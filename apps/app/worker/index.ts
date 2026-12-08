@@ -105,14 +105,19 @@ app.post("/ops/dead/:kind/:id/retry", async (c) => {
 // Spread retries so a burst of failures does not come back as a burst.
 const jitter = (s: number) => Math.max(1, Math.round(s * (0.8 + Math.random() * 0.4)));
 
+// hallpass-inbound-staging, hallpass-outbox-pr-12 -> hallpass-inbound, hallpass-outbox. Any environment suffix works.
+export const queueBase = (name: string) => /^(hallpass-(?:inbound|outbox))(?:-.+)?$/.exec(name)?.[1] ?? name;
+
 export default {
   fetch: app.fetch,
   async queue(batch: MessageBatch, env: Env) {
-    if (batch.queue === "hallpass-outbox") {
+    // Deployed queues carry their environment as a suffix (hallpass-inbound-staging): match on the base name.
+    const queue = queueBase(batch.queue);
+    if (queue === "hallpass-outbox") {
       for (const m of (batch as MessageBatch<OutboxMsg>).messages) await deliver(env, m);
       return;
     }
-    if (batch.queue === "hallpass-inbound") {
+    if (queue === "hallpass-inbound") {
       for (const m of (batch as MessageBatch<InboundMsg>).messages) {
         try { await processInbound(env, m.body.inboundId); m.ack(); } // done, skipped or dead (permanent): all final
         catch (err) {
@@ -121,7 +126,10 @@ export default {
           else m.retry({ delaySeconds: jitter(Math.min(300, 5 * 2 ** m.attempts)) });
         }
       }
+      return;
     }
+    // A queue we don't know: never ack silently. Throwing retries the batch, then it lands in the DLQ.
+    throw new Error(`no consumer for queue ${batch.queue}`);
   },
   async scheduled(ctrl: ScheduledController, env: Env, ctx: ExecutionContext) {
     const now = ctrl.scheduledTime;
