@@ -8,7 +8,8 @@ import { makeEnv, seed } from "./harness";
 
 let h: ReturnType<typeof makeEnv>;
 const original = { ...deps };
-beforeEach(() => { h = makeEnv(); seed(h.sql); });
+// Backend's Better Auth hook is wired by index.ts; here sessions are stubbed per test (none by default).
+beforeEach(() => { h = makeEnv(); seed(h.sql); deps.session = async () => null; });
 afterEach(() => Object.assign(deps, original));
 const call = (path: string, init?: RequestInit) => worker.fetch!(new Request(`https://x${path}`, init) as any, h.env, {} as any);
 

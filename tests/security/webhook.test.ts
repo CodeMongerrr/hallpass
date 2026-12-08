@@ -64,11 +64,11 @@ describe("replayed update", () => {
     (h.env as any).INBOUND.send = async () => { throw new Error("queue down"); };
     expect((await telegramWebhook(post(u), h.env)).status).toBe(200); // stored = safe
     (h.env as any).INBOUND.send = send;
-    expect(await reconcile(h.env)).toEqual({ inbound: 0, outbox: 0 }); // too fresh: may still be in flight
-    expect(await reconcile(h.env, Date.now() + 120_000)).toEqual({ inbound: 1, outbox: 0 });
+    expect(await reconcile(h.env)).toMatchObject({ inbound: 0, outbox: 0 }); // too fresh: may still be in flight
+    expect(await reconcile(h.env, Date.now() + 120_000)).toMatchObject({ inbound: 1, outbox: 0 });
     await processInbound(h.env, h.inbound[0]!.body.inboundId);
     expect(handled).toHaveBeenCalledTimes(1);
-    expect(await reconcile(h.env, Date.now() + 120_000)).toEqual({ inbound: 0, outbox: 0 }); // done rows stay done
+    expect(await reconcile(h.env, Date.now() + 120_000)).toMatchObject({ inbound: 0, outbox: 0 }); // done rows stay done
   });
 
   it("a consumer that crashed mid-message is retried once its lease runs out", async () => {

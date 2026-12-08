@@ -6,33 +6,41 @@ import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
 
 type Meta = Omit<Inbound, "envelope">;
-const LEASE_MS = 120_000;
+// Longer than the worst route: a 30 s download plus model calls with fallback. Finishing writes check the lease is still ours.
+const LEASE_MS = 300_000;
 export const MAX_INBOUND_ATTEMPTS = 5;
 const LINK_ATTEMPTS_PER_HOUR = 5;
 
+// Keep the attempt counter working (it matches "/start %") but never keep a code in plain text.
+const scrub = (e: Envelope, kept: boolean): Envelope => {
+  const text = e.kind === "command" ? e.text?.replace(/^(\/(?:start|link))\s+\S+/, "$1 ***") : e.text;
+  return kept ? { ...e, text } : { ...e, text: undefined, from: { channelUserId: e.from.channelUserId } };
+};
+
 export async function processInbound(env: Env, inboundId: string): Promise<"done" | "skipped" | "dead"> {
   const now = Date.now();
+  const lease = now + LEASE_MS;
   const row = await env.DB.prepare(
     `UPDATE inbound_messages SET status = 'processing', attempts = attempts + 1, locked_until = ?
      WHERE id = ? AND (status IN ('received', 'failed') OR (status = 'processing' AND locked_until < ?))
      RETURNING envelope, meta, attempts`,
-  ).bind(now + LEASE_MS, inboundId, now).first<{ envelope: string; meta: string | null; attempts: number }>();
+  ).bind(lease, inboundId, now).first<{ envelope: string; meta: string | null; attempts: number }>();
   if (!row) return "skipped"; // done, dead, or another delivery holds it
 
   const e = JSON.parse(row.envelope) as Envelope;
   try {
     const kept = await route(env, e, JSON.parse(row.meta ?? "{}") as Meta);
     // Messages from people we do not know are not kept: drop text and name, keep ids for dedupe.
-    const stored = kept ? e : { ...e, text: undefined, from: { channelUserId: e.from.channelUserId } };
-    await env.DB.prepare(`UPDATE inbound_messages SET status = 'done', school_id = ?, envelope = ?, error = NULL, locked_until = NULL WHERE id = ?`)
-      .bind(e.schoolId ?? null, JSON.stringify(stored), inboundId).run();
+    await env.DB.prepare(`UPDATE inbound_messages SET status = 'done', school_id = ?, envelope = ?, error = NULL, locked_until = NULL WHERE id = ? AND locked_until = ?`)
+      .bind(e.schoolId ?? null, JSON.stringify(scrub(e, kept)), inboundId, lease).run();
     return "done";
   } catch (err) {
     // A 4xx-type error will fail the same way again: park it as dead instead of looping.
     const permanent = err instanceof AppError && err.status < 500;
     const status = permanent || row.attempts >= MAX_INBOUND_ATTEMPTS ? "dead" : "failed";
-    await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL WHERE id = ?`)
-      .bind(status, String((err as Error)?.message ?? err).slice(0, 300), inboundId).run();
+    // A dead row is never read again: keep ids only. A slower twin that lost the lease writes nothing.
+    await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL, envelope = ? WHERE id = ? AND locked_until = ?`)
+      .bind(status, (err as Error)?.name ?? "Error", JSON.stringify(status === "dead" ? scrub(e, false) : e), inboundId, lease).run();
     if (permanent) return "dead";
     throw err;
   }
@@ -63,7 +71,7 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
     payload: { kind: "text", text, buttons: opts?.buttons },
   }).then(() => undefined);
 
-  if (meta.member) { await onMember(env, e, meta.member, cc, reply); return true; }
+  if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
@@ -97,9 +105,12 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
   const open = await openAssignments(env, actor, e);
   const school = await env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(who.schoolId).first<{ timezone: string }>();
   const classLabel = cc ? (await env.DB.prepare(`SELECT name FROM classes WHERE id = ?`).bind(cc.classId).first<{ name: string }>())?.name : undefined;
-  const c = await deps.classify(env, e, { role: who.role, openAssignments: open, classLabel, timezone: school?.timezone });
+  // Live location sends an update every few seconds: it is a check-in, no model needed.
+  const c = e.kind === "location"
+    ? { result: { intent: "teacher_checkin" as const, confidence: 1, entities: {}, missing: [], rationale: "location" }, alternatives: [], decision: "act" as const, warnings: [], promptVersion: "rule", model: "none" }
+    : await deps.classify(env, e, { role: who.role, openAssignments: open, classLabel, timezone: school?.timezone });
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
-  await deps.handle(dmCtx, c);
+  await deps.handle(dmCtx, c.result, c);
   return true;
 }
 
@@ -163,7 +174,7 @@ async function tooManyAttempts(env: Env, e: Envelope) {
 export const hashCode = (code: string) => sha256Hex(new TextEncoder().encode(code.trim().toUpperCase()));
 
 async function onStart(env: Env, e: Envelope, who: Identity | null, code: string | undefined, reply: Reply) {
-  if (who) return reply(`You're already linked as a ${who.role}. Try /mywork.`);
+  if (who && !(who.role === "guardian" && code)) return reply(`You're already linked as a ${who.role}. Try /mywork.`);
   if (!code) return reply(`Welcome to Hallpass. Open the invite link your teacher or school sent you, or send /start <code>.`);
   if (await tooManyAttempts(env, e)) return reply("Too many tries. Wait an hour and use the exact link you were sent.");
   const now = Date.now();
@@ -176,20 +187,20 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
     ? await env.DB.prepare(`SELECT id, user_id AS userId, name FROM students WHERE id = ? AND school_id = ?`).bind(inv.studentId, inv.schoolId).first<{ id: string; userId: string | null; name: string }>()
     : null;
   if (inv.role !== "teacher" && !student) return reply("That code doesn't work. Ask for a new one.");
-  const userId = inv.role === "student" && student?.userId ? student.userId : crypto.randomUUID();
-  const newUser = !(inv.role === "student" && student?.userId);
+  if (who && (inv.role !== "guardian" || who.schoolId !== inv.schoolId)) return reply(`You're already linked as a ${who.role}. Try /mywork.`);
+  const userId = who?.userId ?? (inv.role === "student" && student?.userId ? student.userId : crypto.randomUUID());
+  const newUser = !who && !(inv.role === "student" && student?.userId);
   const name = inv.role === "student" ? student!.name : (e.from.displayName ?? inv.role);
-  // Every write is guarded on this claim's used_at, so two people racing one code cannot both link.
-  const mine = `(SELECT used_at FROM invites WHERE id = ?) = ?`;
-  const stmts = [
-    env.DB.prepare(`UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL`).bind(now, inv.id),
-    ...(newUser ? [env.DB.prepare(`INSERT INTO users (id, school_id, role, name, locale, created_at) SELECT ?, ?, ?, ?, 'en', ? WHERE ${mine}`).bind(userId, inv.schoolId, inv.role, name, now, inv.id, now)] : []),
-    env.DB.prepare(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) SELECT 'telegram', ?, ?, ?, ? WHERE ${mine}`).bind(e.from.channelUserId, userId, inv.schoolId, now, inv.id, now),
-  ];
-  if (inv.role === "student") stmts.push(env.DB.prepare(`UPDATE students SET user_id = ? WHERE id = ? AND user_id IS NULL AND ${mine}`).bind(userId, student!.id, inv.id, now));
+  // One transaction, each write runs only if the one before it changed exactly one row, starting from
+  // the claim. Two people racing one code: the loser's claim changes nothing, so nothing else happens.
+  const chained = "changes() = 1";
+  const stmts = [env.DB.prepare(`UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL`).bind(now, inv.id)];
+  if (newUser) stmts.push(env.DB.prepare(`INSERT INTO users (id, school_id, role, name, locale, created_at) SELECT ?, ?, ?, ?, 'en', ? WHERE ${chained}`).bind(userId, inv.schoolId, inv.role, name, now));
+  if (!who) stmts.push(env.DB.prepare(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) SELECT 'telegram', ?, ?, ?, ? WHERE ${chained}`).bind(e.from.channelUserId, userId, inv.schoolId, now));
+  if (inv.role === "student" && newUser) stmts.push(env.DB.prepare(`UPDATE students SET user_id = ? WHERE id = ? AND user_id IS NULL AND ${chained}`).bind(userId, student!.id));
   // Linking through the invite is the guardian's opt-in; /quiet pauses it.
-  if (inv.role === "guardian") stmts.push(env.DB.prepare(`INSERT INTO student_guardians (school_id, student_id, guardian_id, relation, opted_in_at) SELECT ?, ?, ?, NULL, ? WHERE ${mine}`).bind(inv.schoolId, student!.id, userId, now, inv.id, now));
-  if (inv.role === "teacher" && inv.classId) stmts.push(env.DB.prepare(`INSERT INTO teacher_classes (school_id, teacher_id, class_id, subject) SELECT ?, ?, ?, NULL WHERE ${mine}`).bind(inv.schoolId, userId, inv.classId, inv.id, now));
+  if (inv.role === "guardian") stmts.push(env.DB.prepare(`INSERT INTO student_guardians (school_id, student_id, guardian_id, relation, opted_in_at) SELECT ?, ?, ?, NULL, ? WHERE ${chained} ON CONFLICT DO NOTHING`).bind(inv.schoolId, student!.id, userId, now));
+  if (inv.role === "teacher" && inv.classId) stmts.push(env.DB.prepare(`INSERT INTO teacher_classes (school_id, teacher_id, class_id, subject) SELECT ?, ?, ?, NULL WHERE ${chained}`).bind(inv.schoolId, userId, inv.classId));
   const res = await env.DB.batch(stmts);
   if (res[0]!.meta.changes !== 1) return reply("That code was just used. Ask for a new one.");
   e.schoolId = inv.schoolId; e.from.userId = userId;
@@ -254,7 +265,18 @@ async function onButton(env: Env, ctx: IntentCtx) {
   const won = r[0]!.meta.changes === 1 || !!(await env.DB.prepare(`SELECT 1 AS x FROM audit_events WHERE correlation_id = ? AND action = ? AND outcome = 'ok'`)
     .bind(ctx.envelope.correlationId, `proposal.${b.choice}`).first());
   if (!won) return;
-  if (p.workflowId) await env.PARSE_DOC.get(p.workflowId).then((w) => w.sendEvent({ type: "approval", payload: { decision: state, by: ctx.actor.userId } }));
+  if (p.workflowId) {
+    try {
+      await env.PARSE_DOC.get(p.workflowId).then((w) => w.sendEvent({ type: "approval", payload: { decision: state, by: ctx.actor.userId } }));
+    } catch {
+      // The workflow timed out or is gone: say so instead of leaving an approval nobody will carry out.
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE proposals SET state = 'failed' WHERE id = ? AND state = ?`).bind(p.id, state),
+        auditStmt(env, ctx.envelope, ctx.actor.userId, "proposal.expired", "failed", { proposalId: p.id })!,
+      ]);
+      return ctx.reply("This request expired before it was decided. Send the document again to start over.", { dm: ctx.envelope.chat.type === "group" });
+    }
+  }
   await ctx.reply(state === "approved" ? "Approved." : "Rejected.", { dm: ctx.envelope.chat.type === "group" });
 }
 

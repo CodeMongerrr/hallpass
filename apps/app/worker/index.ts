@@ -6,6 +6,7 @@ import { processInbound } from "./channels/inbound";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { reconcile } from "./jobs/reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
+import "./api/wire"; // Backend plugs its handlers and session into channels/deps
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
 // Owners: api/ = Backend, channels/ + jobs/ + live/ = Distributed Systems, AI calls via @hallpass/ai.

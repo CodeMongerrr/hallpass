@@ -82,6 +82,15 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
   const schools = (await env.DB.prepare(`SELECT id, timezone FROM schools ${onlySchool ? "WHERE id = ?" : ""}`).bind(...(onlySchool ? [onlySchool] : [])).all<School>()).results;
   const correlationId = `sweep:${new Date(now).toISOString()}`;
   for (const s of schools) {
+    // One school's bad timezone or policy must not stop reminders for the others.
+    try { await sweepSchool(env, s, now, correlationId, out); }
+    catch (err) { console.error(JSON.stringify({ at: "reminders.sweep", schoolId: s.id, error: (err as Error)?.name, message: String((err as Error)?.message).slice(0, 200) })); }
+  }
+  return out;
+}
+
+async function sweepSchool(env: Env, s: School, now: number, correlationId: string, out: SweepResult) {
+  {
     const pol = await policyFor(env, s.id);
     const quiet = quietUntil(now, s.timezone, pol.quietStart, pol.quietEnd);
     const items = (await env.DB.prepare(
@@ -89,10 +98,10 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
               a.class_id AS classId, c.name AS className, a.created_by AS teacherId, st.name AS studentName
        FROM work_items w JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id
        JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id JOIN students st ON st.id = w.student_id AND st.school_id = w.school_id
-       WHERE w.school_id = ? AND a.state = 'published' AND a.due_at BETWEEN ? AND ?`,
+       WHERE w.school_id = ? AND a.state = 'published' AND (a.due_at BETWEEN ? AND ? OR w.state = 'blocked')`,
     ).bind(s.id, now - 14 * 24 * H, now + pol.ladder.firstNudgeH * H).all<Item>()).results;
 
-    const teacherDigest = new Map<string, Item[]>(); // assignment -> overdue students
+    const teacherDigest = new Map<string, { it: Item; rule: string; slot: string }[]>(); // assignment -> overdue students
     for (const it of items) {
       const slot = new Date(it.dueAt).toISOString(); // a new due date re-arms the ladder
       for (const d of decide(it.state, it.dueAt, it.lastActivityAt, now, pol.ladder)) {
@@ -101,7 +110,9 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
         let decision: string = d.decision;
         let outboxId: string | null = null;
         if (d.audience === "teacher") {
-          (teacherDigest.get(it.assignmentId) ?? teacherDigest.set(it.assignmentId, []).get(it.assignmentId)!).push(it);
+          // Recorded after the digest is queued (below), so the row says what really happened.
+          (teacherDigest.get(it.assignmentId) ?? teacherDigest.set(it.assignmentId, []).get(it.assignmentId)!).push({ it, rule: d.rule, slot });
+          continue;
         } else if (d.audience) {
           const to = d.audience === "student" ? await studentChat(env, it, s.id) : pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
           if (!to.length) decision = "skip_optout"; // guardian not opted in, or nobody linked on Telegram
@@ -116,21 +127,25 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
         await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
           .bind(crypto.randomUUID(), s.id, it.id, d.rule, slot, decision, pol.version, outboxId, now).run();
         out.decisions++;
-        if (outboxId || d.audience === "teacher") out.sent++; else out.skipped++;
+        if (outboxId) out.sent++; else out.skipped++;
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
-      const first = list[0]!;
+      const first = list[0]!.it;
       const chatId = await telegramChat(env, first.teacherId, s.id);
-      if (!chatId) continue;
-      const names = list.map((x) => `- ${x.studentName}${x.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
-      await enqueue(env, {
-        idemKey: `digest:${assignmentId}:${list.map((x) => x.id).sort().join(",")}`, schoolId: s.id, correlationId, chatId, notBefore: quiet ?? undefined,
+      const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
+      const outboxId = chatId ? await enqueue(env, {
+        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId, chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
-      });
+      }) : null;
+      for (const x of list) {
+        await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+          .bind(crypto.randomUUID(), s.id, x.it.id, x.rule, x.slot, outboxId ? "send" : "skip_optout", pol.version, outboxId, now).run();
+        out.decisions++;
+        if (outboxId) out.sent++; else out.skipped++;
+      }
     }
   }
-  return out;
 }
 
 async function studentChat(env: Env, it: Item, schoolId: string) {
@@ -161,7 +176,7 @@ function message(rule: string, it: Item, when: string) {
 export async function morningBriefing(env: Env, now = Date.now(), force = false, onlySchool?: string) {
   let sent = 0;
   const schools = (await env.DB.prepare(`SELECT id, timezone FROM schools ${onlySchool ? "WHERE id = ?" : ""}`).bind(...(onlySchool ? [onlySchool] : [])).all<School>()).results;
-  for (const s of schools) {
+  for (const s of schools) try {
     const c = localClock(now, s.timezone);
     if (!force && (c.minutes < 450 || c.minutes >= 465)) continue;
     const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel_user_id AS chatId FROM users u JOIN channel_identities ci ON ci.user_id = u.id AND ci.channel = 'telegram'
@@ -185,7 +200,7 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
       await enqueue(env, { idemKey: `brief:${t.id}:${c.date}`, schoolId: s.id, correlationId: `brief:${c.date}`, chatId: t.chatId, payload: { kind: "text", text: lines.join("\n\n") } });
       sent++;
     }
-  }
+  } catch (err) { console.error(JSON.stringify({ at: "reminders.briefing", schoolId: s.id, error: (err as Error)?.name })); }
   return { sent };
 }
 

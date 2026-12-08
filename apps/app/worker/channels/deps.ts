@@ -2,6 +2,7 @@
 // so the pipeline runs end to end before the AI harness and Backend handlers land.
 // Wiring: Backend and AI set these from their own modules, imported once in worker/index.ts.
 import type { Actor, Envelope } from "@hallpass/core";
+import type { IntentResult } from "@hallpass/core";
 import { createHarness, d1RunSink, type Classification, type ClassifyContext } from "@hallpass/ai";
 import { db } from "@hallpass/db";
 
@@ -21,8 +22,8 @@ export const deps = {
   classify: (env: Env, e: Envelope, ctx: ClassifyContext): Promise<Classification> =>
     createHarness(env, { sink: d1RunSink(db(env.DB)) }).classify(e, ctx),
 
-  // Backend seat: act on one classified intent. Default: say what we can do.
-  handle: async (ctx: IntentCtx, _c: Classification): Promise<void> => {
+  // Backend seat: act on one classified intent. `c` carries the clarify question and warnings when there are any.
+  handle: async (ctx: IntentCtx, _r: IntentResult, _c?: Classification): Promise<void> => {
     if (ctx.envelope.chat.type === "private") await ctx.reply("I didn't catch that. Try /mywork, /stuck or /submit.");
   },
 

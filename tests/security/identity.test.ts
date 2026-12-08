@@ -170,3 +170,49 @@ describe("prompt injection", () => {
     expect(h.sql(`SELECT state FROM proposals WHERE id = 'pX'`)[0].state).toBe("pending");
   });
 });
+
+describe("review fixes", () => {
+  it("a slower twin that lost its lease cannot overwrite the finished result", async () => {
+    let release!: () => void;
+    deps.handle = () => new Promise<void>((r) => { release = r; });
+    await telegramWebhook(post(msgUpdate({ from: 501, chat: -1001, text: "slow", id: 3131 })), h.env);
+    const id = h.inbound[0]!.body.inboundId;
+    const slow = processInbound(h.env, id);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    h.sql(`UPDATE inbound_messages SET locked_until = 1 WHERE id = ?`, id); // lease ran out
+    deps.handle = async () => {};
+    expect(await processInbound(h.env, id)).toBe("done");
+    release(); await slow;
+    expect(h.sql(`SELECT status FROM inbound_messages WHERE id = ?`, id)[0].status).toBe("done");
+  });
+
+  it("commands addressed to another bot are not ours", async () => {
+    await deliver(msgUpdate({ from: 502, chat: -1013, text: "/link@otherbot JOINA" }));
+    expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBe(0);
+  });
+
+  it("stored /start text never keeps the code", async () => {
+    await deliver(msgUpdate({ from: 705, chat: 705, text: "/start SECRET9" }));
+    expect(JSON.parse(h.sql(`SELECT envelope FROM inbound_messages`)[0].envelope).text).toBe("/start ***"); // prefix kept: it is what the attempt counter counts
+    await deliver(msgUpdate({ from: 501, chat: 501, text: "/start SECRET9" }));
+    expect(h.sql(`SELECT json_extract(envelope, '$.text') AS t FROM inbound_messages WHERE json_extract(envelope, '$.from.channelUserId') = '501'`)[0].t).toBe("/start ***");
+  });
+
+  it("a guardian already linked for one child can accept an invite for a second", async () => {
+    h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('gA', 'schA', 'guardian', 'P', 'en', 0)`);
+    h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '808', 'gA', 'schA', 0)`);
+    h.sql(`INSERT INTO students (id, school_id, class_id, name, roster_key) VALUES ('stuA6', 'schA', 'clsA', 'Ishan', 'ishan')`);
+    h.sql(`INSERT INTO invites (id, school_id, role, code_hash, student_id, expires_at) VALUES ('i6', 'schA', 'guardian', ?, 'stuA6', ?)`, hash("KID2AB"), Date.now() + 3_600_000);
+    await deliver(msgUpdate({ from: 808, chat: 808, text: "/start KID2AB" }));
+    expect(h.sql(`SELECT guardian_id FROM student_guardians WHERE student_id = 'stuA6'`)).toEqual([{ guardian_id: "gA" }]);
+  });
+
+  it("a late tap on an expired request is told so, not silently approved", async () => {
+    h.sql(`INSERT INTO proposals (id, school_id, correlation_id, source, source_id, intent, payload, ambiguities, state, requested_by, workflow_id, created_at)
+      VALUES ('pOld', 'schA', 'c', 'document', 'd', 'create_assignment', '{"classId":"clsA"}', '[]', 'pending', 'tchA', 'gone', 0)`);
+    (h.env as any).PARSE_DOC.get = async () => { throw new Error("instance not found"); };
+    await deliver({ update_id: 7100, callback_query: { id: "q9", from: { id: 502, is_bot: false, first_name: "T" }, data: "p:pOld:approve", message: { message_id: 3, chat: { id: 502, type: "private" } } } });
+    expect(h.sql(`SELECT state FROM proposals WHERE id = 'pOld'`)[0].state).toBe("failed");
+    expect(outboxRows().at(-1)!.payload.text).toMatch(/expired/);
+  });
+});

@@ -18,7 +18,22 @@ export async function reconcile(env: Env, now = Date.now()) {
     `SELECT id FROM outbox WHERE status = 'pending' AND attempts < ? AND (locked_until IS NULL OR locked_until < ?)
        AND COALESCE(not_before, created_at) < ? ORDER BY created_at LIMIT ?`,
   ).bind(MAX_SEND_ATTEMPTS, now, now - GRACE_MS, BATCH).all<{ id: string }>()).results;
+  // Out of attempts but stuck (a crash on the last try leaves a lease that redeliveries skip): park as dead so
+  // it shows on the dashboard, with an audit row for failed sends. Dead inbound rows keep ids only.
+  const deadIn = await env.DB.prepare(
+    `UPDATE inbound_messages SET status = 'dead', error = COALESCE(error, 'stuck'), locked_until = NULL,
+       envelope = json_remove(envelope, '$.text', '$.from.displayName')
+     WHERE attempts >= ? AND status IN ('received', 'processing', 'failed') AND (locked_until IS NULL OR locked_until < ?)`,
+  ).bind(MAX_INBOUND_ATTEMPTS, now).run();
+  const deadOut = (await env.DB.prepare(
+    `UPDATE outbox SET status = 'dead', error = COALESCE(error, 'stuck'), locked_until = NULL
+     WHERE attempts >= ? AND status = 'pending' AND (locked_until IS NULL OR locked_until < ?) RETURNING id, school_id, correlation_id`,
+  ).bind(MAX_SEND_ATTEMPTS, now).all<{ id: string; school_id: string | null; correlation_id: string }>()).results;
+  const audits = deadOut.filter((r) => r.school_id).map((r) => env.DB.prepare(
+    `INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'send_failure', 'outbox', ?, 'failed', '{"error":"stuck"}', ?)`,
+  ).bind(crypto.randomUUID(), r.school_id, r.correlation_id, r.id, now));
+  if (audits.length) await env.DB.batch(audits);
   if (inbound.length) await env.INBOUND.sendBatch(inbound.map((r) => ({ body: { inboundId: r.id } })));
   if (outbox.length) await env.OUTBOX.sendBatch(outbox.map((r) => ({ body: { outboxId: r.id } })));
-  return { inbound: inbound.length, outbox: outbox.length };
+  return { inbound: inbound.length, outbox: outbox.length, dead: deadIn.meta.changes + deadOut.length };
 }

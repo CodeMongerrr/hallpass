@@ -30,7 +30,7 @@ const chatType = (c: TgChat) => (c.type === "private" ? "private" : "group") as 
 export const buttonData = (proposalId: string, choice: string) => `p:${proposalId}:${choice}`;
 
 export class Telegram implements ChannelAdapter {
-  constructor(private token: string, private secret: string, private fetcher: typeof fetch = (...a) => fetch(...a)) {}
+  constructor(private token: string, private secret: string, private fetcher: typeof fetch = (...a) => fetch(...a), private username = "") {}
 
   async verify(req: Request) {
     const got = req.headers.get("X-Telegram-Bot-Api-Secret-Token");
@@ -107,6 +107,9 @@ export class Telegram implements ChannelAdapter {
     } else if (msg.location) {
       kind = "location"; location = { lat: msg.location.latitude, lng: msg.location.longitude, live: !!msg.location.live_period };
     } else if (typeof msg.text === "string" && msg.entities?.[0]?.type === "bot_command" && msg.entities[0].offset === 0) {
+      // "/link@otherbot X" in a shared group is for the other bot.
+      const at = /^\/\w+@(\w+)/.exec(msg.text)?.[1];
+      if (at && at.toLowerCase() !== this.username.toLowerCase()) return null;
       kind = "command";
     } else if (typeof msg.text !== "string") {
       return null; // stickers, polls, service messages

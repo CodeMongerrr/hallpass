@@ -35,7 +35,14 @@ export class ParseDocument extends WorkflowEntrypoint<Env, ParseParams> {
     });
 
     // The inbound consumer (button) or the review API sends this event after authorizing the approver.
-    const ev = await step.waitForEvent<Approval>("approval", { type: "approval", timeout: "7 days" });
+    let ev: { payload: Approval };
+    try {
+      ev = await step.waitForEvent<Approval>("approval", { type: "approval", timeout: "7 days" });
+    } catch {
+      // Nobody decided in time. Close it, so a late tap is told it expired instead of approving into the void.
+      await step.do("expire", () => this.env.DB.prepare(`UPDATE proposals SET state = 'failed' WHERE id = ? AND state IN ('pending', 'needs_clarification')`).bind(proposalId).run().then(() => undefined));
+      return { proposalId, state: "expired" };
+    }
     if (ev.payload.decision !== "approved") return { proposalId, state: "rejected" };
 
     await step.do("commit", async () => {

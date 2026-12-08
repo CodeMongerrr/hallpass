@@ -41,7 +41,7 @@ describe("outbox", () => {
     await deliver(h.env, m as any);
     expect(m.retried).toEqual({ delaySeconds: 17 });
     expect(row(id)).toMatchObject({ status: "pending", error: "429 Too Many Requests" });
-    expect(await reconcile(h.env, Date.now() + 5_000)).toEqual({ inbound: 0, outbox: 0 }); // reconciler leaves backoff alone
+    expect(await reconcile(h.env, Date.now() + 5_000)).toMatchObject({ inbound: 0, outbox: 0 }); // reconciler leaves backoff alone
   });
 
   it("403 (blocked the bot) fails for good, is audited, and is not retried", async () => {
@@ -87,5 +87,18 @@ describe("outbox", () => {
     const id = await enqueue(h.env, { idemKey: "pii", schoolId: "schA", correlationId: "c", chatId: "1", payload: { kind: "text", text: "Riya's phone 98450 12345" } });
     await deliver(h.env, queueMsg({ outboxId: id }) as any);
     expect(row(id).error).toBe("400 Bad Request: chat not found");
+  });
+});
+
+describe("reconciler", () => {
+  it("parks rows that ran out of attempts while stuck, instead of leaving them forever", async () => {
+    const id = await put("stuck");
+    h.sql(`UPDATE outbox SET attempts = ?, locked_until = ? WHERE id = ?`, MAX_SEND_ATTEMPTS, Date.now() - 1, id);
+    h.sql(`INSERT INTO inbound_messages (id, channel, provider_message_id, correlation_id, envelope, status, attempts, locked_until, received_at)
+      VALUES ('in1', 'telegram', 'x:1', 'c', '{"text":"secret","from":{"channelUserId":"1","displayName":"Riya"}}', 'processing', 5, ?, 0)`, Date.now() - 1);
+    expect(await reconcile(h.env)).toMatchObject({ dead: 2 });
+    expect(row(id).status).toBe("dead");
+    expect(JSON.parse(h.sql(`SELECT envelope FROM inbound_messages WHERE id = 'in1'`)[0].envelope)).toEqual({ from: { channelUserId: "1" } });
+    expect(h.sql(`SELECT action FROM audit_events`)).toEqual([{ action: "send_failure" }]);
   });
 });

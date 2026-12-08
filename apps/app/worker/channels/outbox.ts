@@ -9,7 +9,7 @@ export type OutPayload =
 
 export type OutboxMsg = { outboxId: string };
 
-export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET);
+export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET, undefined, env.TELEGRAM_BOT_USERNAME);
 
 const MAX_DELAY_S = 43_200; // Queues cap delaySeconds at 12 h; longer waits re-queue on arrival
 const LEASE_MS = 30_000;

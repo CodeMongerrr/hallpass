@@ -60,6 +60,17 @@ Identity, school and class are resolved only from stored links: `channel_identit
 - **F7, single resend window.** Documented in T4. Bots cannot read back what they already sent, so there is no way to check
   before resending; this stays a known limit.
 
+## Fixed after review (2026-12-08)
+
+- A consumer that outlived its lease could overwrite the twin that finished: finishing writes now check the lease is still theirs; lease 5 min.
+- Rows that ran out of attempts while stuck were skipped forever: the reconciler parks them as `dead` (with `send_failure` audit for sends).
+- A late tap on an expired approval flipped the proposal to `approved` with no workflow left: the workflow expires it on timeout, and the button path marks it `failed` and tells the teacher.
+- The teacher's overdue digest decision was written before the digest was queued: now queued first, `skip_optout` when the teacher has no Telegram.
+- One school's bad timezone stopped reminders for every school: each school runs in its own try; blocked items are escalated whatever their due date.
+- `/link@otherbot` in a shared group was taken as ours; `/start` codes were stored in plain text; dead rows and member events kept names: all fixed.
+- A guardian linked for one child could not accept a second child's invite: now adds the link.
+- Invite race: link writes chain on `changes() = 1` from the claim instead of a timestamp.
+
 ## How to attack it yourself
 
 ```bash
