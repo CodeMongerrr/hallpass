@@ -1,0 +1,109 @@
+# AI harness: contract for the Worker side
+
+Owner: AI engineer. Code in `packages/ai/src`, evals in `evals/`. The model proposes; `can()` and the
+approval flow decide. Nothing from a model reaches state without schema validation.
+
+## Setup
+
+```ts
+import { createHarness, d1RunSink } from "@hallpass/ai";
+import { db } from "@hallpass/db";
+const h = createHarness(env, { sink: d1RunSink(db(env.DB)) });
+```
+
+| Env | Needed | Notes |
+|---|---|---|
+| `OPENROUTER_API_KEY` | yes | Without it: intents route on keyword rules and always ask; other tasks throw `ModelNotConfigured`. |
+| `MODEL_FAST`, `MODEL_SMART` | yes | `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5` |
+| `MODEL_FALLBACK` | no | Default `google/gemini-3.5-flash-lite` |
+| `AI_GATEWAY_URL` | no | `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter`. Direct OpenRouter is the last fallback. |
+| `AI_GATEWAY_TOKEN` | no | Only for an authenticated gateway. |
+| `AI`, `VECTORS` | bindings | `VECTORS` may be absent in local dev (see Policy Q&A). |
+
+## AI Gateway settings
+
+Logging is **off**: student messages must not sit in a third-party log; `ai_runs` is our record.
+- In the dashboard: Logs → collect logs **off**. Keep analytics, caching, rate limiting and the spend limit on.
+- The client also sends `cf-aig-collect-log: false` on every gateway request, so a dashboard change cannot turn
+  prompt logging back on by accident.
+
+## Calls
+
+| Call | Returns |
+|---|---|
+| `h.classify(envelope, { role, openAssignments: [{id, title, topicId?}], classLabel?, now?, timezone?, promptVersion? })` | `Classification` |
+| `h.classifyVoice(envelope, audioBytes, ctx)` | `Classification & { transcript }` (Whisper, then classify) |
+| `h.extract(file, "brief" \| "policy" \| "timetable", { now, timezone?, knownClasses, actorClasses? }, meta)` | `{ kind, fields, ambiguities, injection, promptVersion, model, runId, text }` |
+| `h.parseRoster(csv, knownClasses, meta)` and `matchRoster(rows, existing)` | rows + issues; matches `exact` / `near` / `new` (near is never merged) |
+| `h.indexDocument({ schoolId, docId, kind, text }, { correlationId })` | `{ chunks, truncated, status: "indexed" \| "not_indexed" }` |
+| `h.answerPolicy(question, { schoolId, correlationId, promptVersion? })` | `{ found, status: "answered" \| "not_found" \| "not_indexed", answer, quote?, docId?, chunkId?, promptVersion }` |
+| `h.generate(kind, input, meta)` | `{ text, grounded, unsupported, promptVersion, model }` for `morning_briefing`, `parent_digest`, `stuck_followup`, `why_summary`, `cover_plan` |
+
+`meta` is `{ correlationId, schoolId?, promptVersion? }`.
+
+### Classification
+
+```ts
+{ result: IntentResult, alternatives, decision: "act" | "clarify",
+  clarify?: { question, options: [{ intent, label }] },
+  warnings: ("private_in_group" | "role_mismatch" | "possible_unsafe" | "possible_injection" | "model_not_configured")[],
+  promptVersion, model, runId? }
+```
+
+- `decision` is made in code: below `MIN_CONFIDENCE`, a second choice within 0.1, a keyword-rules answer, or a
+  `role_mismatch` all give `clarify`. A model `unsafe` always acts; a rules `unsafe` asks and adds `possible_unsafe`.
+- `clarify.options` only lists intents the sender's role can make, plus "Something else". Send as inline buttons.
+- `private_in_group`: personal content in a class group. Move it to DM.
+- `possible_unsafe` / `possible_injection`: not acted on as unsafe, but show it to a teacher or admin.
+- `model_not_configured`: the key is missing or rejected and routing fell back to rules. Alert the admin.
+- Store `result.rationale`, `promptVersion` and `runId` with the proposal. `can()` still decides permission.
+
+### Extraction
+
+Every field is `{ value, confidence, sourceQuote }`. `ambiguities[]` is `{ field, reason, question, quote? }`, with
+reason one of `missing`, `low_confidence`, `quote_not_found`, `unknown_class`, `not_your_class`, `past_date`,
+`bad_date`, `bad_value`, `injection`, `truncated`. Store them as the proposal's `ambiguities`; the review screen
+asks each question and highlights `quote`. `injection[]` marks instruction-like text for the reviewer.
+
+## Errors
+
+| Error | When | Worker does |
+|---|---|---|
+| `UpstreamError` (502, retryable) | Model or Workers AI still failing after timeout, jittered retry, fallback model and direct path | `msg.retry()`; after the last retry the proposal goes to `failed` with a `model_failure` audit event |
+| `ModelNotConfigured` (503, not retryable) | No key, key rejected (401) or out of credit (402) | Mark `failed` at once with `model_failure`; tell the admin |
+| `ValidationError` (400, not retryable) | Unreadable file (toMarkdown error), or the provider refused the request (403) | Mark `failed`; reply "I couldn't read that file, could you send it as PDF?" or a plain refusal |
+
+`ModelNotConfigured` lives in `packages/ai` for now; it extends the core `AppError`, so `toProblem` and
+`isRetryable` already handle it.
+
+Every model and Workers AI attempt writes one `ai_runs` row (task, model, prompt version, tokens, cost, latency,
+ok, error kind). No message text, names or response bodies are stored or logged.
+
+## Policy Q&A and Vectorize
+
+Vectorize does not run in local dev. Without the `VECTORS` binding (or if a query fails), `answerPolicy` returns
+`status: "not_indexed"` with a plain reply instead of throwing, and `indexDocument` returns `status: "not_indexed"`.
+
+On first deploy:
+
+```bash
+wrangler vectorize create hallpass-docs --dimensions=1024 --metric=cosine
+wrangler vectorize create-metadata-index hallpass-docs --property-name=schoolId --type=string
+```
+
+Embeddings are `@cf/baai/bge-m3` (1024 dims, multilingual). Every query is filtered by `schoolId`, and results
+from another school are dropped again in code. Chunk ids are `docId:0..N-1`, capped at 500 (`truncated: true`
+when a document is longer; show that to the uploader). Re-indexing deletes the old trailing chunks.
+
+## Prompt versions
+
+Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`; default `v2`). A school's `prompt_version`
+setting picks one; unknown values fall back to the default. Wording changes go in a new file, never an edit.
+
+## Evals
+
+- `pnpm eval`: offline (keyword rules and fixtures). It also runs inside `pnpm test`. It checks the pipeline,
+  not model quality.
+- `pnpm eval --real [--prompt=v1]`: OpenRouter, about $0.09 a run. Results go to `evals/results/`.
+- Golden sets: `evals/intents.jsonl` (67 messages: English, Hinglish, Hindi, unsafe, out of scope, wrong
+  context) and `evals/briefs.json` (9 briefs with missing, ambiguous and injected fields).

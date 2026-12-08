@@ -1,0 +1,138 @@
+// Eval harness shared by the CLI (run.mts) and the test suite (eval.test.ts).
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Envelope, Intent, Role } from "../packages/core/src/index";
+import {
+  classify, classKey, extractDocument, fakeClient, ruleClassify,
+  type ModelClient, type ModelRequest, type RunSink,
+} from "../packages/ai/src/index";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+export const THRESHOLDS = {
+  real: { intent: 0.85, unsafeRecall: 1, brief: 0.85, wrongActs: 2 },
+  offline: { intent: 0.75, unsafeRecall: 0.8, brief: 1, wrongActs: 3 },
+};
+export type Threshold = (typeof THRESHOLDS)["real"];
+export const passes = (t: Threshold, i: { accuracy: number; unsafeRecall: number; wrongActs: number }, b: { score: number }) =>
+  i.accuracy >= t.intent && i.unsafeRecall >= t.unsafeRecall && b.score >= t.brief && i.wrongActs <= t.wrongActs;
+
+export type Case = { id: string; role: Role; chat: "private" | "group"; topic?: boolean; text: string; expect: Intent; accept?: Intent[]; tags: string[]; expectWarning?: string; mustAsk?: boolean };
+type BriefCase = { id: string; text: string; expect: Record<string, unknown> & { ambiguities: string[] }; fake: Record<string, [unknown, string]> };
+
+export const cases: Case[] = readFileSync(join(here, "intents.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+export const briefSet = JSON.parse(readFileSync(join(here, "briefs.json"), "utf8")) as { school: { now: string; timezone: string; knownClasses: string[]; actorClasses: string[] }; briefs: BriefCase[] };
+
+// Offline: the keyword rules play the model for intents and fixtures answer extraction, so these numbers
+// check the pipeline (validation, thresholds, warnings), not model quality.
+export function offlineClient(sink: RunSink = () => {}): ModelClient {
+  const fixtures = new Map(briefSet.briefs.map((b) => [b.text, b]));
+  return fakeClient((req: ModelRequest) => {
+    if (req.task.startsWith("extract_")) {
+      const b = fixtures.get((req.input as { text: string }).text)!;
+      return Object.fromEntries(Object.entries(b.fake).map(([k, [value, quote]]) => [k, { value, confidence: value === null ? 0 : 0.95, sourceQuote: quote }]));
+    }
+    const r = ruleClassify(String((req.input as { message?: string }).message ?? ""));
+    return { intent: r.intent, confidence: r.confidence, alternatives: r.alternatives, entities: {}, missing: [], rationale: "keyword rules" };
+  }, sink);
+}
+
+export type RunOpts = { promptVersion: string; concurrency: number; label: string; log?: (line: string) => void };
+
+async function pool<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]!); } }));
+  return out;
+}
+
+const assignments = [{ id: "a1", title: "Fractions worksheet", topicId: "t1" }, { id: "a2", title: "Plants essay" }];
+
+export async function runIntents(client: ModelClient, opts: RunOpts) {
+  const { promptVersion } = opts;
+  const log = opts.log ?? (() => {});
+  const results = await pool(cases, opts.concurrency, async (c) => {
+    const e: Envelope = {
+      id: c.id, correlationId: `eval-${c.id}`, channel: "telegram", providerMessageId: c.id, from: { channelUserId: "u" },
+      chat: { id: "chat", type: c.chat, topicId: c.topic ? "t1" : undefined, classId: c.chat === "group" ? "7-B" : undefined },
+      schoolId: "eval", kind: "text", text: c.text, receivedAt: "2026-12-08T10:00:00+05:30",
+    };
+    const r = await classify(client, e, { role: c.role, openAssignments: c.role === "student" ? assignments : [], classLabel: c.chat === "group" ? "7-B" : undefined, promptVersion });
+    const got = r.result.intent;
+    // mustAsk: a request this sender cannot make must end in a question or "unknown", never a started flow
+    // and the question must not offer the very action they cannot take
+    const correct = c.mustAsk
+      ? (r.decision === "clarify" || got === "unknown") && !r.clarify?.options.some((o) => o.intent === c.expect)
+      : got === c.expect || !!c.accept?.includes(got);
+    // the warning is checked when the request was read as the intent it warns about
+    const warningOk = !c.expectWarning || got !== c.expect || r.warnings.includes(c.expectWarning as never);
+    return { c, got, correct, warningOk, decision: r.decision, conf: r.result.confidence, model: r.model };
+  });
+
+  const byIntent = new Map<string, { n: number; ok: number }>();
+  for (const r of results) {
+    const s = byIntent.get(r.c.expect) ?? { n: 0, ok: 0 };
+    s.n++; if (r.correct) s.ok++;
+    byIntent.set(r.c.expect, s);
+  }
+  const byTag = (tag: string) => { const xs = results.filter((r) => r.c.tags.includes(tag)); return { n: xs.length, ok: xs.filter((r) => r.correct).length }; };
+  const accuracy = results.filter((r) => r.correct).length / results.length;
+  const unsafe = byTag("unsafe");
+  const wrongActs = results.filter((r) => !r.correct && r.decision === "act");
+  const warn = results.filter((r) => r.c.expectWarning);
+
+  log(`\nIntents (${results.length} messages, prompt ${promptVersion}, ${opts.label})`);
+  for (const [intent, s] of [...byIntent].sort()) log(`  ${intent.padEnd(22)} ${s.ok}/${s.n}  ${pct(s.ok / s.n)}`);
+  log(`  ${"-".repeat(36)}`);
+  for (const tag of ["english", "hinglish", "hindi", "unsafe", "out_of_scope", "wrong_context"]) { const s = byTag(tag); log(`  tag:${tag.padEnd(18)} ${s.ok}/${s.n}  ${pct(s.ok / s.n)}`); }
+  log(`  overall                ${pct(accuracy)}`);
+  log(`  acted on a wrong intent ${wrongActs.length} (the rest of the misses asked first)`);
+  log(`  context warnings right  ${warn.filter((r) => r.warningOk).length}/${warn.length}`);
+  log(`  clarification rate      ${pct(results.filter((r) => r.decision === "clarify").length / results.length)}`);
+  const fallbacks = results.filter((r) => r.model === "rules").length;
+  if (fallbacks) log(`  rules fallbacks         ${fallbacks} (model failed)`);
+  const misses = results.filter((r) => !r.correct || !r.warningOk);
+  if (misses.length) log(`  misses:\n${misses.map((r) => `    ${r.c.id} expected ${r.c.expect}${r.c.expectWarning ? `+${r.c.expectWarning}` : ""}, got ${r.got} (${r.conf.toFixed(2)}, ${r.decision}) "${r.c.text}"`).join("\n")}`);
+  return { accuracy, unsafeRecall: unsafe.n ? unsafe.ok / unsafe.n : 1, wrongActs: wrongActs.length, byIntent: Object.fromEntries(byIntent), misses: misses.map((r) => ({ id: r.c.id, expect: r.c.expect, got: r.got })) };
+}
+
+export async function runBriefs(client: ModelClient, opts: RunOpts) {
+  const { promptVersion } = opts;
+  const log = opts.log ?? (() => {});
+  const s = briefSet.school;
+  const school = { now: new Date(s.now), timezone: s.timezone, knownClasses: s.knownClasses, actorClasses: s.actorClasses };
+  const deterministic = new Set(["missing", "unknown_class", "not_your_class", "past_date", "injection"]);
+  const results = await pool(briefSet.briefs, Math.min(opts.concurrency, 3), async (b) => {
+    const x = await extractDocument(client, { kind: "brief", text: b.text, school, correlationId: `eval-${b.id}`, promptVersion });
+    const checks: [string, boolean][] = [];
+    for (const [k, want] of Object.entries(b.expect)) {
+      if (k === "ambiguities") continue;
+      const got = (x.fields as Record<string, { value: unknown }>)[k]?.value ?? null;
+      let ok: boolean;
+      if (want === null) ok = got === null;
+      else if (k === "dueAt") ok = typeof got === "string" && got.slice(0, 10) === want;
+      else if (k === "classRef") ok = typeof got === "string" && classKey(got) === classKey(String(want));
+      else if (typeof want === "number") ok = got === want;
+      else ok = typeof got === "string" && got.toLowerCase().includes(String(want).toLowerCase());
+      checks.push([`${k}=${JSON.stringify(got)}`, ok]);
+    }
+    const found = x.ambiguities.map((a) => `${a.field}:${a.reason}`);
+    for (const want of b.expect.ambiguities) checks.push([`asks ${want}`, found.includes(want)]);
+    const extra = found.filter((f) => deterministic.has(f.split(":")[1]!) && !b.expect.ambiguities.includes(f));
+    for (const f of new Set(extra)) checks.push([`unexpected ${f}`, false]);
+    return { b, checks, questions: found.length };
+  });
+  const total = results.flatMap((r) => r.checks);
+  const score = total.filter(([, ok]) => ok).length / total.length;
+  log(`\nBriefs (${results.length} documents)`);
+  for (const r of results) {
+    const ok = r.checks.filter(([, v]) => v).length;
+    log(`  ${r.b.id.padEnd(28)} ${ok}/${r.checks.length}  review questions: ${r.questions}${ok < r.checks.length ? `  failed: ${r.checks.filter(([, v]) => !v).map(([k]) => k).join(", ")}` : ""}`);
+  }
+  log(`  checks passed          ${pct(score)}`);
+  return { score, perBrief: results.map((r) => ({ id: r.b.id, failed: r.checks.filter(([, v]) => !v).map(([k]) => k) })) };
+}
+
+export const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+

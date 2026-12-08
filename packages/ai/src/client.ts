@@ -1,7 +1,7 @@
 // Model client: OpenRouter's OpenAI-compatible chat API, optionally through Cloudflare AI Gateway.
 // Every attempt (first try, retry, fallback) writes one ai_runs row through the RunSink.
 import { z } from "zod";
-import { UpstreamError } from "@hallpass/core";
+import { AppError, UpstreamError, ValidationError } from "@hallpass/core";
 import { aiRuns } from "@hallpass/db/schema";
 import type { DB } from "@hallpass/db";
 
@@ -41,12 +41,20 @@ export const DEFAULT_MODELS = { fast: "anthropic/claude-haiku-5.5", smart: "anth
 
 // transport: timeout, network, 408, 429, 5xx -> retry the plan in order.
 // model: this model cannot serve the request (400, 402, 404, truncated output) -> skip to a different model.
-// client: auth and other 4xx -> stop (a gateway 401/403/404 first tries direct OpenRouter).
+// client: auth, credits, refusals and other 4xx -> stop (a gateway 401/403/404 first tries direct OpenRouter);
+// 401/402 end as ModelNotConfigured and 403 (e.g. moderation) as ValidationError, neither retried by queues.
 // schema: output did not validate -> one repair attempt on the same route, then stop.
 export class ModelError extends Error {
   constructor(message: string, readonly kind: "transport" | "model" | "client" | "schema", readonly status?: number) {
     super(message);
   }
+}
+
+// A missing or rejected key is a setup problem: retrying will not fix it, so queue consumers mark it
+// failed at once instead of burning retries.
+export class ModelNotConfigured extends AppError {
+  readonly status = 503;
+  readonly code = "model_not_configured";
 }
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
@@ -75,7 +83,11 @@ export function openRouterClient(
       body.response_format = { type: "json_schema", json_schema: { name: req.task, schema: z.toJSONSchema(req.schema, { io: "input", unrepresentable: "any" }) } };
     }
     const headers: Record<string, string> = { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "Hallpass" };
-    if (base === gateway && env.AI_GATEWAY_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.AI_GATEWAY_TOKEN}`;
+    if (base === gateway) {
+      if (env.AI_GATEWAY_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.AI_GATEWAY_TOKEN}`;
+      // Student messages never sit in the gateway's log; ai_runs is the record. Also set off in the gateway settings.
+      headers["cf-aig-collect-log"] = "false";
+    }
     let res: Response;
     try {
       res = await doFetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
@@ -85,7 +97,7 @@ export function openRouterClient(
     // status only: provider error bodies can echo the prompt, and ai_runs keeps metadata only
     if (!res.ok) {
       const st = res.status;
-      throw new ModelError(`http_${st}`, st === 408 || st === 429 || st >= 500 ? "transport" : st === 400 || st === 402 || st === 404 ? "model" : "client", st);
+      throw new ModelError(`http_${st}`, st === 408 || st === 429 || st >= 500 ? "transport" : st === 400 || st === 404 ? "model" : "client", st);
     }
     let json: { choices?: { message?: { content?: string }; finish_reason?: string }[]; usage?: Usage };
     try {
@@ -131,6 +143,8 @@ export function openRouterClient(
           if (err.kind === "client") {
             const direct = plan.findIndex((p) => p.base === DIRECT);
             if (url === gateway && [401, 403, 404].includes(err.status ?? 0) && direct > i) { i = direct; repair = undefined; continue; }
+            if (err.status === 401 || err.status === 402) throw new ModelNotConfigured(`model key rejected or out of credit: ${req.task}`, { task: req.task, correlationId: req.correlationId, last });
+            if (err.status === 403) throw new ValidationError(`model refused the request: ${req.task}`, { task: req.task, correlationId: req.correlationId });
             break;
           }
           if (err.kind === "model") {
@@ -192,8 +206,9 @@ export function fakeClient(handler: (req: ModelRequest) => unknown, sink: RunSin
         await safeSink(sink, { ...base, latencyMs: Date.now() - started });
         return { data, text, model: "fake", runId } as ModelResult<never>;
       } catch (e) {
-        const kind = e instanceof ModelError ? e.kind : "transport";
+        const kind = e instanceof ModelError ? e.kind : e instanceof ModelNotConfigured ? "client" : "transport";
         await safeSink(sink, { ...base, ok: false, latencyMs: Date.now() - started, error: `${kind}: ${String((e as Error).message).slice(0, 300)}` });
+        if (e instanceof ModelNotConfigured) throw e;
         throw new UpstreamError(`model call failed: ${req.task}`, { task: req.task, correlationId: req.correlationId });
       }
     },

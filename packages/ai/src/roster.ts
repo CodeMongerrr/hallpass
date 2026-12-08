@@ -13,27 +13,35 @@ export type RowIssue = { line: number; field: RosterField | "row"; question: str
 
 // RFC 4180: quoted fields, doubled quotes, commas and newlines inside quotes. Also accepts ; and tab files.
 export function parseCsv(text: string): string[][] {
+  return parseCsvLines(text).map((r) => r.cells);
+}
+
+// Same parser, keeping the physical line each row starts on, so issues point at the right line
+// even after blank lines or a quoted field with a newline in it.
+export function parseCsvLines(text: string): { cells: string[]; line: number }[] {
   const src = text.replace(/^﻿/, "");
   const firstLine = src.split(/\r?\n/, 1)[0] ?? "";
   const sep = [",", ";", "\t"].sort((a, b) => firstLine.split(b).length - firstLine.split(a).length)[0]!;
-  const rows: string[][] = [];
+  const rows: { cells: string[]; line: number }[] = [];
   let row: string[] = [], cell = "", quoted = false;
+  let line = 1, rowStart = 1;
   for (let i = 0; i < src.length; i++) {
     const c = src[i]!;
     if (quoted) {
       if (c === '"' && src[i + 1] === '"') { cell += '"'; i++; }
       else if (c === '"') quoted = false;
-      else cell += c;
+      else { cell += c; if (c === "\n" || (c === "\r" && src[i + 1] !== "\n")) line++; }
     } else if (c === '"' && cell === "") quoted = true; // a quote mid-cell is a literal, as in Riya "Ri"
     else if (c === sep) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && src[i + 1] === "\n") i++;
-      row.push(cell); rows.push(row); row = []; cell = "";
+      row.push(cell); rows.push({ cells: row, line: rowStart }); row = []; cell = "";
+      line++; rowStart = line;
     } else cell += c;
   }
-  if (quoted) throw new ValidationError("unterminated_quote", { row: rows.length + 1 });
-  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter((r) => r.some((c) => c.trim() !== ""));
+  if (quoted) throw new ValidationError("unterminated_quote", { row: rowStart });
+  if (cell !== "" || row.length) { row.push(cell); rows.push({ cells: row, line: rowStart }); }
+  return rows.filter((r) => r.cells.some((c) => c.trim() !== ""));
 }
 
 const SYNONYMS: Record<RosterField, string[]> = {
@@ -56,22 +64,23 @@ export async function parseRoster(
   csv: string,
   opts: { client?: ModelClient; knownClasses?: string[]; correlationId: string; schoolId?: string; promptVersion?: string },
 ): Promise<{ rows: RosterRow[]; issues: RowIssue[]; headerMap: (RosterField | null)[]; usedModel: boolean }> {
-  let parsed: string[][];
+  let parsed: { cells: string[]; line: number }[];
   try {
-    parsed = parseCsv(csv);
+    parsed = parseCsvLines(csv);
   } catch (e) {
     if (!(e instanceof ValidationError)) throw e;
     const row = Number(e.detail?.row ?? 1);
-    return { rows: [], issues: [{ line: row, field: "row", question: `The file has a quote mark that is never closed, around row ${row}. Please fix it and upload again.` }], headerMap: [], usedModel: false };
+    return { rows: [], issues: [{ line: row, field: "row", question: `The file has a quote mark that is never closed, starting on line ${row}. Please fix it and upload again.` }], headerMap: [], usedModel: false };
   }
-  const [headers = [], ...body] = parsed;
+  const headers = parsed[0]?.cells ?? [];
+  const body = parsed.slice(1);
   const map = mapHeadersByRule(headers);
   let usedModel = false;
   const unknown = headers.filter((_, i) => !map[i]);
   if (unknown.length && opts.client) {
     const prompts = promptsFor(opts.promptVersion);
     // only the unplaced columns, so known names and phone numbers are not sent to the model
-    const sample = body.slice(0, 3).map((r) => Object.fromEntries(headers.flatMap((h, i) => (map[i] ? [] : [[h, r[i] ?? ""]]))));
+    const sample = body.slice(0, 3).map((r) => Object.fromEntries(headers.flatMap((h, i) => (map[i] ? [] : [[h, r.cells[i] ?? ""]]))));
     try {
       const out = await opts.client.complete({
         task: "map_roster_headers", tier: "fast", promptVersion: prompts.version, system: prompts.mapHeaders.system,
@@ -96,8 +105,7 @@ export async function parseRoster(
 
   const known = opts.knownClasses?.map((c) => [classKey(c), c] as const);
   const seen = new Map<string, number>();
-  body.forEach((cells, idx) => {
-    const line = idx + 2;
+  body.forEach(({ cells, line }) => {
     const get = (f: RosterField) => { const i = map.indexOf(f); return i >= 0 ? cells[i]?.trim() || undefined : undefined; };
     const row: RosterRow = { line, name: (get("name") ?? "").replace(/\s+/g, " "), class: get("class") ?? "", rollNo: get("rollNo"), guardianName: get("guardianName"), guardianLanguage: get("guardianLanguage") };
     const phone = get("guardianPhone");

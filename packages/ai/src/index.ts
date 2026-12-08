@@ -3,12 +3,12 @@
 // when AI_GATEWAY_URL is set); Workers AI for toMarkdown, Whisper and embeddings. Model output is
 // always schema-validated and returned as a proposal for code and people to decide on.
 import type { Envelope } from "@hallpass/core";
-import { fakeClient, ModelError, openRouterClient, type ClientEnv, type ModelClient, type ModelRequest, type RunSink } from "./client";
+import { fakeClient, ModelNotConfigured, openRouterClient, type ClientEnv, type ModelClient, type ModelRequest, type RunSink } from "./client";
 import { classify, type Classification, type ClassifyContext } from "./classify";
 import { extractDocument, toText, type DocKind, type Extraction, type SchoolContext, type WorkersAI } from "./extract";
 import { parseRoster } from "./roster";
 import { transcribe } from "./voice";
-import { answerPolicy, indexDocument, type PolicyAnswer, type VectorIndex } from "./qa";
+import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
 
 export * from "./client";
@@ -31,24 +31,20 @@ export interface Harness {
   classifyVoice(e: Envelope, audio: ArrayBuffer, ctx: ClassifyContext): Promise<Classification & { transcript: string }>;
   extract<K extends DocKind>(file: { name: string; mime: string; bytes: ArrayBuffer }, kind: K, school: SchoolContext, meta: Meta): Promise<Extraction<K> & { text: string }>;
   parseRoster(csv: string, knownClasses: string[], meta: Meta): ReturnType<typeof parseRoster>;
-  indexDocument(doc: { schoolId: string; docId: string; kind: string; text: string }, meta: { correlationId: string }): Promise<number>;
+  indexDocument(doc: { schoolId: string; docId: string; kind: string; text: string }, meta: { correlationId: string }): Promise<IndexResult>;
   answerPolicy(question: string, meta: Meta & { schoolId: string }): Promise<PolicyAnswer>;
   generate(kind: GenKind, input: Record<string, unknown>, meta: Meta): Promise<Generated>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
-// keyword rules and always asks before acting; other tasks surface the error to the caller.
+// keyword rules and always asks before acting; other tasks throw ModelNotConfigured (permanent, not retried).
 export function offlineHandler(_req: ModelRequest): unknown {
-  throw new ModelError("no_model_key", "client");
+  throw new ModelNotConfigured("no_model_key");
 }
 
 export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: ModelClient } = {}): Harness {
   const sink = opts.sink ?? (() => {});
   const client = opts.client ?? (env.OPENROUTER_API_KEY ? openRouterClient(env, sink) : fakeClient(offlineHandler, sink));
-  const vectors = () => {
-    if (!env.VECTORS) throw new Error("VECTORS binding missing");
-    return env.VECTORS;
-  };
   return {
     classify: (e, ctx) => classify(client, e, ctx),
     async classifyVoice(e, audio, ctx) {
@@ -62,8 +58,8 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
       return { ...x, text };
     },
     parseRoster: (csv, knownClasses, meta) => parseRoster(csv, { client, knownClasses, ...meta }),
-    indexDocument: (doc, meta) => indexDocument(env.AI, vectors(), doc, { ...meta, sink }),
-    answerPolicy: (question, meta) => answerPolicy(client, env.AI, vectors(), { question, ...meta, sink }),
+    indexDocument: (doc, meta) => indexDocument(env.AI, env.VECTORS, doc, { ...meta, sink }),
+    answerPolicy: (question, meta) => answerPolicy(client, env.AI, env.VECTORS, { question, ...meta, sink }),
     generate: (kind, input, meta) => generate(client, kind, input, meta),
   };
 }

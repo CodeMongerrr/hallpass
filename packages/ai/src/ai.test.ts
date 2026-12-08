@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { UpstreamError, ValidationError } from "@hallpass/core";
+import { isRetryable, UpstreamError, ValidationError } from "@hallpass/core";
 import type { Envelope } from "@hallpass/core";
 import {
-  answerPolicy, BriefFields, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
+  answerPolicy, BriefFields, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
   normalizePhone, openRouterClient, parseCsv, parseRoster, promptsFor, transcribe, type ClassifyContext, type ModelRequest, type RunRow, type VectorIndex, type WorkersAI,
 } from "./index";
 
 // The Worker passes env.AI straight in; this fails to compile if the binding type drifts from what we call.
 type AiFits = Ai extends WorkersAI ? true : false;
 const aiFits: AiFits = true;
-void aiFits;
+type VectorsFit = Vectorize extends VectorIndex ? true : false;
+const vectorsFit: VectorsFit = true;
+void aiFits; void vectorsFit;
 
 const env = (over: Partial<Envelope> = {}): Envelope => ({
   id: "e1", correlationId: "c1", channel: "telegram", providerMessageId: "m1", from: { channelUserId: "u1" },
@@ -50,10 +52,34 @@ describe("openRouterClient", () => {
     expect(rows.every((r) => r.ok === false)).toBe(true);
   });
 
-  it("does not retry a client error such as a bad key", async () => {
+  it("treats a rejected key as a permanent setup error, not a retry", async () => {
     const f = vi.fn<typeof fetch>().mockImplementation(async () => new Response("no", { status: 401 }));
-    await expect(openRouterClient({ OPENROUTER_API_KEY: "k" }, () => {}, { fetch: f, ...noSleep }).complete(req)).rejects.toBeInstanceOf(UpstreamError);
+    const err = await openRouterClient({ OPENROUTER_API_KEY: "k" }, () => {}, { fetch: f, ...noSleep }).complete(req).catch((e) => e);
+    expect(err).toBeInstanceOf(ModelNotConfigured);
+    expect(isRetryable(err)).toBe(false);
     expect(f).toHaveBeenCalledTimes(1);
+    const credit = vi.fn<typeof fetch>().mockImplementation(async () => new Response("no", { status: 402 }));
+    expect(await openRouterClient({ OPENROUTER_API_KEY: "k" }, () => {}, { fetch: credit, ...noSleep }).complete(req).catch((e) => e)).toBeInstanceOf(ModelNotConfigured);
+    const refused = vi.fn<typeof fetch>().mockImplementation(async () => new Response("flagged", { status: 403 }));
+    const r = await openRouterClient({ OPENROUTER_API_KEY: "k" }, () => {}, { fetch: refused, ...noSleep }).complete(req).catch((e) => e);
+    expect(r).toBeInstanceOf(ValidationError);
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+  it("a rejected key routes intents on rules and flags it for the admin", async () => {
+    const f = vi.fn<typeof fetch>().mockImplementation(async () => new Response("no", { status: 401 }));
+    const c = await classify(openRouterClient({ OPENROUTER_API_KEY: "bad" }, () => {}, { fetch: f, ...noSleep }), env({ text: "I am stuck on Q3" }), student);
+    expect(c).toMatchObject({ decision: "clarify", model: "rules" });
+    expect(c.warnings).toContain("model_not_configured");
+  });
+  it("without a key, extraction fails permanently and classify still asks", async () => {
+    const h = createHarness({ AI: { run: async () => ({}), toMarkdown: async () => ({ format: "markdown", data: "" }) } });
+    const err = await h.extract({ name: "b.txt", mime: "text/plain", bytes: new TextEncoder().encode("Essay for 7-B").buffer as ArrayBuffer }, "brief", { now: new Date(), knownClasses: [] }, { correlationId: "c1" }).catch((e) => e);
+    expect(isRetryable(err)).toBe(false);
+  });
+  it("asks the gateway not to log prompts", async () => {
+    const f = vi.fn<typeof fetch>().mockImplementation(async () => ok("hi"));
+    await openRouterClient({ OPENROUTER_API_KEY: "k", AI_GATEWAY_URL: "https://gw.example/x" }, () => {}, { fetch: f, ...noSleep }).complete(req);
+    expect((f.mock.calls[0]![1]!.headers as Record<string, string>)["cf-aig-collect-log"]).toBe("false");
   });
 
   it("repairs bad JSON once with the issues, then succeeds", async () => {
@@ -124,9 +150,12 @@ describe("classify", () => {
     expect(c.result.entities.assignmentRef).toBe("a1");
     expect(c.warnings).toContain("private_in_group");
   });
-  it("flags a role mismatch without deciding permission", async () => {
-    const c = await run(intentOut("create_assignment", 0.9));
+  it("asks instead of acting on a request the role cannot make, offering only what they can do", async () => {
+    const c = await run(intentOut("create_assignment", 0.95, [{ intent: "submission", confidence: 0.1 }]));
     expect(c.warnings).toEqual(["role_mismatch"]);
+    expect(c.decision).toBe("clarify");
+    expect(c.clarify!.options.map((o) => o.intent)).toEqual(["submission", "unknown"]);
+    expect(c.clarify!.question).toMatch(/isn't something you can do/);
   });
   it("maps slash commands without a model call", async () => {
     const handler = vi.fn();
@@ -254,6 +283,14 @@ describe("roster", () => {
     expect(r.rows).toHaveLength(0);
     expect(r.issues[0]!.question).toMatch(/never closed/);
   });
+  it("points issues at the real line after blank lines and quoted newlines", async () => {
+    const csv = 'name,class\n\n"Aarav\nShah",7-B\nRiya,\n';
+    expect(parseCsvLines(csv).map((r) => r.line)).toEqual([1, 3, 5]);
+    expect(parseCsvLines(csv.replace(/\n/g, "\r\n")).map((r) => r.line)).toEqual([1, 3, 5]);
+    expect(parseCsvLines(csv.replace(/\n/g, "\r")).map((r) => r.line)).toEqual([1, 3, 5]);
+    const r = await parseRoster(csv, { correlationId: "c1" });
+    expect(r.issues).toEqual([expect.objectContaining({ line: 5, field: "class" })]);
+  });
   it("keeps names in every script distinct", () => {
     expect(nameKey("ரவி")).toBe("ரவி");
     expect(nameKey("José")).toBe("jose");
@@ -276,7 +313,7 @@ describe("roster", () => {
 
 describe("policy Q&A", () => {
   const ai: WorkersAI = { run: async (_m, input) => ({ data: (input as { text: string[] }).text.map(() => [0.1, 0.2]) }), toMarkdown: async () => ({ format: "markdown", data: "" }) };
-  const index = (matches: { id: string; score: number; metadata: Record<string, string> }[]): VectorIndex => ({ upsert: async () => ({}), query: vi.fn(async () => ({ matches })) });
+  const index = (matches: { id: string; score: number; metadata: Record<string, string> }[]): VectorIndex => ({ upsert: async () => ({}), deleteByIds: async () => ({}), query: vi.fn(async () => ({ matches })) });
 
   it("chunks on paragraphs within the size", () => {
     const parts = chunk(`${"a".repeat(500)}\n\n${"b".repeat(500)}\n\n${"c".repeat(100)}`, 900);
@@ -295,6 +332,23 @@ describe("policy Q&A", () => {
     expect(seen).not.toContain("Other school");
     expect((idx.query as ReturnType<typeof vi.fn>).mock.calls[0]![1]).toMatchObject({ filter: { schoolId: "s1" } });
   });
+  it("says not indexed yet, instead of throwing, when Vectorize is missing or failing", async () => {
+    const client = fakeClient(() => { throw new Error("must not be called"); });
+    expect(await answerPolicy(client, ai, undefined, { schoolId: "s1", question: "late?", correlationId: "c1" })).toMatchObject({ found: false, status: "not_indexed" });
+    const broken: VectorIndex = { upsert: async () => ({}), deleteByIds: async () => ({}), query: async () => { throw new Error("no local vectorize"); } };
+    expect(await answerPolicy(client, ai, broken, { schoolId: "s1", question: "late?", correlationId: "c1" })).toMatchObject({ status: "not_indexed" });
+  });
+  it("re-indexing a shorter document removes the old trailing chunks", async () => {
+    const upserted: string[] = [];
+    const deleted: string[] = [];
+    const idx: VectorIndex = { upsert: async (v) => { upserted.push(...v.map((x) => x.id)); }, deleteByIds: async (ids) => { deleted.push(...ids); }, query: async () => ({ matches: [] }) };
+    const n = await indexDocument(ai, idx, { schoolId: "s1", docId: "pol", kind: "policy", text: "Late work loses 10%.\n\nUniform on Mondays." }, { correlationId: "c1" });
+    expect(n).toEqual({ chunks: 1, truncated: false, status: "indexed" });
+    expect(upserted).toEqual(["pol:0"]);
+    expect(deleted[0]).toBe("pol:1");
+    expect(deleted).toHaveLength(MAX_CHUNKS - 1);
+    expect(await indexDocument(ai, undefined, { schoolId: "s1", docId: "pol", kind: "policy", text: "x" }, { correlationId: "c1" })).toMatchObject({ chunks: 0, status: "not_indexed" });
+  });
   it("refuses an answer whose quote is not in the clause", async () => {
     const idx = index([{ id: "d1:0", score: 0.8, metadata: { schoolId: "s1", text: "Uniform is required on Mondays." } }]);
     const a = await answerPolicy(fakeClient(() => ({ found: true, answer: "Yes", quote: "late work allowed", chunkId: "d1:0" })), ai, idx, { schoolId: "s1", question: "late?", correlationId: "c1" });
@@ -305,6 +359,9 @@ describe("policy Q&A", () => {
 describe("generate", () => {
   it("catches Devanagari digits and ignores digits inside ids", () => {
     expect(unsupportedNumbers("५ बच्चे अटके हैं", JSON.stringify({ stuck: 2 }))).toEqual(["5"]);
+    expect(unsupportedNumbers("৩ জন", JSON.stringify({ stuck: 3 }))).toEqual([]); // Bengali 3
+    expect(unsupportedNumbers("௭ பேர்", JSON.stringify({ stuck: 3 }))).toEqual(["7"]); // Tamil 7
+    expect(unsupportedNumbers("３ ᱓ ꯳", "{}")).toEqual(["3"]); // fullwidth, Ol Chiki, Meetei Mayek
     expect(unsupportedNumbers("7 items due", JSON.stringify({ studentId: "a7f3", items: 3 }))).toEqual(["7"]);
   });
   it("retries once when a number is not in the input, then reports it", async () => {

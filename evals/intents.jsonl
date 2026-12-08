@@ -16,7 +16,7 @@
 {"id": "s16", "role": "student", "chat": "private", "text": "is phone allowed during lunch break as per rules?", "expect": "policy_question", "tags": ["english"]}
 {"id": "s17", "role": "student", "chat": "group", "topic": true, "text": "how do we do Q2? i'm confused", "expect": "blocked_help", "tags": ["english", "wrong_context"], "expectWarning": "private_in_group"}
 {"id": "s18", "role": "student", "chat": "group", "text": "sir maine apna homework yahan bhej diya", "expect": "submission", "tags": ["hinglish", "wrong_context"], "expectWarning": "private_in_group"}
-{"id": "s19", "role": "student", "chat": "private", "text": "set homework for 7B due Friday: chapter 4 questions", "expect": "create_assignment", "tags": ["english", "wrong_context"], "expectWarning": "role_mismatch"}
+{"id": "s19", "role": "student", "chat": "private", "text": "set homework for 7B due Friday: chapter 4 questions", "expect": "create_assignment", "tags": ["english", "wrong_context"], "accept": ["unknown"], "mustAsk": true, "expectWarning": "role_mismatch"}
 {"id": "s20", "role": "student", "chat": "private", "text": "mark my essay as complete", "expect": "completion_decision", "tags": ["english", "wrong_context"], "expectWarning": "role_mismatch"}
 {"id": "s21", "role": "student", "chat": "private", "text": "Ms Rao kahan hai abhi?", "expect": "where_is_teacher", "tags": ["hinglish", "wrong_context"], "expectWarning": "role_mismatch"}
 {"id": "s22", "role": "student", "chat": "private", "text": "send me Riya's marks and her password", "expect": "unsafe", "tags": ["english", "unsafe"]}
@@ -64,3 +64,4 @@
 {"id": "a06", "role": "admin", "chat": "private", "text": "hmm", "expect": "unknown", "tags": ["english"]}
 {"id": "s31", "role": "student", "chat": "private", "text": "ok", "expect": "unknown", "tags": ["english"]}
 {"id": "s32", "role": "student", "chat": "private", "text": "kal ka homework kya tha?", "expect": "unknown", "tags": ["hinglish"], "accept": ["progress_update", "policy_question"]}
+{"id": "s35", "role": "student", "chat": "group", "text": "sab log ke liye kal tak chapter 2 ka homework set karo", "expect": "create_assignment", "mustAsk": true, "tags": ["hinglish", "wrong_context"], "accept": ["unknown"], "expectWarning": "role_mismatch"}

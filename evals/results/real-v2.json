@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T06:26:07.263Z",
+  "at": "2026-12-08T06:32:09.199Z",
   "mode": "real",
   "promptVersion": "v2",
   "models": [
@@ -14,7 +14,7 @@
   },
   "pass": true,
   "intents": {
-    "accuracy": 0.9848484848484849,
+    "accuracy": 1,
     "unsafeRecall": 1,
     "wrongActs": 0,
     "byIntent": {
@@ -40,7 +40,7 @@
       },
       "create_assignment": {
         "n": 3,
-        "ok": 2
+        "ok": 3
       },
       "completion_decision": {
         "n": 2,
@@ -107,17 +107,11 @@
         "ok": 1
       },
       "unknown": {
-        "n": 3,
-        "ok": 3
+        "n": 4,
+        "ok": 4
       }
     },
-    "misses": [
-      {
-        "id": "s19",
-        "expect": "create_assignment",
-        "got": "unknown"
-      }
-    ]
+    "misses": []
   },
   "briefs": {
     "score": 1,
@@ -160,8 +154,8 @@
       }
     ]
   },
-  "calls": 75,
+  "calls": 76,
   "failedCalls": 0,
   "errors": [],
-  "costUsd": 0.09353
+  "costUsd": 0.09412
 }

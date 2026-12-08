@@ -38,4 +38,14 @@ export function unsupportedNumbers(text: string, facts: string): string[] {
   const have = new Set(nums(noIds).map((n) => String(Number(n))));
   return [...new Set(nums(text).filter((n) => !have.has(String(Number(n)))))];
 }
-const nums = (s: string) => s.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966)).match(/\d+/g) ?? ([] as string[]);
+const nums = (s: string) => asciiDigits(s).match(/\d+/g) ?? ([] as string[]);
+
+// Zeros of the decimal digit blocks: Arabic-Indic (2), Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil,
+// Telugu, Kannada, Malayalam, Sinhala, Myanmar, Limbu, Lepcha, Ol Chiki, Meetei Mayek, fullwidth.
+const ZEROS = [0x660, 0x6f0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0x1040, 0x1946, 0x1c40, 0x1c50, 0xabf0, 0xff10];
+export const asciiDigits = (s: string) =>
+  s.replace(/\p{Nd}/gu, (ch) => {
+    const cp = ch.codePointAt(0)!;
+    const zero = ZEROS.find((z) => cp >= z && cp <= z + 9);
+    return zero === undefined ? ch : String(cp - zero);
+  });

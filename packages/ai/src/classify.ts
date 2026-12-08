@@ -2,7 +2,7 @@
 // proposal is firm enough to act on or needs a one-tap clarification first.
 import { z } from "zod";
 import { Intent, IntentResult, MIN_CONFIDENCE, type Envelope, type Role } from "@hallpass/core";
-import type { ModelClient } from "./client";
+import { ModelNotConfigured, type ModelClient } from "./client";
 import { dataBlock, promptsFor } from "./prompts";
 import { ruleClassify } from "./rules";
 import { detectInjection } from "./injection";
@@ -21,7 +21,8 @@ export const ModelIntent = IntentResult.extend({ alternatives: z.array(Alternati
 
 // possible_unsafe: a human should look even though the router did not treat it as unsafe.
 // possible_injection: instruction-like wording that also fits ordinary requests.
-export type Warning = "private_in_group" | "role_mismatch" | "possible_unsafe" | "possible_injection";
+// model_not_configured: no key or a rejected key; routing fell back to rules. Alert the admin.
+export type Warning = "private_in_group" | "role_mismatch" | "possible_unsafe" | "possible_injection" | "model_not_configured";
 export type Classification = {
   result: IntentResult;
   alternatives: z.infer<typeof Alternative>[];
@@ -108,7 +109,9 @@ export async function classify(client: ModelClient, e: Envelope, ctx: ClassifyCo
     // Model unavailable or kept returning bad JSON: route with rules, but never act on it without asking.
     const r = ruleClassify(input.message);
     const result: IntentResult = { intent: r.intent, confidence: Math.min(r.confidence, 0.5), entities: {}, missing: [], rationale: `rules fallback: ${String((err as Error).message).slice(0, 120)}` };
-    return finish(result, r.alternatives, e, ctx, prompts.version, "rules");
+    const c = finish(result, r.alternatives, e, ctx, prompts.version, "rules");
+    if (err instanceof ModelNotConfigured) c.warnings.push("model_not_configured");
+    return c;
   }
 }
 
@@ -139,12 +142,15 @@ function finish(result: IntentResult, alternatives: Classification["alternatives
   // Keyword rules are never enough to act on, not even for "unsafe": ask, and flag it for a human.
   const noModel = model === "rules";
   if (noModel && result.intent === "unsafe") warnings.push("possible_unsafe");
-  const act = !noModel && (result.intent === "unsafe" || (result.confidence >= MIN_CONFIDENCE && !close));
+  // A request this role cannot make never starts a flow on its own: ask, offering only what they can do.
+  const mismatch = warnings.includes("role_mismatch") && result.intent !== "unsafe";
+  const act = !noModel && !mismatch && (result.intent === "unsafe" || (result.confidence >= MIN_CONFIDENCE && !close));
   if (act) return { result, alternatives: alts, decision: "act", warnings, promptVersion, model };
 
   const options: { intent: Intent; label: string }[] = [result.intent, ...(second ? [second.intent] : [])]
-    .filter((i) => i !== "unknown" && i !== "out_of_scope")
+    .filter((i) => i !== "unknown" && i !== "out_of_scope" && (ALWAYS_OK.has(i) || ROLE_INTENTS[ctx.role].has(i)))
     .map((intent) => ({ intent, label: INTENT_LABELS[intent] }));
   options.push({ intent: "unknown", label: INTENT_LABELS.unknown });
-  return { result, alternatives: alts, decision: "clarify", clarify: { question: "Just to check, what would you like to do?", options }, warnings, promptVersion, model };
+  const question = mismatch ? `${INTENT_LABELS[result.intent]} isn't something you can do here. What would you like to do?` : "Just to check, what would you like to do?";
+  return { result, alternatives: alts, decision: "clarify", clarify: { question, options }, warnings, promptVersion, model };
 }

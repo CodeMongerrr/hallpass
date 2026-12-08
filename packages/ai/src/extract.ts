@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { MIN_CONFIDENCE, ValidationError } from "@hallpass/core";
 import { runAi, type AiMeta } from "./workers-ai";
+import { asciiDigits } from "./generate";
 import type { ModelClient } from "./client";
 import { dataBlock, promptsFor } from "./prompts";
 import { detectInjection, type InjectionFlag } from "./injection";
@@ -159,7 +160,7 @@ function supports(name: string, value: unknown, quote: string): boolean {
   }
   return true;
 }
-const digits = (s: string) => s.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966)).match(/\d+(?:\.\d+)?/g) ?? ([] as string[]);
+const digits = (s: string) => asciiDigits(s).match(/\d+(?:\.\d+)?/g) ?? ([] as string[]);
 
 const norm = (s: string) => s.toLowerCase().replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
 // "Grade 7-B", "class 7 B", "7b" -> "7b"
