@@ -1,0 +1,49 @@
+// #76: what changed on a teacher's day (cover given or received, rooms moved), with when each was published,
+// and lessons whose notes aren't shared yet. Real mode only; the schedule above never waits on it.
+import { useEffect, useState } from "react";
+import type { DayChanges } from "../../worker/api/types";
+import { ApiProblem, DEMO, api } from "../lib/api";
+import { useStore } from "../lib/store";
+import { Card, LinkButton, ProblemNotice, plural } from "../ui/kit";
+
+const at = (iso: string | null, tz: string) => (iso ? new Intl.DateTimeFormat("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)) : null);
+
+/** Today's changes for the signed-in teacher; one fetch shared by the card and the day's period list. */
+export function useDayChanges(date: string) {
+  const [day, setDay] = useState<DayChanges>();
+  const [error, setError] = useState<ApiProblem>();
+  const load = () => api<DayChanges>(`/api/me/day?date=${date}`).then((d) => { setDay(d); setError(undefined); },
+    (e) => setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load today's changes.", 0, "unknown")));
+  useEffect(() => { if (!DEMO && date) void load(); }, [date]);
+  // A lesson moved for today: its room name, to show instead of the usual one.
+  const movedRoom = (slotId: string) => day?.changes.find((c) => c.slotId === slotId && c.kind === "room")?.roomName ?? null;
+  return { day, error, load, movedRoom };
+}
+
+export function WhatChangedToday({ changes: { day, error, load } }: { changes: ReturnType<typeof useDayChanges> }) {
+  const tz = useStore().school.timezone;
+  if (DEMO) return null;
+  return (
+    <Card className="p-5" as="div" aria-live="polite">
+      <p className="font-mono text-xs uppercase tracking-wider text-ink-2">What changed today</p>
+      {error ? <div className="mt-2"><ProblemNotice problem={error} compact onRetry={() => void load()} /></div>
+        : !day ? <p className="mt-2 text-sm text-ink-2">Checking for changes…</p>
+        : <>
+          {day.changes.length === 0 ? <p className="mt-2 text-lg font-semibold">No changes to your day.</p> : (
+            <ul className="mt-2 space-y-2">{day.changes.map((c) => {
+              const lesson = `${c.className ?? "Duty"} ${c.subject ?? ""}`.trim();
+              const what = c.kind === "covering" ? `You cover ${lesson}${c.otherTeacher ? ` for ${c.otherTeacher}` : ""}${c.roomName ? ` in ${c.roomName}` : ""}`
+                : c.kind === "covered" ? `${c.otherTeacher ?? "Someone"} covers your ${lesson}`
+                : c.kind === "not_covered" ? `Your ${lesson} has no cover yet`
+                : `${lesson} moves to ${c.roomName ?? "another room"}`;
+              return <li key={`${c.kind}:${c.slotId}`} className="text-sm">
+                <span className="font-semibold tabular-nums">{c.start}–{c.end}</span> · {what}
+                {at(c.publishedAt, tz) && <span className="block text-ink-2">Published {at(c.publishedAt, tz)}</span>}
+              </li>;
+            })}</ul>
+          )}
+          {day.notesToShare > 0 && <LinkButton to="/teacher/classes" tone="ghost" className="mt-3">Share notes for {plural(day.notesToShare, "lesson")}</LinkButton>}
+        </>}
+    </Card>
+  );
+}

@@ -1,6 +1,6 @@
 # Hallpass
 
-School operations agent for Telegram class groups, with a web app for admin, review and dashboards.
+School operations agent for Telegram class groups and one-to-one WhatsApp chats, with a web app for admin, review and dashboards.
 Runs on Cloudflare Workers, D1, R2, Queues, Durable Objects, Workflows and Workers AI.
 
 ## Run locally
@@ -20,7 +20,8 @@ pnpm tunnel                     # public URL for the Telegram webhook
 - `packages/core`: contracts: Envelope, intents, `can()`, state machines
 - `packages/db`: D1 schema (Drizzle); migrations land in `apps/app/migrations`
 - `packages/ai`: model harness (intent, extraction, transcription, policy Q&A)
-- `packages/channels`: Telegram adapter, WhatsApp later
+- `packages/channels`: Telegram, WhatsApp Cloud API and Discord adapters
 - `docs/PLAN.md`: team plan; `docs/hallpass-blueprint.html`: system design
+- `docs/CHANNELS.md`: channel behavior and WhatsApp test-number setup
 
 Starter: Vite + React scaffold written by hand; no template repo used.

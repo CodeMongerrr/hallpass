@@ -45,4 +45,14 @@ describe("Activity descriptions", () => {
     expect(describeActivity({ actorKind: "system", action: "model.fallback", outcome: "ok", detail: { task: "translate", count: 2 } }).note).toBe("2 values stayed in English.");
     expect(statusOf({ action: "model.fallback", outcome: "failed" }).label).toBe("Failed");
   });
+  it("tells the brief, sign-in and delivery steps in plain words", () => {
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "auth.sign_in", outcome: "denied", detail: { reason: "wrong_password" } }))
+      .toEqual({ sentence: "Ms. Rao couldn’t sign in.", note: "The password didn't match." });
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "brief.read", outcome: "ok", detail: { recovered: true, questions: 2 } }).note)
+      .toBe("It worked on a later try after the first read failed. 2 questions for the teacher before it can go out.");
+    expect(statusOf({ action: "delivery.accepted", outcome: "ok" }).label).toBe("Sent");
+    expect(statusOf({ action: "delivery.uncertain", outcome: "skipped" }).label).toBe("Not confirmed");
+    expect(workflowOf("send_failure")).toBe("reminders");
+    expect(workflowOf("auth.sign_in")).toBe("people");
+  });
 });
