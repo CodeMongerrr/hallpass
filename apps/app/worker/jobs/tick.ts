@@ -4,6 +4,7 @@ import { db as makeDb } from "@hallpass/db";
 import { purgeIdempotency } from "../api/repo";
 import { syncAllGuilds } from "../channels/discord-guild";
 import { gatewayOn } from "../channels/discord-gateway";
+import { insightBatch } from "./insights";
 import { reconcile } from "./reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./reminders";
 
@@ -20,6 +21,7 @@ export async function runTick(env: Env, now: number, quarter: boolean): Promise<
     ["checkins", () => expireCheckins(env, now)],
     ["discord_roles", () => syncAllGuilds(env)],
     ["idempotency_purge", () => purgeIdempotency(makeDb(env.DB), new Date(now))],
+    ["insights", () => insightBatch(env, now)],
     ...(gatewayOn(env) ? [["discord_gateway", () => env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] as [string, () => Promise<unknown>]] : []),
   );
   const results = await Promise.allSettled(jobs.map(([, run]) => run()));
