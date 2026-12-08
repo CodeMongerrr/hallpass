@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AttendanceRow, DeadItem, Doubt, DoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AssignmentInsight, AttendanceRow, DeadItem, Doubt, DoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -302,4 +302,26 @@ export const doubtMessages: DoubtMessage[] = [
   { id: "m_7", doubtId: "d_4", authorId: "t_rao", body: "Yes, use the photo from class and say so in your method.", internal: false, createdAt: NOW - 28 * 60 * MINUTE },
   { id: "m_8", doubtId: "d_5", authorId: "s_5", body: "Is chapter 4 in the test?", internal: false, createdAt: NOW - 3 * 24 * 60 * MINUTE },
   { id: "m_9", doubtId: "d_5", authorId: "t_sheikh", body: "Yes, sections 4.1 to 4.3.", internal: false, createdAt: NOW - 2 * 24 * 60 * MINUTE },
+];
+
+// Insights for the two busiest 7-B assignments, built from the seeded doubts and work so every link resolves.
+const wi = (assignmentId: string, state: WorkState) => workItems.filter((w) => w.assignmentId === assignmentId && w.state === state);
+const fracBlocked = wi("a_frac", "blocked"), fracIdle = wi("a_frac", "assigned"), photoRedo = wi("a_photo", "revision_requested");
+export const insights: AssignmentInsight[] = [
+  {
+    assignmentId: "a_frac", generatedAt: NOW - 40 * MINUTE, evidenceCount: 2 + fracBlocked.length + fracIdle.length,
+    summary: "Most of the class is moving. The sticking point is Q9: finding a common denominator before adding. A short worked example in class would unblock this group.",
+    groups: [
+      { id: "g1", title: "Common denominators (Q9)", basis: "confirmed", summary: "Asked about, or stuck on, adding fractions with different denominators.", studentIds: [...new Set(["s_1", "s_3", ...fracBlocked.map((w) => w.studentId)])], evidenceIds: ["d_1", "d_2", ...fracBlocked.map((w) => w.id)] },
+      { id: "g2", title: "Haven't started yet", basis: "inferred", summary: "No activity since it was set; the worksheet is due today. This may be timing rather than difficulty.", studentIds: fracIdle.map((w) => w.studentId), evidenceIds: fracIdle.map((w) => w.id) },
+    ],
+  },
+  {
+    assignmentId: "a_photo", generatedAt: NOW - 3 * 60 * MINUTE, evidenceCount: 2 + photoRedo.length,
+    summary: "Method sections are solid. Conclusions are the weak spot: several reports stop at the observation without saying what it shows. One student had no iodine at home.",
+    groups: [
+      { id: "g3", title: "Conclusion doesn't explain the result", basis: "confirmed", summary: "Sent back for revision or asked what the conclusion should say.", studentIds: [...new Set(["s_0", ...photoRedo.map((w) => w.studentId)])], evidenceIds: ["d_3", ...photoRedo.map((w) => w.id)] },
+      { id: "g4", title: "No iodine at home", basis: "confirmed", summary: "Couldn't run the test at home and used the class photo instead.", studentIds: ["s_9"], evidenceIds: ["d_4"] },
+    ],
+  },
 ];

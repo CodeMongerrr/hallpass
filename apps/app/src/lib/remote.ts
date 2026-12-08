@@ -15,6 +15,7 @@ export const MISSING = {
   roster: "a roster file upload that returns rows for /classes/:id/roster/preview",
   attendance: "the attendance API (GET/POST /api/attendance)",
   doubts: "the doubts API (GET/POST /api/doubts)",
+  insights: "the insight read API (GET /api/assignments/:id/insight)",
 } as const;
 export type Missing = keyof typeof MISSING;
 

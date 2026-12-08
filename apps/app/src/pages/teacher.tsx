@@ -8,6 +8,7 @@ import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList } from "./doubts";
+import { UnderstandingPanel } from "./understanding";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -49,6 +50,7 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
       <p className="mb-2"><Link to="/teacher/work" className="inline-flex items-center text-sm underline">← Academic work</Link></p>
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
+      {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
       {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
       {a && tab === "doubts" && (DEMO ? <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" /> : <NotYet what="Doubts on this assignment" needs={MISSING.doubts} />)}
       {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (

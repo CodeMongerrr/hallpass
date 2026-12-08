@@ -95,3 +95,9 @@ export type Doubt = {
   scheduledFor?: string; createdAt: number; updatedAt: number; // scheduledFor: YYYY-MM-DD of the next lecture
 };
 export type DoubtMessage = { id: string; doubtId: string; authorId: string; body: string; internal: boolean; createdAt: number };
+
+// Classroom understanding (plan decision 5): a cached summary per assignment. Each group names its evidence
+// (doubt, work item or feedback ids) and whether the link to those students is confirmed or inferred.
+// shortcut: mirrors assignment_insights.payload until Backend publishes the insight read type.
+export type InsightGroup = { id: string; title: string; summary: string; studentIds: string[]; evidenceIds: string[]; basis: "confirmed" | "inferred" };
+export type AssignmentInsight = { assignmentId: string; summary: string; groups: InsightGroup[]; evidenceCount: number; generatedAt: number };
