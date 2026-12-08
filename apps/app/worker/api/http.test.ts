@@ -537,3 +537,17 @@ describe("similar questions", { timeout: 45_000 }, () => {
     expect((await call(`/doubts/${second.id}/similar`, { headers: { cookie: await signIn("aarav@hallpass.test") } })).status).toBe(403);
   });
 });
+
+describe("audience preview chat count", { timeout: 45_000 }, () => {
+  it("counts only students the announcement can message in Telegram, not everyone with a web login", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const preview = async () => (await (await call("/assignments/preview", { method: "POST", headers: { cookie: rao, "content-type": "application/json" },
+      body: JSON.stringify({ classId: "cls_7b", targets: [{ kind: "class", id: "cls_7b" }] }) })).json()) as { recipients: number; chat: number; webOnly: number };
+    const before = await preview();
+    expect(before).toMatchObject({ chat: 0, webOnly: before.recipients });
+    await env.d1.prepare("INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '555', 'usr_riya', 'sch_demo', ?)").bind(Date.now()).run();
+    expect(await preview()).toMatchObject({ chat: 1, webOnly: before.recipients - 1 });
+    const roster = (await (await call("/classes/cls_7b/students", { headers: { cookie: rao } })).json()) as { id: string; linked: boolean }[];
+    expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
+  });
+});

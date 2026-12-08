@@ -1,7 +1,7 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
@@ -702,7 +702,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await getClass(classId, "progress.view");
       await guard("progress.view", { classId }, ["class", classId]);
       const rows = await db.select().from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name));
-      return rows.map((s) => ({ id: s.id, name: s.name, classId: s.classId, linked: !!s.userId }));
+      // linked = reachable in Telegram, not merely signed up on the web.
+      const chat = await chatReachable(rows.map((x) => x.id));
+      return rows.map((s) => ({ id: s.id, name: s.name, classId: s.classId, linked: chat.has(s.id) }));
     },
     async listTeachers(): Promise<T.Teacher[]> {
       await guard("tracker.view", {});
@@ -1831,6 +1833,14 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
+  /** Students the assignment announcement can DM: a Telegram identity for their user, as channels/announce.ts joins it. */
+  async function chatReachable(studentIds: string[]): Promise<Set<string>> {
+    if (!studentIds.length) return new Set();
+    const rows = await db.selectDistinct({ id: t.students.id }).from(t.students)
+      .innerJoin(t.channelIdentities, and(eq(t.channelIdentities.userId, t.students.userId), eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.channel, "telegram")))
+      .where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds)));
+    return new Set(rows.map((r) => r.id));
+  }
   /** Unique students an audience reaches now, with a hash the teacher's preview is checked against. */
   async function audience(classId: string, targets: T.Target[]) {
     for (const tg of targets) await checkTarget(classId, tg);
@@ -1843,7 +1853,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     }
     const studentIds = [...ids].sort();
     if (!studentIds.length) throw new ValidationError("no students in this audience");
-    const linked = studentIds.length ? (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds), isNotNull(t.students.userId)))).length : 0;
+    const linked = (await chatReachable(studentIds)).size;
     return { studentIds, recipients: studentIds.length, chat: linked, webOnly: studentIds.length - linked, audienceHash: await sha256Hex(`${classId}|${studentIds.join(",")}`) };
   }
   async function targetStudents(assignmentId: string, classId: string) {
