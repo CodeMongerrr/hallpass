@@ -6,7 +6,9 @@ import { Discord, ProviderError, Telegram, WA_WINDOW_MS, WhatsApp, type Button, 
 
 export type OutPayload =
   // template: what WhatsApp sends instead when the person's last message is over 24 h old (Meta allows only templates then)
-  | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string; template?: WaTemplate }
+  // newTopic: open a forum topic (Telegram) or forum post (Discord) with this name and post into it; assignmentId
+  // records the Telegram topic on the assignment, so replies in that topic are about it.
+  | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string; template?: WaTemplate; newTopic?: string; assignmentId?: string }
   | { kind: "delete"; messageId: string }
   | { kind: "followup"; token: string; text: string; buttons?: Button[][] }; // Discord interaction reply, ephemeral
 
@@ -83,7 +85,19 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
       return msg.ack();
     }
     const api = row.channel === "discord" ? dc(env) : row.channel === "whatsapp" ? wa(env) : tg(env);
-    if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
+    if (p.kind === "text" && p.newTopic && row.channel === "telegram" && !row.topic_id) {
+      // The topic id is stored before the message is sent, so a retry posts into this topic instead of opening another.
+      row.topic_id = await tg(env).createForumTopic(row.chat_id, p.newTopic);
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE outbox SET topic_id = ? WHERE id = ?`).bind(row.topic_id, row.id),
+        ...(p.assignmentId ? [env.DB.prepare(`UPDATE assignments SET telegram_topic_id = ? WHERE id = ? AND telegram_topic_id IS NULL`).bind(row.topic_id, p.assignmentId)] : []),
+      ]);
+    }
+    if (p.kind === "text" && p.newTopic && row.channel === "discord") {
+      // A forum post is created together with its first message.
+      providerId = (await dc(env).call<{ id: string }>("POST", `/channels/${row.chat_id}/threads`, { name: p.newTopic.slice(0, 100), message: { content: p.text.slice(0, 2000), allowed_mentions: { parse: [] } } })).id;
+    }
+    else if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
     else if (p.kind === "text" && row.channel === "whatsapp" && !(await inWindow(env, row.chat_id))) {
       // Outside the 24 h window Meta refuses free text: send the template, or fail clearly (never silently drop).
       if (!p.template) throw new ProviderError("whatsapp", 400, "outside_24h_window: no template for this message");
