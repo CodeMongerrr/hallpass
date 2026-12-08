@@ -67,10 +67,13 @@ describe("AUTH-2 staff-only routes as a student and as a parent", { timeout: 120
     ["GET", "/audit"], ["GET", "/tracker"], ["GET", "/tracker/usr_rao"], ["GET", "/classes/cls_7b/students"],
     ["POST", "/grades", { name: "Grade 9" }], ["POST", "/classes", { name: "9-A", gradeId: "grd_7" }], ["POST", "/assignments", { classId: "cls_7b", title: "X", instructions: "x", dueAt: "2026-12-20T17:00:00+05:30" }],
     ["POST", "/assignments/asg_fractions/transition", { event: "cancel" }], ["POST", "/classes/cls_7b/roster/commit", { rows: [] }], ["POST", "/cover", { date: "2026-12-20", teacherId: "usr_rao" }],
-    ["DELETE", "/rooms/rm_7b"], ["GET", "/trace/cor_x/why"], ["GET", "/assignments/asg_fractions"],
+    ["DELETE", "/rooms/rm_7b"], ["GET", "/trace/cor_x/why"], ["GET", "/assignments/asg_fractions/evidence"],
   ];
   it.each(["student", "guardian"])("%s is refused (403/404) on every staff-only route", async (who) => {
     expect(await sweep(who, STAFF_ONLY), `staff-only routes a ${who} could use`).toEqual([]);
+  });
+  it("a student cannot open an assignment she was not given (another class's)", async () => {
+    expect(await sweep("student", [["GET", "/assignments/asg_algebra"]]), "assignments outside the student's own work").toEqual([]);
   });
 });
 
