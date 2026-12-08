@@ -56,3 +56,19 @@ export function ago(ts: number, now = Date.now()) {
   const h = Math.round(m / 60);
   return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
 }
+
+// The school's clock, not the viewer's: a coordinator travelling, or a server in UTC, still sees school time.
+function partsIn(tz: string, d: Date) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d).map((x) => [x.type, x.value]));
+  return { y: +p.year!, mo: +p.month!, d: +p.day!, h: +p.hour!, mi: +p.minute! };
+}
+/** Minute of the day (0-1439) at the school right now. */
+export const schoolMinute = (tz: string, now = new Date()) => { const p = partsIn(tz, now); return p.h * 60 + p.mi; };
+/** Today's date at the school, YYYY-MM-DD. */
+export const schoolDate = (tz: string, now = new Date()) => { const p = partsIn(tz, now); return `${p.y}-${String(p.mo).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
+/** The instant when the school's clock reads `minute` today. */
+export function atSchoolMinute(tz: string, minute: number, now = new Date()) {
+  const p = partsIn(tz, now);
+  const offset = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) - Math.floor(now.getTime() / 60_000) * 60_000; // school ahead of UTC, ms
+  return new Date(Date.UTC(p.y, p.mo - 1, p.d, Math.floor(minute / 60), minute % 60) - offset);
+}

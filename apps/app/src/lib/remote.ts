@@ -2,6 +2,7 @@
 // Contract: apps/app/worker/api/types.ts (Backend). Anything with no endpoint yet is listed in MISSING.
 import type * as T from "../../worker/api/types";
 import { api } from "./api";
+import { schoolDate } from "./tracker";
 import type { Assignment, AuditEvent, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
 
 /** Screens whose data has no endpoint yet. They show a "not connected yet" state outside demo mode. */
@@ -84,7 +85,7 @@ export async function loadSchool(me: Me) {
       detail: e.detail == null ? undefined : typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail),
     }));
     rooms = rm; buildings = bl;
-    coverRequests = await remote.cover(today()).catch(() => []);
+    coverRequests = await remote.cover(today(me.timezone)).catch(() => []);
     timetable = tt.map((s) => ({ ...s, classId: s.classId ?? undefined, subject: s.subject ?? undefined }));
   } else {
     // Students see their own work; guardians each opted-in child's (no feedback text for guardians).
@@ -154,4 +155,5 @@ export const remote = {
   cover: (date: string) => api<T.CoverRequest[]>(`/api/cover?date=${date}`),
 };
 
-export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local
+/** Today at the school (YYYY-MM-DD); falls back to the browser's date when the timezone is unknown. */
+export const today = (tz?: string) => (tz ? schoolDate(tz) : new Date().toLocaleDateString("en-CA"));
