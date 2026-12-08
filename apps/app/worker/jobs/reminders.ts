@@ -1,6 +1,7 @@
 // Cron every 15 min (and /ops/run for the demo): reminder sweep, 07:30 teacher briefing, stale check-ins.
 // Every reminder decision is a reminder_decisions row, skips included, unique per (work item, rule, slot),
 // so a rerun or a double click cannot send twice and "why didn't she get a reminder?" has an answer.
+import { assignmentChain } from "../api/chain";
 import { ForbiddenError, NotFoundError, can, type Action, type Actor, type WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
 import { actsAs } from "../channels/persona";
@@ -130,9 +131,16 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
 
     const tally = (o: RunOutcome, a: Audience, n = 1) => { out.byOutcome[o][a] = (out.byOutcome[o][a] ?? 0) + n; };
     // Insert-or-ignore: two sweeps racing both enqueue the same idem key (one send) and one row wins here.
-    const record = async (wi: string, rule: string, slot: string, decision: string, outboxId: string | null) => {
-      if (!opts.dryRun) await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-        .bind(crypto.randomUUID(), s.id, wi, rule, slot, decision, pol.version, outboxId, now).run();
+    // Each decision and its messages join the assignment's story, so Activity follows a reminder from decision to delivery.
+    const chains = new Map<string, string>();
+    const record = async (it: Item, rule: string, slot: string, decision: string, outboxId: string | null) => {
+      if (!opts.dryRun) {
+        const res = await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+          .bind(crypto.randomUUID(), s.id, it.id, rule, slot, decision, pol.version, outboxId, now).run();
+        if (res.meta.changes) await env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'reminder.decided', 'work_item', ?, ?, ?, ?)`)
+          .bind(crypto.randomUUID(), s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it.id, decision === "send" ? "ok" : "skipped",
+            JSON.stringify({ rule, decision, ...(outboxId && quiet ? { heldUntil: new Date(quiet).toISOString() } : {}) }), now).run();
+      }
       out.decisions++;
       if (outboxId) out.sent++; else out.skipped++;
     };
@@ -154,10 +162,10 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
           else if (d.audience === "guardian" && approval) { decision = "pending_approval"; tally("waiting_approval", "guardian"); }
           else {
             tally(quiet ? "held_quiet" : "queued", d.audience, to.length);
-            if (!opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, correlationId, it, d.rule, slot, chatId, quiet, s.timezone);
+            if (!opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone);
           }
         }
-        await record(it.id, d.rule, slot, decision, outboxId);
+        await record(it, d.rule, slot, decision, outboxId);
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
@@ -166,10 +174,10 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
       tally(!chatId ? "no_destination" : quiet ? "held_quiet" : "queued", "teacher");
       const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
       const outboxId = chatId && !opts.dryRun ? await enqueue(env, {
-        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId, chatId, notBefore: quiet ?? undefined,
+        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId: await assignmentChain(env, s.id, assignmentId, chains), chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
       }) : null;
-      for (const x of list) await record(x.it.id, x.rule, x.slot, chatId ? "send" : "skip_optout", outboxId);
+      for (const x of list) await record(x.it, x.rule, x.slot, chatId ? "send" : "skip_optout", outboxId);
     }
   }
 }
@@ -358,6 +366,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
   if (!r) throw new NotFoundError("reminder");
   await guard(env, actor, correlationId, "assignment.approve", r.classId, decisionId);
   if (r.decision !== "pending_approval") return { decision: r.decision }; // already decided
+  const chain = await assignmentChain(env, actor.schoolId, r.assignmentId);
   let decision = "skip_staff";
   let outboxId: string | null = null;
   if (choice === "approve") {
@@ -368,7 +377,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
     if (!to.length) decision = "suppressed";
     else {
       const quiet = quietUntil(now, r.timezone, pol.quietStart, pol.quietEnd);
-      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, correlationId, r, r.rule, r.slot, chatId, quiet, r.timezone);
+      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, chain, r, r.rule, r.slot, chatId, quiet, r.timezone);
       decision = "send";
     }
   }
@@ -377,7 +386,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
     const cur = await env.DB.prepare(`SELECT decision FROM reminder_decisions WHERE id = ?`).bind(decisionId).first<{ decision: string }>();
     return { decision: cur?.decision ?? decision };
   }
-  await audit(env, actor, correlationId, `reminder.${choice}`, decisionId, decision === "send" ? "ok" : "skipped", { rule: r.rule, result: decision });
+  await audit(env, actor, chain, `reminder.${choice}`, decisionId, decision === "send" ? "ok" : "skipped", { rule: r.rule, result: decision });
   return { decision };
 }
 

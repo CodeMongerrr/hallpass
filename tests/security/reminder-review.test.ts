@@ -82,6 +82,29 @@ describe("silent, stuck and handed in", () => {
   });
 });
 
+describe("a reminder's story in Activity", () => {
+  it("decisions, the approval, the messages and a suppression all carry the assignment's reference", async () => {
+    h.sql(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, created_at) VALUES ('e0', 'schA', 'story-1', 'user', 'assignment.create', 'assignment', 'asg', 'ok', 0)`);
+    await reminderSweep(h.env, NOON, "schA");
+    const decided = h.sql(`SELECT correlation_id AS cid, outcome, detail FROM audit_events WHERE action = 'reminder.decided'`);
+    expect(decided.length).toBeGreaterThan(0);
+    expect(new Set(decided.map((r) => r.cid))).toEqual(new Set(["story-1"]));
+    expect(JSON.stringify(decided)).not.toMatch(/Kid|Parent|"(50[12]|51[12]|77[78])"/); // no names or chat ids
+    const id = h.sql(`SELECT id FROM reminder_decisions WHERE work_item_id = 'w1' AND decision = 'pending_approval'`)[0].id;
+    await decideReminder(h.env, teacherA, id, "approve", "request-9", NOON);
+    expect(h.sql(`SELECT correlation_id AS cid FROM audit_events WHERE action = 'reminder.approve'`)[0].cid).toBe("story-1");
+    expect(new Set(h.sql(`SELECT correlation_id AS cid FROM outbox`).map((r) => r.cid))).toEqual(new Set(["story-1"]));
+    const { id: out } = h.sql(`SELECT id FROM outbox WHERE chat_id = '777'`)[0];
+    h.sql(`UPDATE work_items SET state = 'submitted' WHERE id = 'w1'`);
+    await deliver(h.env, queueMsg({ outboxId: out }) as any);
+    expect(h.sql(`SELECT correlation_id AS cid, outcome FROM audit_events WHERE action = 'reminder.suppressed'`)).toEqual([{ cid: "story-1", outcome: "skipped" }]);
+  });
+  it("an assignment with no creation row still gets one stable reference", async () => {
+    await reminderSweep(h.env, NOON, "schA");
+    expect(new Set(h.sql(`SELECT correlation_id AS cid FROM audit_events WHERE action = 'reminder.decided'`).map((r) => r.cid))).toEqual(new Set(["assignment:asg"]));
+  });
+});
+
 describe("approval", () => {
   beforeEach(async () => { await reminderSweep(h.env, NOON, "schA"); });
   const pending = (w: string) => h.sql(`SELECT id FROM reminder_decisions WHERE work_item_id = ? AND decision = 'pending_approval'`, w)[0].id as string;
@@ -93,7 +116,7 @@ describe("approval", () => {
     expect(h.sql(`SELECT count(*) AS n FROM outbox WHERE chat_id = '777'`)[0].n).toBe(1);
     expect(await decideReminder(h.env, teacherA, pending("w2"), "skip", "c", NOON)).toEqual({ decision: "skip_staff" });
     expect(h.sql(`SELECT count(*) AS n FROM outbox WHERE chat_id = '778'`)[0].n).toBe(0);
-    expect(h.sql(`SELECT action, outcome FROM audit_events WHERE action LIKE 'reminder.%' ORDER BY action`)).toEqual([
+    expect(h.sql(`SELECT action, outcome FROM audit_events WHERE action IN ('reminder.approve', 'reminder.skip') ORDER BY action`)).toEqual([
       { action: "reminder.approve", outcome: "ok" }, { action: "reminder.skip", outcome: "skipped" },
     ]);
   });
