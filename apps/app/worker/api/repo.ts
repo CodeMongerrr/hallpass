@@ -520,6 +520,32 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     });
   }
 
+  // ----- classroom understanding -----
+  // Everything that shows how a class is getting on with one assignment, by record id. Sorted, so the hash only
+  // changes when the evidence does.
+  async function evidenceFor(a: typeof t.assignments.$inferSelect): Promise<T.AssignmentEvidence> {
+    const ds = await db.select().from(t.doubts).where(and(eq(t.doubts.schoolId, S), eq(t.doubts.assignmentId, a.id)));
+    const msgs = ds.length ? await db.select().from(t.doubtMessages).where(and(eq(t.doubtMessages.schoolId, S), inArray(t.doubtMessages.doubtId, ds.map((d) => d.id)), eq(t.doubtMessages.internal, false))).orderBy(asc(t.doubtMessages.createdAt)) : [];
+    const work = await db.select().from(t.workItems).where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, a.id)));
+    const subs = work.length ? await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), inArray(t.submissions.workItemId, work.map((w) => w.id)))) : [];
+    const revs = subs.length ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((x) => x.id)), eq(t.feedback.decision, "revision"))) : [];
+    const studentOf = new Map(work.map((w) => [w.id, w.studentId]));
+    const subOf = new Map(subs.map((x) => [x.id, x]));
+    const items: T.EvidenceItem[] = [
+      ...ds.map((d) => {
+        const mine = msgs.filter((m) => m.doubtId === d.id);
+        return { kind: "doubt" as const, by: "student" as const, id: d.id, studentId: d.studentId, state: d.state, questionRef: d.questionRef, text: mine[0]?.body ?? "", messageIds: mine.map((m) => m.id) };
+      }),
+      ...work.filter((w) => w.state === "blocked").map((w) => ({ kind: "blocked" as const, by: "student" as const, id: w.id, studentId: w.studentId, doubtId: w.blockedDoubtId })),
+      ...revs.map((f) => ({ kind: "revision" as const, by: "teacher" as const, id: f.id, studentId: studentOf.get(subOf.get(f.submissionId)!.workItemId) ?? "", submissionId: f.submissionId, text: f.body })),
+      ...subs.filter((x) => x.attempt === 1 && x.createdAt > a.dueAt)
+        .map((x) => ({ kind: "late" as const, by: "student" as const, id: x.id, studentId: studentOf.get(x.workItemId) ?? "", workItemId: x.workItemId, minutesLate: Math.round((x.createdAt.getTime() - a.dueAt.getTime()) / 60_000) })),
+      ...work.filter((w) => a.dueAt < now() && !subs.some((x) => x.workItemId === w.id)).map((w) => ({ kind: "missing" as const, by: "student" as const, id: w.id, studentId: w.studentId })),
+    ].sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
+    const evidenceHash = await sha256Hex(JSON.stringify(items.map((i) => [i.kind, i.id, "state" in i ? i.state : "", "messageIds" in i ? i.messageIds.length : 0])));
+    return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
+  }
+
   const self = {
     actor,
 
@@ -1050,6 +1076,23 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async freeNow(at: Date) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");
+    },
+
+    // ===== classroom understanding =====
+    async assignmentEvidence(id: string): Promise<T.AssignmentEvidence> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      return evidenceFor(a);
+    },
+    async assignmentInsight(id: string): Promise<T.AssignmentInsight | null> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      const row = await db.query.assignmentInsights.findFirst({ where: and(eq(t.assignmentInsights.schoolId, S), eq(t.assignmentInsights.assignmentId, id)) });
+      if (!row) return null;
+      const current = await evidenceFor(a);
+      const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+      return { assignmentId: id, evidenceHash: row.evidenceHash, evidenceCount: row.evidenceCount, payload: row.payload, model: row.model, promptVersion: row.promptVersion,
+        generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
     },
 
     // ===== lessons and class notes =====
