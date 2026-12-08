@@ -132,6 +132,10 @@ export type AuditEvent = {
   action: string; resourceKind: string | null; resourceId: string | null;
   outcome: "ok" | "denied" | "failed" | "skipped"; detail: unknown; at: string;
 };
+// GET /api/trace/:correlationId/why -> TraceWhy   (admin only, own school; 404 when the chain has no events here)
+// text: a few plain sentences, or the plain timeline when source is "template". decidingEventId: the AuditEvent.id
+// of the step that decided the outcome.
+export type TraceWhy = { text: string; source: "model" | "template"; decidingEventId: string | null };
 // GET /api/audit?correlationId=&limit=  admin: school; teacher: their own actions and their classes' resources
 
 // ---------- teacher tracker ----------

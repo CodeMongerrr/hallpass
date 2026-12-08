@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
-import type { AssignmentSummary, GuardianChild, Me, Whereabouts } from "./types";
+import type { AssignmentSummary, GuardianChild, Me, TraceWhy, Whereabouts } from "./types";
 
 // The real Hono API over the seeded D1: Better Auth sign-in, cookie session, scoped endpoints.
 // Every test gets its own freshly seeded database, so no test depends on another's writes or on order.
@@ -186,3 +186,31 @@ describe("guardian and assignment views", SLOW, () => {
     expect(list.find((a) => a.id === "asg_fractions")!.createdBy).toEqual({ id: "usr_rao", name: "Ms. Rao" });
   });
 });
+
+describe("why did this happen", SLOW, () => {
+  it("explains a chain for an admin and names the denied step as deciding", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const text = JSON.stringify({ classId: "cls_8a", title: "Not mine", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" });
+    const denied = await call("/assignments", { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: text });
+    expect(denied.status).toBe(403);
+    const cid = denied.headers.get("x-correlation-id")!;
+    const row = await env.d1.prepare("SELECT id FROM audit_events WHERE correlation_id = ? AND outcome = 'denied'").bind(cid).first<{ id: string }>();
+    const admin = await signIn("admin@hallpass.test");
+    const r = await call(`/trace/${cid}/why`, { headers: { cookie: admin } });
+    expect(r.status).toBe(200);
+    const why = (await r.json()) as TraceWhy;
+    expect(why.decidingEventId).toBe(row!.id);
+    expect(["model", "template"]).toContain(why.source);
+    expect(why.text.length).toBeGreaterThan(0);
+    expect((await call(`/trace/${cid}/why`, { headers: { cookie: rao } })).status).toBe(403);
+    expect((await call("/trace/no-such-chain/why", { headers: { cookie: admin } })).status).toBe(404);
+  });
+
+  it("does not explain another school's chain", async () => {
+    const reg = await call("/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ schoolName: "Other School", adminName: "Head", email: "head@other.test", password: "longenough1", turnstileToken: "x" }) });
+    const cid = reg.headers.get("x-correlation-id")!;
+    const admin = await signIn("admin@hallpass.test");
+    expect((await call(`/trace/${cid}/why`, { headers: { cookie: admin } })).status).toBe(404);
+  });
+});
+

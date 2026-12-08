@@ -5,7 +5,8 @@ import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { claimIdempotency, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { createHarness, d1RunSink } from "@hallpass/ai";
+import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
 import type * as T from "./types";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
@@ -229,6 +230,15 @@ api.get("/files/*", async (c) => {
 });
 api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
+// Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.
+api.get("/trace/:correlationId/why", async (c) => {
+  const correlationId = z.string().regex(/^[\w:.-]{1,100}$/).parse(c.req.param("correlationId"));
+  const { events, timezone } = await c.var.repo.traceEvents(correlationId);
+  if (!events.length) throw new NotFoundError("trace");
+  const why = await createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) })
+    .explainTrace(events, { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId, timezone });
+  return c.json({ text: why.text, source: why.source, decidingEventId: decidingEvent(events)?.id ?? null } satisfies T.TraceWhy);
+});
 api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100 })));
 
 // ---------- tracker ----------
