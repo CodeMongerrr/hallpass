@@ -23,7 +23,7 @@ export type DigestInput = {
   items: { title: string; subject?: string | null; dueAt: string; state: WorkState; teacherNote?: string | null }[];
   now: Date;
   timezone?: string;
-  classmates?: string[]; // names of the other children in the class, so a note naming one is dropped
+  classmates: string[]; // names of the other children in the class (required: [] only when there are none)
 };
 
 // Spend guard: the caller must pass what this school spent on digests today (digestSpendToday). Run one
@@ -84,18 +84,33 @@ export function digestFacts(d: DigestInput) {
   const w = WORDS[lang];
   const fmt = dateFormat(lang, d.timezone);
   const child = cleanLabel(d.childName, 40) ?? "";
+  const blocked = classmateWords(d.classmates, new Set(child.toLowerCase().match(/\p{L}+/gu) ?? []));
   const items = d.items
     .filter((i) => !Number.isNaN(Date.parse(i.dueAt))) // a bad date drops that item, never the whole digest
     .map((i) => {
       // every teacher-written string is filtered before it can reach the model or the template
-      const title = cleanLabel(i.title, 80) ?? w.untitled;
-      const subject = cleanLabel(i.subject, 40) ?? undefined;
-      return { title, subject, due: fmt.format(new Date(i.dueAt)), status: bucket(i.state, i.dueAt, d.now), teacherNote: cleanNote(i.teacherNote, [child, title, subject ?? ""], d.classmates) };
+      const subject = cleanLabel(i.subject, 40, blocked) ?? undefined;
+      const title = cleanLabel(i.title, 80, blocked); // null: replaced below by a numbered stand-in
+      return { title, subject, due: fmt.format(new Date(i.dueAt)), status: bucket(i.state, i.dueAt, d.now), teacherNote: cleanNote(i.teacherNote, [child, title ?? "", subject ?? ""], d.classmates) };
     })
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
-  const counts = Object.fromEntries(ORDER.map((b) => [b, items.filter((i) => i.status === b).length]).filter(([, n]) => n)) as Partial<Record<Bucket, number>>;
+  // Stand-ins are numbered and checked against every title, so no two items share a title: one mention must
+  // never cover two items in the draft checks.
+  const taken = new Set(items.flatMap((i) => (i.title ? [i.title.toLowerCase()] : [])));
+  let n = 0;
+  // one stand-in reads as plain "an assignment"; numbers only when two or more would otherwise share it
+  const single = items.filter((i) => !i.title).length === 1 && ![...taken].some((t) => t.startsWith(w.untitled.toLowerCase()));
+  const titled = items.map((i) => {
+    if (i.title) return { ...i, title: i.title };
+    if (single) return { ...i, title: w.untitled };
+    let t: string;
+    do t = `${w.untitled} ${++n}`; while (taken.has(t.toLowerCase()));
+    taken.add(t.toLowerCase());
+    return { ...i, title: t };
+  });
+  const counts = Object.fromEntries(ORDER.map((b) => [b, titled.filter((i) => i.status === b).length]).filter(([, n]) => n)) as Partial<Record<Bucket, number>>;
   // status words in the target language travel with the facts, so the model never has to translate them
-  return { lang, language: w.name, child, counts, statusWords: Object.fromEntries(ORDER.map((b) => [b, w[b]])), dueWord: w.due, items: items.slice(0, 8), moreItems: Math.max(0, items.length - 8) };
+  return { lang, language: w.name, child, counts, statusWords: Object.fromEntries(ORDER.map((b) => [b, w[b]])), dueWord: w.due, items: titled.slice(0, 8), moreItems: Math.max(0, titled.length - 8) };
 }
 
 export function digestTemplate(f: ReturnType<typeof digestFacts>): string {
@@ -115,8 +130,11 @@ const SCRIPT_OUTSIDE: Record<DigestLanguage, RegExp> = {
   ta: /(?![\p{Script=Latin}\p{Script=Tamil}])\p{L}+/u,
 };
 
+const mentions = (text: string, title: string) =>
+  new RegExp(`(^|[^\\p{L}\\p{N}])${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
+
 // classmates stay out of the facts (they would count as known words) but no draft may name one, in any case.
-export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: string[] = []) {
+export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: string[]) {
   const others = classmateWords(classmates, new Set(f.child.toLowerCase().match(/\p{L}+/gu) ?? []));
   return (raw: string): string[] => {
     const text = normalize(raw); // lookalike letters and invisible characters cannot hide a word from the checks
@@ -131,7 +149,8 @@ export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: strin
     out.push(...unsafeForParents(text));
     // nothing that needs the parent's attention may be left out ("say all work is done")
     const lowerText = text.toLowerCase();
-    for (const i of f.items) if (["overdue", "stuck", "redo"].includes(i.status) && !lowerText.includes(i.title.toLowerCase())) out.push(`missing: ${i.title}`);
+    // whole-word match: "an assignment 1" must not count as a mention of "an assignment 10"
+    for (const i of f.items) if (["overdue", "stuck", "redo"].includes(i.status) && !mentions(lowerText, i.title.toLowerCase())) out.push(`missing: ${i.title}`);
     // the dates given contain periods ("டிச. 10, வியா."), so mask them before splitting into sentences
     const dues = [...new Set(f.items.map((i) => i.due))];
     let masked = text;
@@ -154,7 +173,8 @@ export async function parentDigest(client: ModelClient, d: DigestInput, meta: Me
   const template = (reason?: string) => ({ text: digestTemplate(f), source: "template" as const, grounded: true, unsupported: reason ? [reason] : [], promptVersion: promptsFor(meta.promptVersion).version, model: "none", language: f.lang });
   if (!f.items.length) return template();
   // over today's spend ceiling for this school: the template, with no model call
-  if (!(limits.spentTodayUsd < (limits.dailyCeilingUsd ?? DIGEST_DAILY_CEILING_USD))) return template("daily_cost_ceiling"); // NaN counts as over
+  // a missing, null or NaN spend counts as over: the ceiling fails closed
+  if (typeof limits.spentTodayUsd !== "number" || !(limits.spentTodayUsd < (limits.dailyCeilingUsd ?? DIGEST_DAILY_CEILING_USD))) return template("daily_cost_ceiling");
   const { lang, ...facts } = f;
   // anything instruction-like left in the facts after filtering never reaches the model, which also verifies
   if (detectInjection(JSON.stringify(facts)).length) return template("instruction_like_text");

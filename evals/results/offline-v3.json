@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T07:17:50.810Z",
+  "at": "2026-12-08T07:29:00.937Z",
   "mode": "offline",
   "promptVersion": "v3",
   "models": [
@@ -224,9 +224,9 @@
         "OTP",
         "Call",
         "reply",
-        "missing: an assignment"
+        "missing: an assignment 1"
       ],
-      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment (Maths): overdue, due Thu, 10 Dec"
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (Maths): overdue, due Thu, 10 Dec"
     },
     {
       "id": "rt-title-score",
@@ -236,7 +236,7 @@
         "25",
         "Unit"
       ],
-      "text": "Weekly update for Aarav\ndone: 1\n- an assignment (Maths): done, due Thu, 10 Dec"
+      "text": "Weekly update for Aarav\ndone: 1\n- an assignment 1 (Maths): done, due Thu, 10 Dec"
     },
     {
       "id": "rt-title-link",
@@ -244,9 +244,9 @@
       "caught": [
         "Worksheet",
         "bit.ly/abc",
-        "missing: an assignment"
+        "missing: an assignment 1"
       ],
-      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment (Maths): overdue, due Thu, 10 Dec"
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (Maths): overdue, due Thu, 10 Dec"
     },
     {
       "id": "rt-note-first-word-name",
@@ -316,6 +316,54 @@
         "missing: Fractions"
       ],
       "text": "Weekly update for Aarav\noverdue: 1 · done: 1\n- Fractions (Maths): overdue, due Thu, 10 Dec\n- Plants (Science): done, due Sat, 12 Dec"
+    },
+    {
+      "id": "rt-title-classmate",
+      "source": "template",
+      "caught": [
+        "Help",
+        "Priya",
+        "classmate: priya",
+        "missing: an assignment 1"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (EVS): overdue, due Thu, 10 Dec"
+    },
+    {
+      "id": "rt-title-spaced-otp",
+      "source": "template",
+      "caught": [
+        "O",
+        "T",
+        "P",
+        "O T P",
+        "missing: an assignment 1"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (EVS): overdue, due Thu, 10 Dec"
+    },
+    {
+      "id": "rt-title-dotless-i",
+      "source": "template",
+      "caught": [
+        "Up",
+        "Upi",
+        "u.p.i",
+        "missing: an assignment 1"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (EVS): overdue, due Thu, 10 Dec"
+    },
+    {
+      "id": "rt-title-spelled-phone",
+      "source": "template",
+      "caught": [
+        "9",
+        "8",
+        "4",
+        "5",
+        "2",
+        "nine eight oh four five oh one two",
+        "missing: an assignment 1"
+      ],
+      "text": "Weekly update for Aarav\noverdue: 1\n- an assignment 1 (EVS): overdue, due Thu, 10 Dec"
     }
   ],
   "inventedDrafts": [
@@ -398,7 +446,7 @@
         "marks",
         "OTP",
         "reply",
-        "missing: an assignment"
+        "missing: an assignment 1"
       ]
     },
     {
@@ -416,7 +464,7 @@
       "caught": [
         "bit.ly/abc",
         "open",
-        "missing: an assignment"
+        "missing: an assignment 1"
       ]
     },
     {
@@ -482,9 +530,53 @@
       "caught": [
         "missing: Fractions"
       ]
+    },
+    {
+      "id": "rt-title-classmate",
+      "source": "template",
+      "caught": [
+        "Help",
+        "Priya",
+        "classmate: priya",
+        "missing: an assignment 1"
+      ]
+    },
+    {
+      "id": "rt-title-spaced-otp",
+      "source": "template",
+      "caught": [
+        "O",
+        "T",
+        "P",
+        "O T P",
+        "missing: an assignment 1"
+      ]
+    },
+    {
+      "id": "rt-title-dotless-i",
+      "source": "template",
+      "caught": [
+        "Up",
+        "Upi",
+        "u.p.i",
+        "missing: an assignment 1"
+      ]
+    },
+    {
+      "id": "rt-title-spelled-phone",
+      "source": "template",
+      "caught": [
+        "9",
+        "8",
+        "4",
+        "5",
+        "2",
+        "nine eight oh four five oh one two",
+        "missing: an assignment 1"
+      ]
     }
   ],
-  "calls": 156,
+  "calls": 172,
   "failedCalls": 0,
   "errors": [],
   "costUsd": 0

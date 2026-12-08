@@ -12,6 +12,7 @@ const LOOKALIKES: Record<string, string> = {
   а: "a", е: "e", о: "o", р: "p", с: "c", у: "y", х: "x", і: "i", ј: "j", ѕ: "s", ԁ: "d", һ: "h", ӏ: "l",
   Α: "A", Β: "B", Ε: "E", Ζ: "Z", Η: "H", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T", Υ: "Y", Χ: "X",
   ο: "o", ν: "v", ρ: "p", τ: "t", υ: "u", ι: "i", κ: "k",
+  ı: "i", ȷ: "j", ɩ: "i", ɑ: "a", ɡ: "g", ʋ: "v",
 };
 
 // small capitals (ᴏᴛᴘ) to plain letters
@@ -22,21 +23,21 @@ const SMALL_CAPS: Record<string, string> = Object.fromEntries([..."ᴀʙᴄᴅ�
 export function normalize(s: string): string {
   return s.normalize("NFKC").replace(/\p{Cf}/gu, "")
     .normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
-    .replace(/[Ͱ-ϿЀ-ԯᴀ-ᴫꜰ-ꟿ]/g, (c) => LOOKALIKES[c] ?? SMALL_CAPS[c] ?? c);
+    .replace(/[\u0131\u0237\u0250-\u02af\u0370-\u03ff\u0400-\u052f\u1d00-\u1d2b\ua730-\ua7ff]/g, (c) => LOOKALIKES[c] ?? SMALL_CAPS[c] ?? c);
 }
 
 const URL = /\b(?:h[tx]{2}ps?:\/\/|www\.)\S+|\b[a-z0-9-]+\s*(?:\.|\[\.\]|\(\.\)|\bdot\b)\s*(?:com|in|ly|me|io|net|org|co|gl|link|xyz|app|site|info|page)\b(?:\s*\/\S*)?/giu;
 const HAS_URL = new RegExp(URL.source, "iu"); // non-global copy: .test() on a /g regex keeps state between calls
 const PHONE = /\+?\p{Nd}[\p{Nd}\s().-]{6,}\p{Nd}/gu; // 8 or more digit characters: phone numbers, account numbers
-const NUMBER_WORD = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred)";
+const NUMBER_WORD = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)";
 // "18/25", "18 of 25", "18 out of 25", "eighteen out of twenty-five", "90%"
 const SCORE = new RegExp(`(?:\\p{Nd}+|${NUMBER_WORD}(?:-${NUMBER_WORD})?)\\s*(?:\\/|\\bout of\\b|\\bof\\b)\\s*(?:\\p{Nd}+|${NUMBER_WORD})|\\p{Nd}+(?:\\.\\p{Nd}+)?\\s*%`, "iu");
 // three or more number words in a row spell out a phone number or code
-const SPELLED_DIGITS = new RegExp(`(?:\\b${NUMBER_WORD}\\b[\\s,-]*){3,}`, "iu");
+const SPELLED_DIGITS = new RegExp(`(?:\\b(?:${NUMBER_WORD}|oh|o|double|triple|nil)\\b[\\s,.-]*){3,}`, "iu"); // "nine eight oh four"
 // single letters with spaces or dots between them hide a word ("b i t . l y", "o t p")
-const SPACED_OUT = /(?:\b\p{L}[\s.]+){3,}\p{L}\b/u;
+const SPACED_OUT = /(?:\b\p{L}[^\p{L}\p{N}]+){2,}\p{L}\b/u; // 3+ letters split by anything: "O T P", "u.p.i", "o-t-p"
 // Credential wording that never belongs in a school message, in English and the scripts parents read.
-const CREDENTIAL = /\b(otp|pin|password|passcode|cvv|upi|paytm|gpay|google pay|phonepe|bhim|sms|login|log in|sign in|whatsapp|hxxps?)\b|₹|ओटीपी|ओ टी पी|पासवर्ड|कोड|लिंक|फीस|शुल्क|पैसे|भुगतान|ಒಟಿಪಿ|ಪಾಸ್‌ವರ್ಡ್|ಕೋಡ್|ಲಿಂಕ್|ಶುಲ್ಕ|ಪಾವತಿ|ಹಣ|ஓடிபி|கடவுச்சொல்|கட்டணம்|செலுத்து|இணைப்பு|பணம்/iu;
+const CREDENTIAL = /\b(otp|pin|password|passcode|cvv|upi|paytm|gpay|google pay|phonepe|bhim|sms|login|log in|sign in|whatsapp|hxxps?)s?\b|₹|ओटीपी|ओ टी पी|पासवर्ड|कोड|लिंक|फीस|शुल्क|पैसे|भुगतान|ಒಟಿಪಿ|ಪಾಸ್‌ವರ್ಡ್|ಕೋಡ್|ಲಿಂಕ್|ಶುಲ್ಕ|ಪಾವತಿ|ಹಣ|ஓடிபி|கடவுச்சொல்|கட்டணம்|செலுத்து|இணைப்பு|பணம்/iu;
 // Everyday words that are also how a scam asks ("Code a maze" vs "send the code"): they count only with a
 // second such word, or with "you", "your", "me", "us", "now", "here" or "number".
 const ASK_WORDS = /\b(code|link|pay|payment|fee|fees|money|bank|account|call|reply|tap|click|verify|verification|transfer|send|share|open|enter|dot|slash)\b/giu;
@@ -52,8 +53,12 @@ export const GRADE_WORDS = /\b(grades?|marks|score[sd]?|percent|fail(ed|ing)?|pa
 // script becomes "an assignment": no word list for Hindi, Kannada or Tamil scam wording is ever complete.
 const TITLE_CHARS = /^[\p{Script=Latin}0-9 ,.:;'"&()!?+-]+$/u;
 
+// "0TP", "P1N": digits standing in for letters, checked on a copy only
+const unDigit = (s: string) => s.replace(/0/g, "o").replace(/[1!|]/g, "i").replace(/3/g, "e").replace(/5/g, "s").replace(/@/g, "a");
+const hasCredential = (s: string) => CREDENTIAL.test(s) || CREDENTIAL.test(unDigit(s)) || SPACED_OUT.test(unDigit(s));
+
 function risky(s: string): boolean {
-  return HAS_URL.test(s) || CREDENTIAL.test(s) || asksForSomething(s) || GRADE_WORDS.test(s) || SCORE.test(s) || SPELLED_DIGITS.test(s) || SPACED_OUT.test(s) || detectInjection(s).length > 0;
+  return HAS_URL.test(s) || hasCredential(s) || asksForSomething(s) || GRADE_WORDS.test(s) || SCORE.test(s) || SPELLED_DIGITS.test(s) || SPACED_OUT.test(s) || detectInjection(s).length > 0;
 }
 
 // Cut at a word boundary, without an ellipsis, so the shortened title is still something a draft can repeat.
@@ -66,10 +71,13 @@ function cap(s: string, max: number): string {
 
 // Titles and subjects: replaced whole (null) unless they are plain text with at most a short number
 // ("Chapter 4", "Exercise 6.2"). Nothing is trimmed out, so nothing half-hidden survives.
-export function cleanLabel(s: string | null | undefined, max: number): string | null {
+export function cleanLabel(s: string | null | undefined, max: number, blocked: string[] = []): string | null {
   if (!s) return null;
   const t = normalize(s).replace(/\s+/g, " ").trim();
   if (!t || !TITLE_CHARS.test(t) || risky(t)) return null;
+  // a title naming a classmate ("Help Priya with her notes") is replaced, like any other risky title
+  const words = new Set(t.toLowerCase().match(/\p{L}+/gu) ?? []);
+  if (blocked.some((w) => words.has(w))) return null;
   const digits = t.match(/\p{Nd}/gu)?.length ?? 0;
   if (digits > 4 || /\p{Nd}{4,}/u.test(t)) return null;
   return cap(t, max);
@@ -87,7 +95,7 @@ export const NAME_WORDS = new Set(("will may june april august joy hope grace fa
 // Notes are dropped whole when in doubt: any digit, a link, credential, payment, contact or grade wording,
 // instruction-like text, letters outside the Latin script (no name check covers them yet), a classmate's name
 // in any case, or a capitalized word that is not a known name, title or subject.
-export function cleanNote(n: string | null | undefined, known: string[], classmates: string[] = []): string | undefined {
+export function cleanNote(n: string | null | undefined, known: string[], classmates: string[]): string | undefined {
   if (!n || n.length > 400) return undefined;
   const t = normalize(n).replace(/\s+/g, " ").trim();
   if (/\p{Nd}/u.test(t) || risky(t)) return undefined;
@@ -115,6 +123,8 @@ export function unsafeForParents(text: string): string[] {
     const m = t.match(re);
     if (m) found.push(m[0]);
   }
+  const d = unDigit(t).match(CREDENTIAL) ?? unDigit(t).match(SPACED_OUT); // "0TP", "0 T P"
+  if (d && !found.length) found.push(d[0]);
   if (asksForSomething(t)) found.push(...(t.match(ASK_WORDS) ?? []));
   return found.map((m) => m.trim());
 }
