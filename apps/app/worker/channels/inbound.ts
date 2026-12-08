@@ -7,6 +7,9 @@ import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
+import { chatRepo } from "../api/intents";
+import { db as makeDb } from "@hallpass/db";
+import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
 
 // rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
 type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
@@ -178,6 +181,16 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (meta.media) {
     const stored = await storeMedia(env, e, meta.media);
     if (!stored.ok) { await reply(`I couldn't accept that file (${stored.reason.replace(/_/g, " ")}). Send a PDF, photo, Word file or voice note under 20 MB.`, { dm: true }); return true; }
+    const lessonId = who.role === "teacher" ? await lessonForReply(env, e) : null;
+    if (lessonId) {
+      try { await chatRepo(env, makeDb(env.DB), actor, e.correlationId).attachNotes(lessonId, { bytes: stored.bytes.slice().buffer }); }
+      catch (err) {
+        if (err instanceof AppError && !isRetryable(err)) { await reply("I couldn't share that file as notes. Send a PDF or a photo.", { dm: true }); return true; }
+        throw err;
+      }
+      await reply("Notes shared with the class.", { dm: true });
+      return true;
+    }
   }
 
   const open = await openAssignments(env, actor, e);
@@ -221,7 +234,7 @@ async function storeMedia(env: Env, e: Envelope, m: NonNullable<Meta["media"]>) 
   const key = `${e.schoolId}/${sha}`; // content-addressed per school; the same file twice is one object
   if (!(await env.FILES.head(key))) await env.FILES.put(key, bytes, { httpMetadata: { contentType: v.mime } });
   e.media = { key, mime: v.mime, sha256: sha, bytes: bytes.byteLength };
-  return { ok: true as const };
+  return { ok: true as const, bytes };
 }
 
 export async function loadActor(env: Env, who: Identity): Promise<Actor> {
@@ -252,6 +265,28 @@ async function openAssignments(env: Env, a: Actor, e: Envelope) {
   const i = e.chat.topicId ? list.findIndex((x) => x.topic === e.chat.topicId) : -1;
   if (i > 0) list.unshift(...list.splice(i, 1));
   return list.map(({ id, title, topic }) => ({ id, title, topicId: topic ?? undefined }));
+}
+
+// Completed / Partly / Not held under the lesson prompt (jobs/lesson-prompt.ts): p:lesson:<id>:<status>.
+// Backend's completeLesson checks the teacher has the class; a later tap changes the answer.
+async function onLessonButton(env: Env, ctx: IntentCtx, choice: string) {
+  const m = /^([\w-]{1,40}):(completed|partial|not_held)$/.exec(choice);
+  if (!m) return;
+  try { await chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId).completeLesson(m[1]!, { status: m[2] as AnsweredStatus }); }
+  catch (err) {
+    if (err instanceof AppError && !isRetryable(err)) return ctx.reply("I couldn't save that for this lesson.", { dm: true });
+    throw err;
+  }
+  await ctx.reply(m[2] === "completed" ? "Saved. Reply to the question with your notes any time to share them." : "Saved. The topic carries over to the next lesson.", { dm: true });
+}
+
+// A file sent as a reply to the lesson prompt is that lesson's notes. Found by the prompt's provider message id in
+// this private chat, so only the teacher who was asked, in their own chat, can attach to it.
+async function lessonForReply(env: Env, e: Envelope) {
+  if (e.chat.type !== "private" || !e.replyToMessageId) return null;
+  const r = await env.DB.prepare(`SELECT idem_key FROM outbox WHERE channel = ? AND chat_id = ? AND provider_message_id = ? AND idem_key LIKE '${LESSON_ASK}%'`)
+    .bind(e.channel, e.chat.id, e.replyToMessageId).first<{ idem_key: string }>();
+  return r ? r.idem_key.slice(LESSON_ASK.length) : null;
 }
 
 // /start and /link are where codes get guessed. Count attempts from this Telegram user in the last hour.
@@ -342,6 +377,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
+  if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)
     .first<{ id: string; schoolId: string; intent: string; state: string; workflowId: string | null; payload: string }>();
   if (!p || !["approve", "reject"].includes(b.choice)) return deps.button(ctx);
