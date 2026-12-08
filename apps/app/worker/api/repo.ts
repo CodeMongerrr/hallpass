@@ -1700,10 +1700,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const parsed = { fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model, ...(x.text ? { text: x.text.slice(0, 20_000) } : {}) };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
       const state = nextState(merged);
+      // Recovered: an earlier read of this brief failed (model or network) and this one worked.
+      const recovered = !!(await db.query.auditEvents.findFirst({ where: and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.resourceKind, "brief"), eq(t.auditEvents.resourceId, id), eq(t.auditEvents.action, "brief.read"), eq(t.auditEvents.outcome, "failed")) }));
       const res = await batch(db, [
         db.update(t.briefs).set({ parsed, ambiguities: merged.ambiguities, state, version: sql`${t.briefs.version} + 1`, updatedAt: now() })
           .where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "reading"))),
-        insertIfChanged(db, t.auditEvents, auditRow("brief.read", "brief", id, "ok", { state, questions: briefQuestions(merged).length, injection: x.injection.length })),
+        insertIfChanged(db, t.auditEvents, auditRow("brief.read", "brief", id, "ok", { state, questions: briefQuestions(merged).length, injection: x.injection.length, ...(recovered ? { recovered: true } : {}) })),
       ]);
       if (!changed(res[0])) throw new ConflictError("brief changed while reading");
       return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
