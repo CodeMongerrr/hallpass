@@ -38,4 +38,14 @@ describe("Activity descriptions", () => {
     expect(statusOf({ action: "assignment.create", outcome: "ok" }).label).toBe("Waiting for review");
     expect(statusOf({ action: "assignment.create", outcome: "denied" }).label).toBe("Blocked");
   });
+  it("tells the brief, sign-in and delivery steps in plain words", () => {
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "auth.sign_in", outcome: "denied", detail: { reason: "wrong_password" } }))
+      .toEqual({ sentence: "Ms. Rao couldn’t sign in.", note: "The password didn't match." });
+    expect(describeActivity({ actorKind: "user", actorName: "Ms. Rao", action: "brief.read", outcome: "ok", detail: { recovered: true, questions: 2 } }).note)
+      .toBe("It worked on a later try after the first read failed. 2 questions for the teacher before it can go out.");
+    expect(statusOf({ action: "delivery.accepted", outcome: "ok" }).label).toBe("Sent");
+    expect(statusOf({ action: "delivery.uncertain", outcome: "skipped" }).label).toBe("Not confirmed");
+    expect(workflowOf("send_failure")).toBe("reminders");
+    expect(workflowOf("auth.sign_in")).toBe("people");
+  });
 });
