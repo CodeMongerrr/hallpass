@@ -36,19 +36,20 @@ const body = async <S extends z.ZodType>(c: C, s: S): Promise<z.infer<S>> => s.p
 const limit = async (c: C, bucket: string) => { if (await rateLimited(c.env, `${bucket}:${ip(c) ?? "?"}`)) throw new RateLimited("rate_limited", 60); };
 
 // ---------- Idempotency-Key ----------
-// Multipart retries carry a fresh boundary, so its bytes are zeroed in a copy before hashing.
+// Multipart retries carry a fresh boundary, so its bytes are zeroed for the hash and put back right after.
+// Done in place on the cached body: a copy would double memory on a 20 MB upload.
 async function bodyHash(c: C) {
   const raw = new Uint8Array(await c.req.arrayBuffer());
   const boundary = /boundary=("?)([^";]+)\1/i.exec(c.req.header("content-type") ?? "")?.[2];
   if (!boundary) return sha256Hex(raw);
   const b = new TextEncoder().encode(boundary);
-  const copy = raw.slice();
-  for (let i = copy.indexOf(b[0]!); i !== -1 && i <= copy.length - b.length; i = copy.indexOf(b[0]!, i + 1)) {
+  const at: number[] = [];
+  for (let i = raw.indexOf(b[0]!); i !== -1 && i <= raw.length - b.length; i = raw.indexOf(b[0]!, i + 1)) {
     let j = 1;
-    while (j < b.length && copy[i + j] === b[j]) j++;
-    if (j === b.length) copy.fill(0, i, i + b.length);
+    while (j < b.length && raw[i + j] === b[j]) j++;
+    if (j === b.length) { at.push(i); raw.fill(0, i, i + b.length); }
   }
-  return sha256Hex(copy);
+  try { return await sha256Hex(raw); } finally { for (const i of at) raw.set(b, i); }
 }
 
 const MAX_UPLOAD_BODY = 21 * 1024 * 1024;
@@ -77,16 +78,17 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
     if (claim.contentType) headers.set("content-type", claim.contentType);
     return new Response(claim.response || null, { status: claim.status, headers });
   }
+  const mine = { ...ref, token: claim.token };
   await next();
   const res = c.res;
   const text = RETRYABLE(res.status) ? null : await res.clone().text();
   const keep = text !== null && text.length <= MAX_STORED_RESPONSE;
   try {
-    await finishIdempotency(db, ref, keep ? { status: res.status, contentType: res.headers.get("content-type"), response: text } : null);
+    await finishIdempotency(db, mine, keep ? { status: res.status, contentType: res.headers.get("content-type"), response: text } : null);
   } catch (err) {
     // The request itself succeeded; free the key so a retry is not stuck on 409, and say so in the log.
     console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "idempotency.finish", outcome: "error", error: String(err).slice(0, 200) }));
-    await finishIdempotency(db, ref, null).catch(() => undefined);
+    await finishIdempotency(db, mine, null).catch(() => undefined);
   }
 };
 

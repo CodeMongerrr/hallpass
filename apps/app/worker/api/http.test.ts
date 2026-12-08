@@ -128,8 +128,8 @@ describe("Idempotency-Key", () => {
     const t1 = await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }));
     expect(t1.status).toBe(409);
     expect((await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }))).headers.get("idempotent-replayed")).toBeNull();
-    // A claim left pending by a dead request blocks for a minute only.
-    await env.d1.prepare("INSERT INTO idempotency_keys (scope, route, key, body_hash, created_at) VALUES ('usr_rao', 'POST /api/assignments', 'stale-key-01', 'x', ?)").bind(Date.now() - 120_000).run();
+    // A claim left pending by a dead request blocks for ten minutes only.
+    await env.d1.prepare("INSERT INTO idempotency_keys (scope, route, key, body_hash, token, created_at) VALUES ('usr_rao', 'POST /api/assignments', 'stale-key-01', 'x', 'dead', ?)").bind(Date.now() - 11 * 60_000).run();
     const a = { classId: "cls_7b", title: "After stale", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" };
     expect((await call("/assignments", json(cookie, "stale-key-01", a))).status).toBe(201);
   });
@@ -146,6 +146,12 @@ describe("guardian and assignment views", () => {
     expect((await call("/work/wi_aarav_fr", { headers: { cookie } })).status).toBe(403);
     expect((await (await call("/guardian/children", { headers: { cookie } })).json()) as GuardianChild[]).toEqual([{ studentId: "stu_riya", firstName: "Riya", classId: "cls_7b", className: "7-B" }]);
     expect((await call("/guardian/children", { headers: { cookie: await signIn("rao@hallpass.test") } })).status).toBe(403);
+  });
+
+  it("hides unpublished work from guardians", async () => {
+    await env.d1.prepare("INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wi_riya_draft', 'sch_demo', 'asg_ratios', 'stu_riya', 'assigned')").run();
+    const cookie = await signIn("sunita@hallpass.test");
+    expect((await call("/work/wi_riya_draft", { headers: { cookie } })).status).toBe(404);
   });
 
   it("names who created each assignment", async () => {

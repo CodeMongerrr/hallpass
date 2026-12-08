@@ -3,6 +3,7 @@ CREATE TABLE `idempotency_keys` (
 	`route` text NOT NULL,
 	`key` text NOT NULL,
 	`body_hash` text NOT NULL,
+	`token` text NOT NULL,
 	`status` integer,
 	`content_type` text,
 	`response` text,

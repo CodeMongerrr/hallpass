@@ -180,6 +180,7 @@ export const idempotencyKeys = sqliteTable("idempotency_keys", {
   route: text("route").notNull(), // method + path, ids included
   key: text("key").notNull(),
   bodyHash: text("body_hash").notNull(),
+  token: text("token").notNull(), // the claim's owner; only it may write the result
   status: integer("status"), // null while the first request is running
   contentType: text("content_type"),
   response: text("response"),

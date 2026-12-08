@@ -213,33 +213,37 @@ export async function submitDemoRequest(db: DB, r: { name: string; school: strin
 // Not tenant data in itself, but responses hold school data, so a row is only ever read back by the same
 // caller (scope), route and key.
 export const IDEM_TTL_MS = 24 * 3600_000;
-const IDEM_PENDING_MS = 60_000; // a claim with no result after this is treated as abandoned (isolate died mid-request)
+const IDEM_PENDING_MS = 10 * 60_000; // a claim with no result after this is treated as abandoned (isolate died mid-request)
 type IdemRef = { scope: string; route: string; key: string };
 const idemWhere = (r: IdemRef) => and(eq(t.idempotencyKeys.scope, r.scope), eq(t.idempotencyKeys.route, r.route), eq(t.idempotencyKeys.key, r.key));
-export type IdemClaim = { kind: "new" } | { kind: "replay"; status: number; contentType: string | null; response: string } | { kind: "mismatch" } | { kind: "in_progress" };
+export type IdemClaim = { kind: "new"; token: string } | { kind: "replay"; status: number; contentType: string | null; response: string } | { kind: "mismatch" } | { kind: "in_progress" };
 
 export async function claimIdempotency(db: DB, r: IdemRef & { bodyHash: string; now: Date }): Promise<IdemClaim> {
   await db.delete(t.idempotencyKeys).where(and(idemWhere(r), or(
     lt(t.idempotencyKeys.createdAt, new Date(r.now.getTime() - IDEM_TTL_MS)),
     and(isNull(t.idempotencyKeys.status), lt(t.idempotencyKeys.createdAt, new Date(r.now.getTime() - IDEM_PENDING_MS))),
   )));
-  const ins = await db.insert(t.idempotencyKeys).values({ scope: r.scope, route: r.route, key: r.key, bodyHash: r.bodyHash, createdAt: r.now }).onConflictDoNothing().run();
-  if (changed(ins)) return { kind: "new" };
+  const token = uid();
+  const ins = await db.insert(t.idempotencyKeys).values({ scope: r.scope, route: r.route, key: r.key, bodyHash: r.bodyHash, token, createdAt: r.now }).onConflictDoNothing().run();
+  if (changed(ins)) return { kind: "new", token };
   const row = await db.query.idempotencyKeys.findFirst({ where: idemWhere(r) });
   if (!row || row.status === null) return { kind: "in_progress" };
   if (row.bodyHash !== r.bodyHash) return { kind: "mismatch" };
   return { kind: "replay", status: row.status, contentType: row.contentType, response: row.response ?? "" };
 }
 
-// For the cron: drop everything past the 24 h window.
-export async function purgeIdempotency(db: DB, now = new Date()) {
-  await db.delete(t.idempotencyKeys).where(lt(t.idempotencyKeys.createdAt, new Date(now.getTime() - IDEM_TTL_MS)));
+// For the cron: drop rows past the 24 h window, at most `limit` per call so one run stays short. Returns rows removed.
+export async function purgeIdempotency(db: DB, now = new Date(), limit = 1000) {
+  const r = await db.run(sql`DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys WHERE created_at < ${now.getTime() - IDEM_TTL_MS} LIMIT ${limit})`);
+  return (r as { meta?: { changes?: number } }).meta?.changes ?? 0;
 }
 
 // Stores the outcome, or frees the key (res null) so a retry after a server error runs again.
-export async function finishIdempotency(db: DB, r: IdemRef, res: { status: number; contentType: string | null; response: string } | null) {
-  if (!res) await db.delete(t.idempotencyKeys).where(idemWhere(r));
-  else await db.update(t.idempotencyKeys).set(res).where(idemWhere(r));
+// Matched on the claim token, so a request that outlived its claim never overwrites a later one.
+export async function finishIdempotency(db: DB, r: IdemRef & { token: string }, res: { status: number; contentType: string | null; response: string } | null) {
+  const mine = and(idemWhere(r), eq(t.idempotencyKeys.token, r.token));
+  if (!res) await db.delete(t.idempotencyKeys).where(mine);
+  else await db.update(t.idempotencyKeys).set(res).where(mine);
 }
 
 // ---------- roster matching (pure) ----------
@@ -548,7 +552,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await guard("progress.view", { classId: w.classId, studentId: w.w.studentId }, ["work_item", id]);
       if (actor.role !== "guardian") return toWorkItem(w);
       // Guardians get the plain projection only: no blocked reason, submissions, files or feedback.
-      const a = (await getAssignment(w.w.assignmentId, "progress.view"));
+      const a = await getAssignment(w.w.assignmentId, "progress.view");
+      if (a.state !== "published") { await found(undefined, "work_item", id, "progress.view"); throw new NotFoundError("work_item"); } // drafts and cancelled work stay hidden
       return { view: "guardian", id: w.w.id, assignmentId: a.id, studentId: w.w.studentId, childFirstName: w.studentName.split(" ")[0] ?? w.studentName,
         title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: w.w.state, overdue: isOverdue(a.dueAt, w.w.state, now()) };
     },

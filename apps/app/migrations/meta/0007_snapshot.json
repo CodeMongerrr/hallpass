@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a03dc181-ac47-4744-b8a2-46a466003a24",
+  "id": "038d7646-a3ba-4099-85b8-08786daa789f",
   "prevId": "e5cee3d8-01d4-46d9-9cda-098a05a4eb50",
   "tables": {
     "assignment_targets": {
@@ -1024,6 +1024,13 @@
         },
         "body_hash": {
           "name": "body_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token": {
+          "name": "token",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
