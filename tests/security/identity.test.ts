@@ -22,7 +22,7 @@ async function deliver(update: unknown) {
   await telegramWebhook(post(update), h.env);
   for (const m of h.inbound.slice(before)) await processInbound(h.env, m.body.inboundId);
 }
-const outboxRows = () => h.sql(`SELECT chat_id, topic_id, payload FROM outbox ORDER BY created_at`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+const outboxRows = () => h.sql(`SELECT chat_id, topic_id, payload FROM outbox ORDER BY rowid`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
 const hash = (c: string) => createHash("sha256").update(c.trim().toUpperCase()).digest("hex");
 
 describe("cross-school", () => {
@@ -240,7 +240,7 @@ describe("forum topic", () => {
 });
 
 describe("quick actions", () => {
-  const lastOut = () => JSON.parse(h.sql(`SELECT payload FROM outbox ORDER BY created_at DESC LIMIT 1`)[0].payload);
+  const lastOut = () => JSON.parse(h.sql(`SELECT payload FROM outbox ORDER BY rowid DESC LIMIT 1`)[0].payload);
   it("a private reply with no buttons ends with the person's quick actions", async () => {
     deps.handle = async (ctx) => { await ctx.reply("You have 2 things due"); };
     await deliver(msgUpdate({ from: 501, chat: 501, text: "what's due" }));
