@@ -46,10 +46,12 @@ function useClock() {
 }
 
 /** Real mode: GET /api/tracker for the viewed minute, refetched on every school reload (live events, reconnect). */
-function useWhereabouts(minute: number, isNow: boolean, tz: string, syncAt: number | null) {
+function useWhereabouts(minute: number, isNow: boolean, tz: string, syncAt: number | null, onDuty: boolean) {
   const [data, setData] = useState<{ positions: Position[] | null; error: ApiProblem | null }>({ positions: null, error: null });
   useEffect(() => {
     if (DEMO) return;
+    // Privacy: no positions at all outside the school's duty hours. Clears what was shown; refetches when duty starts.
+    if (!onDuty) { setData({ positions: [], error: null }); return; }
     let live = true;
     // "Now" asks for this instant, so a check-in made a moment ago counts; other times use the viewed minute.
     const at = isNow ? new Date() : atSchoolMinute(tz, minute);
@@ -64,7 +66,7 @@ function useWhereabouts(minute: number, isNow: boolean, tz: string, syncAt: numb
       })) });
     }, (e) => live && setData((d) => ({ ...d, error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load where teachers are.", 0, "internal") }))), 200); // debounce the scrubber
     return () => { live = false; clearTimeout(t); };
-  }, [minute, isNow, tz, syncAt]);
+  }, [minute, isNow, tz, syncAt, onDuty]);
   return data;
 }
 
@@ -202,7 +204,7 @@ export function Tracker() {
   const [selected, setSelected] = useState<string>();
   const isTeacher = s.me?.role === "teacher";
 
-  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at);
+  const real = useWhereabouts(minute, view === null, s.school.timezone, s.sync.at, inDay);
   const positions = DEMO ? s.teachers.map((t) => positionAt(t.id, minute, nowMin, s.checkins, s.timetable, now)) : real.positions ?? [];
   const floors = [...new Set(s.rooms.map((r) => r.floor))].sort();
   const floorRooms = s.rooms.filter((r) => r.floor === floor);
@@ -245,7 +247,7 @@ export function Tracker() {
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
-          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
+          {!DEMO && <p role="status" className="px-1 pb-2 text-sm text-ink-2">{!inDay ? `Tracking is off outside school hours. It comes back on at ${fromMin(DAY_START)} school time.` : real.positions === null ? "Loading where everyone is…" : real.positions.length === 0 ? "No teachers to show yet." : `Showing ${fromMin(minute)}.`}</p>}
           <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px] lg:min-w-0" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
@@ -307,6 +309,7 @@ export function Tracker() {
           )}
           <Card className="p-4" as="div">
             <h2 className="mb-2 font-extrabold">Everyone at {fromMin(minute)}</h2>
+            {!DEMO && !inDay && <p className="text-sm text-ink-2">Nobody's position is shown outside school hours.</p>}
             <ul className="divide-y divide-rule">
               {positions.map((p) => {
                 const t = s.teachers.find((x) => x.id === p.teacherId)!, room = roomOf(p.roomId);
