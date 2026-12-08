@@ -272,13 +272,19 @@ export type RoomChange = { slotId: string; date: string; roomId: string; roomNam
 //   each was published; notesToShare: lessons held in the last week with no notes shared yet
 export type DayChange = {
   kind: "covering" | "covered" | "not_covered" | "room"; slotId: string; start: string; end: string;
+  coverRequestId: string | null; accepted: boolean | null; // covering: whether you've said yes yet
   className: string | null; subject: string | null; roomName: string | null; otherTeacher: string | null; publishedAt: string | null;
 };
 export type DayChanges = { date: string; changes: DayChange[]; notesToShare: number };
+// POST /api/cover/:id/respond { accept, reason? } -> CoverRequest   the assigned cover teacher only. Accept confirms;
+//   decline returns the lesson to the coordinator as uncovered and keeps that teacher off its candidates.
+export type CoverResponseReq = { accept: boolean; reason?: string };
 
 export type CoverRequest = {
   id: string; absentTeacherId: string; slot: TimetableSlot; date: string;
   coverTeacherId: string | null; state: "open" | "proposed" | "assigned" | "declined" | "cancelled";
+  acceptedAt: string | null; // the covering teacher said yes; assigned with null = waiting for their reply
+  declinedBy: string[]; // teachers who said they can't cover this lesson; never offered it again
   candidates: CoverCandidate[]; // ranked best first
   explanation: string; // why the first candidate leads, in one or two plain sentences written in code; "" once assigned
 };
@@ -300,7 +306,9 @@ export type AttendanceRecord = {
 
 // POST /api/attendance/students  teacher of the class. Everyone gets `status` unless listed in `exceptions`.
 // Only changes are written, so sending the same sheet twice adds nothing. -> MarkRes
-export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[] };
+//   only: mark just the listed students and leave everyone else unmarked (the web roll call); a listed student whose
+//   mark changes needs a note saying why, and the earlier mark stays in the history.
+export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[]; only?: boolean };
 // POST /api/attendance/teachers  coordinator (their grades' teachers) or admin. Absent or leave opens cover
 // requests for that day's timetable slots. -> MarkRes
 export type MarkTeachersReq = { date: string; entries: { teacherId: string; status: AttendanceStatus; note?: string }[] };

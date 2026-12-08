@@ -87,3 +87,37 @@ describe("room changes and a teacher's day", () => {
     expect(JSON.stringify(iyer)).not.toMatch(/Riya|Aarav/); // no learner names in a teacher's change feed
   });
 });
+
+describe("cover responses (#77)", () => {
+  const TUESDAY = "2026-12-15";
+  it("waits for the cover teacher, who can accept or decline; a decline reopens the lesson without offering it to them again", async () => {
+    const admin = as(db, actors.admin);
+    await admin.importTimetable(["teacher_email,class,room,subject,weekday,start,end", "rao@a.test,7-B,Room 1,Maths,2,09:00,09:45"].join("\n"), false).catch(() => undefined);
+    await as(db, actors.coord7).markTeachers({ date: TUESDAY, entries: [{ teacherId: "tA", status: "leave" }] });
+    const req = (await admin.listCover(TUESDAY)).find((c) => c.absentTeacherId === "tA")!;
+    expect(req.candidates.map((c) => c.teacherId)).toContain("tA3");
+    expect(await admin.assignCover(req.id, "tA3")).toMatchObject({ state: "assigned", acceptedAt: null }); // waiting for a reply
+    const iyer = as(db, { userId: "tA3", schoolId: "A", role: "teacher", classIds: ["c8a"] } as never);
+    expect((await iyer.myDay(TUESDAY)).changes).toEqual([expect.objectContaining({ kind: "covering", coverRequestId: req.id, accepted: false })]);
+    await expect(as(db, actors.teacher8a).respondCover(req.id, { accept: true })).rejects.toThrow(ForbiddenError); // not theirs
+    const declined = await iyer.respondCover(req.id, { accept: false, reason: "parent meeting" });
+    expect(declined).toMatchObject({ state: "open", coverTeacherId: null });
+    const again = (await admin.listCover(TUESDAY)).find((c) => c.id === req.id)!;
+    expect(again.declinedBy).toEqual(["tA3"]);
+    expect(again.candidates.map((c) => c.teacherId)).not.toContain("tA3");
+    await expect(iyer.respondCover(req.id, { accept: true })).rejects.toThrow(ForbiddenError); // no longer theirs
+  });
+});
+
+describe("roll call (#77)", () => {
+  const DAY = "2026-12-16";
+  it("leaves learners nobody marked as unmarked, and asks why when a saved mark changes", async () => {
+    const r = as(db, actors.teacher);
+    await r.markStudents({ classId: "c7b", date: DAY, only: true, exceptions: [{ studentId: "s1", status: "present" }] });
+    expect(await as(db, actors.coord7).missingMarks(DAY)).toEqual([{ classId: "c7b", className: "7-B", students: 2, marked: 1 }]); // Aarav stays unmarked
+    await expect(r.markStudents({ classId: "c7b", date: DAY, only: true, exceptions: [{ studentId: "s1", status: "absent" }] })).rejects.toThrow(/reason/);
+    await r.markStudents({ classId: "c7b", date: DAY, only: true, exceptions: [{ studentId: "s1", status: "absent", note: "left at 9" }] });
+    const rows = await as(db, actors.admin).listAttendance({ kind: "student", classId: "c7b", from: DAY, to: DAY });
+    expect(rows).toEqual([expect.objectContaining({ subjectId: "s1", status: "absent", note: "left at 9", supersedesId: expect.any(String) })]);
+  });
+});
