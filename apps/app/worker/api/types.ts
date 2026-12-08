@@ -83,7 +83,9 @@ export type RosterPreviewReq = { rows: RosterRow[] };
 export type RosterPreviewRow = RosterRow & { match: "exact" | "near" | "none"; candidate?: { id: string; name: string }; candidates?: { id: string; name: string }[] };
 // POST /api/classes/:id/roster/commit  only rows the teacher reviewed; near matches must carry a decision.
 export type RosterCommitReq = { rows: (RosterRow & { decision: "new" | "skip" | { mergeInto: string } })[] };
-export type RosterCommitRes = { created: number; skipped: number; merged: number; correlationId: string };
+// blocked: "new" rows whose name and guardian phone match a student in another class. Moving a student is only ever
+//   explicit (POST /api/students/:id/move); an import never creates a second record for them.
+export type RosterCommitRes = { created: number; skipped: number; merged: number; blocked: number; correlationId: string };
 export type RosterFilePreview = { rows: RosterPreviewRow[]; issues: { line: number; question: string }[] };
 export type RosterColumn = "name" | "className" | "guardianName" | "guardianPhone";
 export type RosterTable = {
@@ -92,6 +94,27 @@ export type RosterTable = {
   fromImage?: boolean;
 };
 export type RosterReviewRow = RosterRow & { className?: string };
+
+// ---------- roster across classes (a term change, a workbook with one sheet per class) ----------
+// POST /api/roster/review { rows } -> RosterSchoolReview   changes nothing. Each row names its class; rows for a class
+//   the caller can't import to, or that doesn't exist, come back unmatched. A missing row never means "remove".
+export type RosterSource = { table: string; row: number; unclear?: boolean }; // sheet/page label and row, as RosterTable gives them
+export type RosterSchoolRow = RosterReviewRow & { source?: RosterSource };
+// group: new | existing (same record) | possible (a near match in this class) | decide (an unclear cell to confirm, or the
+//   same name in another class: shown with what a move would touch, never moved here)
+export type RosterGroup = "new" | "existing" | "possible" | "decide";
+export type RosterElsewhere = { studentId: string; name: string; classId: string; className: string; samePhone: boolean; openWork: number; guardians: number; linked: boolean };
+export type RosterSchoolReviewRow = RosterPreviewRow & { source?: RosterSource; group: RosterGroup; elsewhere?: RosterElsewhere[] };
+export type RosterSchoolReview = {
+  classes: { classId: string; className: string; rows: RosterSchoolReviewRow[]; issues: { line: number; question: string; source?: RosterSource }[] }[];
+  unmatched: { className: string; rows: RosterSource[]; count: number }[];
+  summary: { new: number; existing: number; possible: number; decide: number; unmatchedClasses: number; unmatchedRows: number };
+};
+// POST /api/roster/commit { classes: [{ classId, rows }] } -> RosterSchoolCommitRes   one receipt per class; a class that
+//   fails is named with its reason and the others still apply. Retrying is safe: rows already imported are skipped.
+export type RosterSchoolCommitReq = { classes: { classId: string; rows: RosterCommitReq["rows"] }[] };
+export type RosterSchoolCommitRes = { classes: ({ classId: string; className: string | null; ok: true } & Omit<RosterCommitRes, "correlationId">
+  | { classId: string; className: string | null; ok: false; error: string })[]; correlationId: string };
 
 // ---------- assignments ----------
 export type Target = { kind: "class" | "group" | "student"; id: string };

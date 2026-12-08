@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Grade, RosterCommitReq, RosterCommitRes, RosterFilePreview, RosterColumn, RosterReviewRow, RosterTable } from "../../worker/api/types";
+import type { Grade, RosterCommitReq, RosterCommitRes, RosterFilePreview, RosterColumn, RosterReviewRow, RosterSchoolCommitRes, RosterSchoolReview, RosterSchoolRow, RosterTable } from "../../worker/api/types";
 import { api, useMutation } from "../lib/api";
 import { readRosterSource, rosterFormats } from "../lib/roster-intake";
 import { actions, useStore } from "../lib/store";
@@ -66,6 +66,7 @@ export function LiveRoster() {
   const [checkedRows, setCheckedRows] = useState<number[]>([]);
   const [decisions, setDecisions] = useState<(Decision | null)[]>([]);
   const [receipt, setReceipt] = useState<RosterCommitRes>();
+  const [multi, setMulti] = useState<RosterSchoolReview>();
 
   const table = tables[tableIndex];
   const className = classes.find((row) => row.id === classId)?.name;
@@ -73,7 +74,7 @@ export function LiveRoster() {
     chooseTable(index); setMapping(choices[index] ? detect(choices[index]) : undefined); setEdits({});
     setCheckedScan(false); setPage(0); setPreview(undefined); setDecisions([]);
   };
-  const clearRows = () => { setTables([]); selectTable(0, []); setReceipt(undefined); };
+  const clearRows = () => { setTables([]); selectTable(0, []); setReceipt(undefined); setMulti(undefined); };
 
   const read = useMutation(async (_key, id: string, source: File | string) => {
     clearRows();
@@ -95,9 +96,25 @@ export function LiveRoster() {
     setReceipt(await api<RosterCommitRes>(`/api/classes/${id}/roster/commit`, { method: "POST", idemKey, body: { rows } }));
     void actions.load();
   });
-  const reset = () => { clearRows(); read.reset(); compare.reset(); save.reset(); };
-  const busy = read.pending || compare.pending || save.pending;
-  const error = read.error ?? compare.error ?? save.error;
+  // Every sheet (or a class column) at once: each row goes to the class it names, or the sheet's name.
+  const compareAll = useMutation(async () => {
+    const all: RosterSchoolRow[] = tables.flatMap((tb, ti) => {
+      const map = ti === tableIndex && mapping ? mapping : detect(tb);
+      if (map.name < 0) return [];
+      return tb.rows.flatMap((entry, ri) => {
+        const edit = ti === tableIndex ? edits[ri] : undefined;
+        if (edit?.skip) return [];
+        const cell = (f: RosterColumn) => edit?.[f] ?? entry.cells[map[f]] ?? "";
+        return [{ name: cell("name"), className: cell("className") || tb.label, guardianName: cell("guardianName") || undefined, guardianPhone: cell("guardianPhone") || undefined,
+          source: { table: tb.label, row: ri + 1, ...(entry.unclear ? { unclear: true } : {}) } }];
+      });
+    }).filter((r) => r.name.trim());
+    setMulti(await api<RosterSchoolReview>("/api/roster/review", { method: "POST", body: { rows: all } }));
+  });
+  const reset = () => { clearRows(); read.reset(); compare.reset(); save.reset(); compareAll.reset(); };
+  const busy = read.pending || compare.pending || save.pending || compareAll.pending;
+  const error = read.error ?? compare.error ?? save.error ?? compareAll.error;
+  const multiClass = tables.length > 1 || (mapping?.className ?? -1) >= 0;
   const rows = table && mapping ? table.rows.map((entry, index) => {
     const edit = edits[index];
     const value = Object.fromEntries(columns.map(([field]) => [field, edit?.[field] ?? entry.cells[mapping[field]] ?? ""])) as RosterReviewRow;
@@ -149,7 +166,7 @@ export function LiveRoster() {
         </form>
       )}
       {error && <ProblemNotice problem={error} />}
-      {receipt ? (
+      {multi ? <MultiReview review={multi} onBack={() => setMulti(undefined)} /> : receipt ? (
         <section className="rounded-xl border border-rule bg-white p-5" aria-live="polite">
           <h2 className="text-xl font-bold">Roster imported</h2>
           <p className="mt-1">{receipt.created} added, {receipt.merged} merged, {receipt.skipped} skipped.</p>
@@ -234,10 +251,93 @@ export function LiveRoster() {
               <Button tone="ghost" disabled={(page + 1) * pageSize >= rows.length || busy} onClick={() => setPage(page + 1)}>Next rows</Button>
             </div>}
             <Button disabled={busy || !distinct || mapping.name < 0 || activeRows.length === 0 || (table.fromImage && !checkedScan)}
-              onClick={() => void compare.run(classId, activeRows.map((row) => row.value), activeRows.map((row) => row.index))}>{compare.pending ? "Checking…" : "Check for matches"}</Button>
+              onClick={() => void compare.run(classId, activeRows.map((row) => row.value), activeRows.map((row) => row.index))}>{compare.pending ? "Checking…" : `Update ${className ?? "one class"}`}</Button>
+            {multiClass && <Button tone="ghost" disabled={busy || !distinct || (table.fromImage && !checkedScan)} onClick={() => void compareAll.run()}>{compareAll.pending ? "Checking…" : "Review multiple classes"}</Button>}
           </div>
         </section>
       ) : null}
     </>
+  );
+}
+
+const GROUPS = [["decide", "Needs a decision"], ["possible", "Possible matches"], ["new", "New students"], ["existing", "Existing records"]] as const;
+const where = (src?: RosterSchoolRow["source"]) => src ? `${src.table}, row ${src.row}` : "";
+
+/** Several classes at once: what will change per class, decisions where a person must choose, then one receipt per class. */
+function MultiReview({ review, onBack }: { review: RosterSchoolReview; onBack: () => void }) {
+  const first = (g: string) => g === "existing" ? "skip" : g === "new" ? "new" : null;
+  const [decisions, setDecisions] = useState<Record<string, Decision | null>>(() =>
+    Object.fromEntries(review.classes.flatMap((c) => c.rows.map((r, i) => [`${c.classId}:${i}`, first(r.group)]))));
+  const [filter, setFilter] = useState<"all" | "open">("all");
+  const [done, setDone] = useState<RosterSchoolCommitRes>();
+  const save = useMutation(async (idemKey) => {
+    const classes = review.classes.filter((c) => !c.issues.length).map((c) => ({ classId: c.classId, rows: c.rows.map(({ name, guardianName, guardianPhone }, i) => ({ name, guardianName, guardianPhone, decision: decisions[`${c.classId}:${i}`] ?? "skip" })) }));
+    setDone(await api<RosterSchoolCommitRes>("/api/roster/commit", { method: "POST", idemKey, body: { classes } }));
+    void actions.load();
+  });
+  const open = Object.values(decisions).filter((d) => d === null).length;
+  const s = review.summary;
+  // A private list of what is still unresolved, built in the browser; nothing is uploaded.
+  const unresolved = [["Class", "Student", "Source", "Why"], ...review.unmatched.flatMap((u) => (u.rows.length ? u.rows : [undefined]).map((src) => [u.className, "", where(src), "No class with this name you can import to"])),
+    ...review.classes.flatMap((c) => [...c.issues.map((x) => [c.className, "", where(x.source), x.question]),
+      ...c.rows.flatMap((r, i) => decisions[`${c.classId}:${i}`] === null ? [[c.className, r.name, where(r.source), r.group === "decide" ? "Needs a decision" : "Possible match"]] : [])])];
+  const csv = unresolved.map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+
+  if (done) return (
+    <section className="rounded-xl border border-rule bg-white p-5" aria-live="polite">
+      <h2 className="text-xl font-bold">Roster imported</h2>
+      <ul className="mt-2 space-y-1">{done.classes.map((c) => <li key={c.classId}>{c.ok
+        ? <><strong>{c.className}</strong>: {c.created} added, {c.merged} merged, {c.skipped} skipped{c.blocked ? `, ${c.blocked} already in another class (move them from People)` : ""}.</>
+        : <span className="text-pen"><strong>{c.className ?? "A class"}</strong>: not imported. {c.error}</span>}</li>)}</ul>
+      <p className="mt-3 flex flex-wrap gap-4"><LinkButton to="/admin/people" tone="ghost">Manage invites</LinkButton><LinkButton to={`/admin/operations/audit/${encodeURIComponent(done.correlationId)}`} tone="ghost">View import activity</LinkButton></p>
+    </section>
+  );
+  return (
+    <section className="overflow-hidden rounded-xl border border-rule bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule p-4">
+        <div><h2 className="text-lg font-bold">Review classes</h2>
+          <p className="text-sm text-ink-2">{s.new} new, {s.existing} already here, {s.possible} possible matches, {s.decide} {s.decide === 1 ? "needs" : "need"} a decision{s.unmatchedClasses ? `, ${s.unmatchedClasses} unmatched ${s.unmatchedClasses === 1 ? "class" : "classes"}` : ""}. Nobody is removed or moved by an import.</p></div>
+        <div className="flex flex-wrap gap-2">
+          <Button tone="ghost" onClick={onBack}>Back to rows</Button>
+          <Button tone="ghost" aria-pressed={filter === "open"} onClick={() => setFilter(filter === "open" ? "all" : "open")}>{filter === "open" ? "Show all rows" : "Show unresolved only"}</Button>
+          {unresolved.length > 1 && <a className="inline-flex items-center text-sm font-semibold underline" download="unresolved-rows.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`}>Download unresolved rows</a>}
+          <Button disabled={save.pending || open > 0 || !review.classes.some((c) => !c.issues.length)} onClick={() => void save.run()}>{save.pending ? "Importing…" : open ? `Decide ${open} more` : "Import classes"}</Button>
+        </div>
+      </div>
+      {save.error && <div className="p-4"><ProblemNotice problem={save.error} /></div>}
+      {review.unmatched.length > 0 && <div role="alert" className="border-b border-rule bg-pen-soft p-4 text-sm">
+        <p className="font-semibold">These class names don't match a class you can import to. Rename the sheet or column value, or add the class, then read the roster again:</p>
+        <ul className="mt-1 list-disc pl-5">{review.unmatched.map((u) => <li key={u.className}>{u.className}: {u.count} {u.count === 1 ? "row" : "rows"}</li>)}</ul>
+      </div>}
+      {review.classes.map((c) => <div key={c.classId} className="border-b border-rule">
+        <h3 className="bg-paper px-4 py-2 font-bold">{c.className}</h3>
+        {c.issues.length > 0 && <ul className="bg-pen-soft px-4 py-2 text-sm text-pen">{c.issues.map((x, i) => <li key={i}>{where(x.source)}: {x.question}</li>)}<li className="font-semibold">This class is left out until these are fixed.</li></ul>}
+        {GROUPS.map(([g, label]) => {
+          const rows = c.rows.map((r, i) => ({ r, i, k: `${c.classId}:${i}` })).filter(({ r, k }) => r.group === g && (filter === "all" || decisions[k] === null));
+          if (!rows.length) return null;
+          return <div key={g}><p className="px-4 pt-3 font-mono text-xs uppercase tracking-wider text-ink-2">{label} · {rows.length}</p>
+            <ul className="divide-y divide-rule">{rows.map(({ r, k }) => {
+              const chosen = decisions[k];
+              const candidates = r.candidates ?? (r.candidate ? [r.candidate] : []);
+              const sure = r.elsewhere?.some((e) => e.samePhone);
+              return <li key={k} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <div><p className="font-semibold">{r.name}</p>
+                  <p className="text-sm text-ink-2">{where(r.source)}{r.source?.unclear && <span className="text-pen"> · a cell was hard to read, check the original</span>}</p>
+                  {r.elsewhere?.map((e) => <p key={e.studentId} className="text-sm text-pen">Already in {e.className}{e.samePhone ? " with the same guardian mobile" : " (same name)"}: {e.openWork} open {e.openWork === 1 ? "task" : "tasks"}, {e.guardians} {e.guardians === 1 ? "guardian" : "guardians"}{e.linked ? ", signed in" : ""}. To change class, move them from People.</p>)}
+                </div>
+                <Select aria-label={`Import decision for ${r.name}`} value={typeof chosen === "object" && chosen ? `merge:${chosen.mergeInto}` : chosen ?? ""} onChange={(event) => {
+                  const v = event.target.value;
+                  setDecisions((d) => ({ ...d, [k]: v.startsWith("merge:") ? { mergeInto: v.slice(6) } : v === "new" || v === "skip" ? v : null }));
+                }}>
+                  <option value="" disabled>Choose an action</option>
+                  {r.match !== "exact" && !sure && <option value="new">{r.elsewhere ? "Add as a different student" : "Add as new"}</option>}
+                  {candidates.map((cand) => <option key={cand.id} value={`merge:${cand.id}`}>Merge into {cand.name}</option>)}
+                  <option value="skip">Skip this row</option>
+                </Select>
+              </li>;
+            })}</ul></div>;
+        })}
+      </div>)}
+    </section>
   );
 }
