@@ -150,36 +150,71 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
       for (const d of decide(it.state, it.dueAt, it.lastActivityAt, now, pol.ladder)) {
         const seen = await env.DB.prepare(`SELECT 1 FROM reminder_decisions WHERE work_item_id = ? AND rule = ? AND slot = ?`).bind(it.id, d.rule, slot).first();
         if (seen) continue;
-        let decision: string = d.decision;
         let outboxId: string | null = null;
         if (d.audience === "teacher") {
           // Recorded after the digest is queued (below), so the row says what really happened.
           (teacherDigest.get(it.assignmentId) ?? teacherDigest.set(it.assignmentId, []).get(it.assignmentId)!).push({ it, rule: d.rule, slot });
           continue;
-        } else if (d.audience) {
-          const to = d.audience === "student" ? await studentChat(env, it, s.id) : pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
-          if (!to.length) { decision = "skip_optout"; tally("no_destination", d.audience); } // guardian not opted in, or nobody linked on Telegram
-          else if (d.audience === "guardian" && approval) { decision = "pending_approval"; tally("waiting_approval", "guardian"); }
-          else {
-            tally(quiet ? "held_quiet" : "queued", d.audience, to.length);
-            if (!opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone);
-          }
         }
-        await record(it, d.rule, slot, decision, outboxId);
+        const to = d.audience === "student" ? await studentChat(env, it, s.id) : d.audience === "guardian" && pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
+        const o = deliveryOutcome(d, { destinations: to.length, quiet, approval });
+        if (o.outcome && d.audience) tally(o.outcome, d.audience, o.outcome === "queued" || o.outcome === "held_quiet" ? to.length : 1);
+        if (o.sends && !opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone);
+        await record(it, d.rule, slot, o.decision, outboxId);
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
       const first = list[0]!.it;
       const chatId = await telegramChat(env, first.teacherId, s.id);
-      tally(!chatId ? "no_destination" : quiet ? "held_quiet" : "queued", "teacher");
+      const o = deliveryOutcome({ rule: "overdue_teacher", decision: "send", audience: "teacher" }, { destinations: chatId ? 1 : 0, quiet, approval });
+      tally(o.outcome!, "teacher");
       const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
       const outboxId = chatId && !opts.dryRun ? await enqueue(env, {
         idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId: await assignmentChain(env, s.id, assignmentId, chains), chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
       }) : null;
-      for (const x of list) await record(x.it, x.rule, x.slot, chatId ? "send" : "skip_optout", outboxId);
+      for (const x of list) await record(x.it, x.rule, x.slot, o.decision, outboxId);
     }
   }
+}
+
+// Pure: what one ladder step does under a policy. The sweep and the policy preview both call this, so a preview
+// can't promise something a run won't do.
+export function deliveryOutcome(d: Decision, p: { destinations: number; quiet: number | null; approval: boolean }): { decision: string; outcome: RunOutcome | null; sends: boolean } {
+  if (!d.audience) return { decision: d.decision, outcome: null, sends: false };
+  if (!p.destinations) return { decision: "skip_optout", outcome: "no_destination", sends: false }; // guardian not opted in, or nobody linked on Telegram
+  if (d.audience === "guardian" && p.approval) return { decision: "pending_approval", outcome: "waiting_approval", sends: false };
+  return { decision: d.decision, outcome: p.quiet ? "held_quiet" : "queued", sends: true };
+}
+
+// ----- policy preview (#71): the same decide() and deliveryOutcome() a run uses, over given items, sending nothing -----
+export type PreviewItem = { state: WorkState; dueAt: number; lastActivityAt: number | null; destinations?: Partial<Record<Audience, number>> };
+export type PreviewStep = { rule: string; audience: Audience | null; decision: string; outcome: RunOutcome | "not_sent" | "reminders_off"; sendsAt: string | null };
+export function previewItem(pol: ReminderSettings, tz: string, at: number, it: PreviewItem): PreviewStep[] {
+  const quiet = quietUntil(at, tz, pol.quietStart, pol.quietEnd);
+  return decide(it.state, it.dueAt, it.lastActivityAt, at, pol.ladder).map((d) => {
+    const audience = d.audience ?? null;
+    if (!pol.telegramReminders) return { rule: d.rule, audience, decision: "off", outcome: "reminders_off" as const, sendsAt: null };
+    const destinations = d.audience === "guardian" && !pol.ladder.guardian ? 0 : it.destinations?.[d.audience!] ?? 1;
+    const o = deliveryOutcome(d, { destinations, quiet, approval: pol.ladder.guardianApproval !== false });
+    return { rule: d.rule, audience, decision: o.decision, outcome: o.outcome ?? "not_sent", sendsAt: o.sends ? due(quiet ?? at, tz) : null };
+  });
+}
+// The next moment (on or after now) at a local minute of the day.
+const nextLocal = (now: number, tz: string, minute: number) => now - (now % 60_000) + ((minute - localClock(now, tz).minutes + 1440) % 1440) * 60_000;
+export type PreviewCase = { key: "quiet_hours" | "blocked" | "submitted" | "guardian_opted_out"; at: string; steps: PreviewStep[] };
+/** Four made-up learners in school time: a reminder during quiet hours, a stuck learner, one who handed in, a family that never opted in. */
+export function previewDelivery(pol: ReminderSettings, tz: string, now: number): { preview: true; timezone: string; cases: PreviewCase[] } {
+  const L = pol.ladder;
+  const night = nextLocal(now, tz, (hm(pol.quietStart) + 30) % 1440);
+  const day = nextLocal(now, tz, (hm(pol.quietEnd) + 180) % 1440); // three hours after quiet hours end
+  const one = (key: PreviewCase["key"], at: number, it: PreviewItem): PreviewCase => ({ key, at: due(at, tz), steps: previewItem(pol, tz, at, it) });
+  return { preview: true, timezone: tz, cases: [
+    one("quiet_hours", night, { state: "assigned", dueAt: night + (L.secondNudgeH * H) / 2, lastActivityAt: null }),
+    one("blocked", day, { state: "blocked", dueAt: day + 24 * H, lastActivityAt: day - (L.guardianBlockedH + 1) * H }),
+    one("submitted", day, { state: "submitted", dueAt: day + 24 * H, lastActivityAt: day - H }),
+    one("guardian_opted_out", day, { state: "assigned", dueAt: day - (L.guardianOverdueH + 1) * H, lastActivityAt: null, destinations: { guardian: 0 } }),
+  ] };
 }
 
 const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, chatId: string, quiet: number | null, tz: string) =>

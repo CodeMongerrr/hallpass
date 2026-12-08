@@ -221,7 +221,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "attendance.teacher.leave", "cover.cancel", "lesson.open",
   "document.upload", "document.extract", "me.locale", "translations.read",
   "brief.create", "brief.read", "brief.update", "brief.approve", "brief.reject",
-  "assignment.announced", "assignment.reschedule", "group.save", "reminder.run", "policy.published", "room.change",
+  "assignment.announced", "assignment.reschedule", "group.save", "reminder.run", "policy.published", "policy.restored", "room.change",
   "invite.revoke", "invite.accept", "student.move", "class.remove_teacher", "coordinator.grades", "user.role",
   "library.create", "library.publish", "library.read", "library.ask",
 ]);
