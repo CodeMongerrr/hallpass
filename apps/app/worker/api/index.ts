@@ -241,11 +241,17 @@ api.post("/classes/:id/roster/commit", async (c) => {
   return c.json(await c.var.repo.rosterCommit(param(c, "id"), r.rows));
 });
 
+const target = z.object({ kind: z.enum(["class", "group", "student"]), id });
 api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.req.query("classId"))));
 api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({
   classId: id, title: z.string().trim().min(1).max(200), subject: z.string().max(60).optional(), instructions: z.string().max(20_000),
-  dueAt: z.string().datetime({ offset: true }), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  dueAt: z.string().datetime({ offset: true }), targets: z.array(target).max(200).optional(), audienceHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }))), 201));
+api.post("/assignments/preview", async (c) => c.json(await c.var.repo.previewAudience(await body(c, z.object({ classId: id, targets: z.array(target).min(1).max(200) })))));
+const group = z.object({ name: z.string().trim().min(1).max(60), studentIds: z.array(id).min(1).max(200) });
+api.get("/classes/:id/groups", async (c) => c.json(await c.var.repo.listGroups(param(c, "id"))));
+api.post("/classes/:id/groups", async (c) => c.json(await c.var.repo.saveGroup(param(c, "id"), null, await body(c, group)), 201));
+api.put("/groups/:id", async (c) => c.json(await c.var.repo.saveGroup(null, param(c, "id"), await body(c, group))));
 api.get("/assignments/:id", async (c) => c.json(await c.var.repo.getAssignment(param(c, "id"))));
 api.post("/assignments/:id/transition", async (c) => c.json(await c.var.repo.transitionAssignment(param(c, "id"), (await body(c, z.object({ event: z.enum(["submit", "approve", "edit", "close", "cancel"]) }))).event)));
 api.get("/collisions", async (c) => c.json(await c.var.repo.collisions(id.parse(c.req.query("classId")), date.parse(c.req.query("date")))));

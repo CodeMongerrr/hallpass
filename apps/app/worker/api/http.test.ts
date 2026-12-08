@@ -412,3 +412,61 @@ describe("Roster source and review", SLOW, () => {
     expect(await env.d1.prepare("SELECT id FROM students WHERE name = 'Aanya Rao'").first()).toBeNull();
   });
 });
+
+describe("assignment audience", { timeout: 45_000 }, () => { // three scrypt sign-ins per test
+  const send = (cookie: string, path: string, method: string, body?: unknown) =>
+    call(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const publish = async (cookie: string, body: Record<string, unknown>) => {
+    const r = await send(cookie, "/assignments", "POST", { classId: "cls_7b", title: "Targeted", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30", ...body });
+    expect(r.status, await r.clone().text()).toBe(201);
+    const { id } = (await r.json()) as AssignmentSummary;
+    for (const event of ["submit", "approve"]) expect((await send(cookie, `/assignments/${id}/transition`, "POST", { event })).status).toBe(200);
+    return id;
+  };
+  const items = async (id: string) => (await env.d1.prepare("SELECT student_id AS s FROM work_items WHERE assignment_id = ? ORDER BY s").bind(id).all()).results.map((r) => r.s);
+
+  it("overlapping groups give one work item per student, and a later group edit changes nothing already set", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const g1 = (await (await send(rao, "/classes/cls_7b/groups", "POST", { name: "Both", studentIds: ["stu_riya", "stu_aarav"] })).json()) as { id: string };
+    const g2 = (await (await send(rao, "/classes/cls_7b/groups", "POST", { name: "Riya", studentIds: ["stu_riya"] })).json()) as { id: string };
+    const targets = [{ kind: "group", id: g1.id }, { kind: "group", id: g2.id }, { kind: "student", id: "stu_riya" }];
+    const p = (await (await send(rao, "/assignments/preview", "POST", { classId: "cls_7b", targets })).json()) as { recipients: number; audienceHash: string };
+    expect(p.recipients).toBe(2);
+    const id = await publish(rao, { targets, audienceHash: p.audienceHash });
+    expect(await items(id)).toEqual(["stu_aarav", "stu_riya"]);
+    expect((await send(rao, `/groups/${g1.id}`, "PUT", { name: "Both", studentIds: ["stu_riya"] })).status).toBe(200);
+    expect(await items(id)).toEqual(["stu_aarav", "stu_riya"]);
+    const listed = (await (await send(rao, "/classes/cls_7b/groups", "GET")).json()) as { id: string; inUse: number }[];
+    expect(listed.find((g) => g.id === g1.id)?.inUse).toBe(1);
+  });
+
+  it("an unselected classmate gets 404 on the assignment; the recipient sees only their own work", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const id = await publish(rao, { targets: [{ kind: "student", id: "stu_riya" }] });
+    expect((await call(`/assignments/${id}`, { headers: { cookie: await signIn("aarav@hallpass.test") } })).status).toBe(404);
+    const mine = await call(`/assignments/${id}`, { headers: { cookie: await signIn("riya@hallpass.test") } });
+    expect(mine.status).toBe(200);
+    expect(await mine.json()).toMatchObject({ targets: [], work: [{ studentId: "stu_riya" }] });
+  });
+
+  it("a stale preview gets 409 with the new audience", async () => {
+    const rao = await signIn("rao@hallpass.test");
+    const g = (await (await send(rao, "/classes/cls_7b/groups", "POST", { name: "Small", studentIds: ["stu_riya"] })).json()) as { id: string };
+    const targets = [{ kind: "group", id: g.id }];
+    const before = (await (await send(rao, "/assignments/preview", "POST", { classId: "cls_7b", targets })).json()) as { audienceHash: string };
+    await send(rao, `/groups/${g.id}`, "PUT", { name: "Small", studentIds: ["stu_riya", "stu_aarav"] });
+    const r = await send(rao, "/assignments", "POST", { classId: "cls_7b", title: "Stale", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30", targets, audienceHash: before.audienceHash });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ code: "audience_changed", before: before.audienceHash, after: { recipients: 2 } });
+  });
+
+  it("keeps groups to staff of the class and members of the class", async () => {
+    const das = await signIn("das@hallpass.test");
+    expect((await send(das, "/classes/cls_7b/groups", "GET")).status).toBe(403);
+    expect((await send(await signIn("riya@hallpass.test"), "/classes/cls_7b/groups", "GET")).status).toBe(403);
+    const rao = await signIn("rao@hallpass.test");
+    expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: "Mixed", studentIds: ["stu_meera"] })).status).toBe(400);
+    expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: " ", studentIds: ["stu_riya"] })).status).toBe(400);
+    expect((await send(rao, "/classes/cls_7b/groups", "POST", { name: "Empty", studentIds: [] })).status).toBe(400);
+  });
+});
