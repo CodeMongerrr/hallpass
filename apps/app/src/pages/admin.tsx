@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
-import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
-import type { TraceWhy } from "../../worker/api/types"; // GET /api/trace/:correlationId/why, admins only
+import type { DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 import { Tracker } from "./tracker";
@@ -150,7 +149,7 @@ function FailedDeliveries() {
               <details className="text-sm text-ink-2"><summary className="tight inline-flex min-h-11 cursor-pointer items-center">What the platform said</summary><code className="font-mono break-all">{d.error}</code></details>
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
                 <span>{d.kind === "outbox" ? "Outgoing message" : "Incoming message"} · {d.attempts} tries · {ago(Date.parse(d.at))}</span>
-                <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/operations/audit/${d.correlationId}`}>{d.correlationId}</Link>
+                <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/operations/activity/${d.correlationId}`}>{d.correlationId}</Link>
                 <button type="button" className="min-h-11 px-1 underline" onClick={() => void navigator.clipboard?.writeText(d.correlationId)}>Copy id</button>
               </p>
             </div>
@@ -167,8 +166,8 @@ function PeopleHeader() {
   const conflicts = useStore().rosterImport.conflicts.filter((c) => !c.resolution).length;
   return <><PageHeader title="People" /><Tabs items={[["/admin/people", "Classes and invites"], ["/admin/people/roster", "Roster import", conflicts]]} /></>;
 }
-function OpsHeader() {
-  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/audit", "Audit"], ["/admin/operations/tracker", "Staff map"]]} /></>;
+export function OpsHeader() {
+  return <><PageHeader title="Operations" /><Tabs items={[["/admin/operations", "Deliveries and cost"], ["/admin/operations/attendance", "Attendance"], ["/admin/operations/activity", "Activity"], ["/admin/operations/tracker", "Staff map"]]} /></>;
 }
 function SettingsHeader() {
   return <PageHeader title="Settings" />; // tabs come with a second settings page
@@ -343,7 +342,7 @@ export function AdminPulse() {
           </ul>
           <p className="mt-3 text-xs text-ink-2"><span className="inline-block size-2 bg-ink" /> periods <span className="ml-2 inline-block size-2 bg-pen" /> cover this week</p>
         </Card>
-        <Link to="/admin/operations" className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft"><span className="block text-lg font-extrabold">Operations</span><span className="text-ink-2">Failed deliveries, model cost, audit and the staff map.</span></Link>
+        <Link to="/admin/operations" className="block rounded-lg border-2 border-ink bg-white p-5 shadow-slip hover:bg-bus-soft"><span className="block text-lg font-extrabold">Operations</span><span className="text-ink-2">Failed deliveries, costs, school activity and the staff map.</span></Link>
       </div>
     </>
   );
@@ -580,121 +579,3 @@ function PolicyEditor() {
     </>
   );
 }
-
-const outcomeTone = { ok: "go", denied: "pen", failed: "pen", skipped: "plain" } as const;
-const actorIcon = { user: "●", agent: "◆", system: "■" };
-
-export function groupByCorrelation(events: AuditEvent[]) {
-  const m = new Map<string, AuditEvent[]>();
-  for (const e of [...events].sort((a, b) => a.at - b.at)) m.set(e.correlationId, [...(m.get(e.correlationId) ?? []), e]);
-  return [...m.entries()].sort((a, b) => b[1][0]!.at - a[1][0]!.at);
-}
-
-export function AdminAudit() {
-  const s = useStore();
-  const [filter, setFilter] = useState<"all" | "problems">("all");
-  const [q, setQ] = useState("");
-  const groups = groupByCorrelation(s.audit).filter(([cid, evs]) =>
-    (filter === "all" || evs.some((e) => e.outcome === "denied" || e.outcome === "failed")) &&
-    (!q || cid.includes(q) || evs.some((e) => `${e.action} ${e.detail} ${e.actorName}`.toLowerCase().includes(q.toLowerCase()))));
-  return (
-    <>
-      <OpsHeader />
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <div className="w-full max-w-xs"><Field label="Search"><Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="cor_8f2c1a, Kabir, denied…" /></Field></div>
-        <div role="group" aria-label="Filter" className="flex gap-1">
-          {(["all", "problems"] as const).map((f) => <Button key={f} tone={filter === f ? "ink" : "ghost"} aria-pressed={filter === f} onClick={() => setFilter(f)}>{f === "all" ? "All" : "Denied or failed"}</Button>)}
-        </div>
-      </div>
-      {groups.length === 0 && <Empty title="Nothing matches" />}
-      <ol className="space-y-3">
-        {groups.map(([cid, evs]) => {
-          const first = evs[0]!, bad = evs.filter((e) => e.outcome === "denied" || e.outcome === "failed");
-          return (
-            <li key={cid}>
-              <Link to={`/admin/operations/audit/${cid}`} className="block rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold">{first.actorName}: {first.detail ?? first.action}</p>
-                  <span className="font-mono text-xs text-ink-2">{cid} · {ago(first.at)}</span>
-                </div>
-                <p className="mt-2 flex flex-wrap gap-1">
-                  {evs.map((e) => <Tag key={e.id} tone={outcomeTone[e.outcome]}>{e.action}</Tag>)}
-                </p>
-                {bad.length > 0 && <p className="mt-2 text-sm text-pen">{bad.length} step{bad.length > 1 ? "s" : ""} {bad.map((b) => b.outcome).join(", ")}: {bad[0]!.detail}</p>}
-              </Link>
-            </li>
-          );
-        })}
-      </ol>
-    </>
-  );
-}
-
-function explain(evs: AuditEvent[]) {
-  // shortcut: rule-based summary from the steps; the AI seat can replace this with a model-written one.
-  const first = evs[0]!, denied = evs.find((e) => e.outcome === "denied"), failed = evs.filter((e) => e.outcome === "failed");
-  const parts = [`It started when ${first.actorName} ${first.channel === "cron" ? "ran on schedule" : "sent something"}${first.detail ? ` (${first.detail})` : ""}.`];
-  const ai = evs.filter((e) => e.actorKind === "agent" && e.action.startsWith("ai."));
-  if (ai.length) parts.push(`The model read it as: ${ai.map((e) => e.detail).join("; ")}.`);
-  if (denied) parts.push(`A rule check said no: ${denied.detail}. The model can't override that.`);
-  if (failed.length) parts.push(`${failed.length} step failed and was retried: ${failed[0]!.detail}.`);
-  parts.push(`Last step: ${evs[evs.length - 1]!.action}${evs[evs.length - 1]!.detail ? `, ${evs[evs.length - 1]!.detail}` : ""}.`);
-  return parts.join(" ");
-}
-
-
-function useWhy(cid: string, evs: AuditEvent[] | undefined) {
-  const [state, setState] = useState<{ status: "idle" | "loading" | "ok" | "error"; why?: TraceWhy; error?: ApiProblem }>({ status: "idle" });
-  const ask = async () => {
-    setState({ status: "loading" });
-    try {
-      const why = DEMO
-        ? await mockRequest<TraceWhy>(() => ({ text: explain(evs!), source: "template", decidingEventId: (evs!.find((e) => e.outcome === "denied" || e.outcome === "failed") ?? evs![evs!.length - 1]!).id }), 700)
-        : await api<TraceWhy>(`/api/trace/${encodeURIComponent(cid)}/why`);
-      setState({ status: "ok", why });
-    } catch (e) {
-      setState({ status: "error", error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't explain this one.", 0, "internal") });
-    }
-  };
-  useEffect(() => setState({ status: "idle" }), [cid]);
-  return { ...state, ask };
-}
-
-export function AdminTrace() {
-  const { cid = "" } = useParams();
-  const evs = groupByCorrelation(useStore().audit).find(([c]) => c === cid)?.[1];
-  const why = useWhy(cid, evs);
-  if (!evs) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/operations/audit">audit timeline</Link>.</Empty>;
-  const t0 = evs[0]!.at, cost = evs.reduce((t, e) => t + (e.costUsd ?? 0), 0), latency = evs.reduce((t, e) => t + (e.latencyMs ?? 0), 0);
-  return (
-    <>
-      <p className="mb-2"><Link to="/admin/operations/audit" className="inline-flex items-center text-sm underline">← Audit timeline</Link></p>
-      <PageHeader kicker={`Trace ${cid}`} title="What happened, step by step">
-        <Button tone="bus" disabled={why.status === "loading"} aria-controls="why-answer" onClick={() => void why.ask()}>{why.status === "loading" ? "Working it out…" : why.status === "ok" ? "Ask again" : "Why did this happen?"}</Button>
-      </PageHeader>
-      <div id="why-answer" aria-live="polite">
-        {why.status === "ok" && why.why && (
-          <Card className="bg-bus-soft p-5" as="div">
-            <p className="text-lg leading-relaxed">{why.why.text}</p>
-            <p className="mt-2 text-xs text-ink-2">{why.why.source === "model" ? "Written by the model from the steps below; check the highlighted step." : "Built from the rules, not the model."}</p>
-          </Card>
-        )}
-        {why.status === "error" && why.error && <ProblemNotice compact problem={{ ...why.error, title: `Couldn't explain this one, so here is every step instead. ${why.error.title}` }} onRetry={() => void why.ask()} />}
-      </div>
-      <p className="mt-4 flex flex-wrap gap-4 text-sm text-ink-2"><span>{evs.length} steps</span><span>{latency} ms measured</span><span>${cost.toFixed(4)} model cost</span><span>{new Date(t0).toLocaleString()}</span></p>
-      <ol className="relative mt-6 space-y-0 border-l-2 border-ink pl-6">
-        {evs.map((e) => (
-          <li key={e.id} className={cx("relative pb-5", why.why?.decidingEventId === e.id && "mb-5 rounded-sm bg-pen-soft pb-0 outline-2 outline-offset-4 outline-pen")} aria-current={why.why?.decidingEventId === e.id ? "step" : undefined}>
-            {why.why?.decidingEventId === e.id && <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-pen">Deciding step</p>}
-            <span aria-hidden className={cx("absolute -left-[33px] grid size-4 place-items-center rounded-full border-2 border-ink text-[8px]", e.outcome === "ok" ? "bg-go" : e.outcome === "skipped" ? "bg-white" : "bg-pen")} />
-            <p className="font-mono text-xs text-ink-2">+{Math.round((e.at - t0) / 1000)}s · <span aria-label={e.actorKind}>{actorIcon[e.actorKind]}</span> {e.actorKind} · {e.actorName}{e.channel ? ` · ${e.channel}` : ""}</p>
-            <p className="mt-0.5 flex flex-wrap items-center gap-2"><code className="font-mono font-semibold">{e.action}</code><Tag tone={outcomeTone[e.outcome]}>{e.outcome}</Tag>{e.latencyMs != null && <span className="text-xs text-ink-2">{e.latencyMs} ms</span>}{e.costUsd != null && <span className="text-xs text-ink-2">${e.costUsd}</span>}</p>
-            {e.detail && <p className="mt-1 text-sm">{e.detail}</p>}
-            {e.resource && <p className="text-xs text-ink-2">{e.resource}</p>}
-          </li>
-        ))}
-      </ol>
-    </>
-  );
-}
-

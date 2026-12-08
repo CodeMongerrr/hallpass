@@ -938,8 +938,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           if (!part) { await guard("audit.read", {}, ["correlation", q.correlationId]); }
         } else where = and(where, mine);
       }
-      const rows = await db.select().from(t.auditEvents).where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
-      return rows.map((r) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
+      const rows = await db.select({ event: t.auditEvents, actorName: t.users.name }).from(t.auditEvents)
+        .leftJoin(t.users, and(eq(t.users.schoolId, S), eq(t.users.id, t.auditEvents.actorId)))
+        .where(where).orderBy(q.correlationId ? asc(t.auditEvents.at) : desc(t.auditEvents.at)).limit(limit);
+      return rows.map(({ event: r, actorName }) => ({ id: r.id, correlationId: r.correlationId, actorId: r.actorId, actorName: actor.role === "admin" || actor.userId === r.actorId ? actorName : undefined, actorKind: r.actorKind, action: r.action, resourceKind: r.resourceKind, resourceId: r.resourceId, outcome: r.outcome, detail: r.detail, at: r.at.toISOString() }));
     },
     // Lets the channel layer record a denial it decided on (wrong context, unlinked chat) under the same rules.
     async recordDenied(action: string, kind: string | null, id: string | null, reason: string) { await audit(action, kind, id, "denied", { reason }); },
