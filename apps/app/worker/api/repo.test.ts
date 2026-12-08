@@ -3,7 +3,8 @@ import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { actors, as, fixture, testDb } from "./test-db";
-import { claimIdempotency, finishIdempotency, loadActor, purgeIdempotency, redeemInvite, sha256Hex } from "./repo";
+import { traceFacts, type TraceEvent } from "@hallpass/ai";
+import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, purgeIdempotency, redeemInvite, sha256Hex } from "./repo";
 
 let env: Awaited<ReturnType<typeof testDb>>;
 let db: DB;
@@ -242,3 +243,26 @@ describe("idempotency store", () => {
     expect(await purgeIdempotency(db, now, 2)).toBe(0);
   });
 });
+
+describe("decidingEvent", () => {
+  it("picks the same step traceFacts names, by id, even in long chains with same-minute events", () => {
+    const base = Date.parse("2026-12-08T04:30:00Z");
+    const ev = (i: number, outcome: TraceEvent["outcome"], ms = i * 1000): TraceEvent => ({ id: `e${String(i).padStart(3, "0")}`, at: new Date(base + ms).toISOString(), actorKind: "user", action: "assignment.create", outcome });
+    const cases: TraceEvent[][] = [
+      [ev(1, "ok"), ev(2, "denied"), ev(3, "ok"), ev(4, "skipped")],
+      [ev(1, "ok"), ev(2, "ok")],
+      [...Array.from({ length: 40 }, (_, i) => ev(i, i === 5 ? "failed" : i === 37 ? "skipped" : "ok", 0))], // all in one millisecond
+      [ev(9, "denied", 0), ev(1, "denied", 0)], // tie broken by id
+    ];
+    for (const events of cases) {
+      const f = traceFacts(events);
+      const d = decidingEvent(events)!;
+      expect(`${f.steps[f.decidingIndex]!.outcome}`).toBe(d.outcome);
+      const kept = f.steps.filter((x, i) => i <= f.decidingIndex && x.outcome === d.outcome).length;
+      const inFull = [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id!.localeCompare(b.id!)).filter((e) => e.outcome === d.outcome);
+      expect(inFull.at(-1)!.id).toBe(d.id); // the last of that outcome in the full list
+      expect(kept).toBeGreaterThan(0);
+    }
+  });
+});
+

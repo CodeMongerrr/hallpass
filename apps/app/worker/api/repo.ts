@@ -7,6 +7,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
+import type { TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -250,6 +251,15 @@ export async function finishIdempotency(db: DB, r: IdemRef & { token: string }, 
   const mine = and(idemWhere(r), eq(t.idempotencyKeys.token, r.token));
   if (!res) await db.delete(t.idempotencyKeys).where(mine);
   else await db.update(t.idempotencyKeys).set(res).where(mine);
+}
+
+// The step that decided a chain, by the rule traceFacts uses: the last denied or failed event, else the last
+// skipped, else the last. traceFacts keeps every recent non-ok event and the latest one, so the full list and its
+// cut agree; this returns the event's id, which the cut only gives as a position.
+export function decidingEvent(events: TraceEvent[]) {
+  const sorted = events.filter((e) => !Number.isNaN(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id ?? "").localeCompare(b.id ?? ""));
+  const last = (pred: (o: string) => boolean) => [...sorted].reverse().find((e) => pred(e.outcome));
+  return last((o) => o === "denied" || o === "failed") ?? last((o) => o === "skipped") ?? sorted.at(-1);
 }
 
 // ---------- roster matching (pure) ----------
@@ -681,6 +691,19 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== audit =====
+    // One correlation chain for the admin "why did this happen" view, with each actor's role (never a name).
+    async traceEvents(correlationId: string): Promise<{ timezone: string; events: TraceEvent[] }> {
+      if (actor.role !== "admin") { await audit("audit.read", "correlation", correlationId, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      await guard("audit.read", {});
+      const rows = await db.select({ e: t.auditEvents, role: t.users.role }).from(t.auditEvents)
+        .leftJoin(t.users, and(eq(t.users.id, t.auditEvents.actorId), eq(t.users.schoolId, S)))
+        .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.correlationId, correlationId))).orderBy(asc(t.auditEvents.at)).limit(500);
+      return {
+        timezone: (await school()).timezone,
+        events: rows.map(({ e, role }) => ({ at: e.at.toISOString(), schoolId: e.schoolId, id: e.id, actorKind: e.actorKind, actorLabel: role ?? undefined, action: e.action, resourceKind: e.resourceKind, outcome: e.outcome, detail: e.detail })),
+      };
+    },
+
     async auditTimeline(q: { correlationId?: string; limit?: number }): Promise<T.AuditEvent[]> {
       if (actor.role !== "admin" && actor.role !== "teacher") await guard("audit.read", {});
       const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
