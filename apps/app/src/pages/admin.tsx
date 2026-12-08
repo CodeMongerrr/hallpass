@@ -3,12 +3,13 @@ import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { ReminderRunPanel } from "./reminders";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
 import type { TraceWhy } from "../../worker/api/types"; // GET /api/trace/:correlationId/why, admins only
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
 import { AddClass, LiveRoster } from "./roster-import";
@@ -181,6 +182,7 @@ export function AdminOperations() {
     <>
       <OpsHeader />
       <FailedDeliveries />
+      <ReminderRunPanel />
       <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>
     </>
   );
@@ -296,7 +298,7 @@ export function AdminPulse() {
             ))}
             {coverOpen > 0 && (
               <li className="flex items-center justify-between gap-3 py-3">
-                <div><p className="font-semibold">Cover for {onLeave.map((c) => s.teachers.find((t) => t.id === c.teacherId)?.name).join(", ")}</p><p className="text-sm text-ink-2">{coverOpen} periods today without cover</p></div>
+                <div><p className="font-semibold">Cover for {onLeave.map((c) => s.teachers.find((t) => t.id === c.teacherId)?.name).join(", ")}</p><p className="text-sm text-ink-2">{plural(coverOpen, "period")} today without cover</p></div>
                 <Link to="/admin/operations/tracker#cover" className="inline-flex items-center rounded-md border-2 border-ink bg-pen px-3 font-semibold text-white">Plan cover</Link>
               </li>
             )}
@@ -334,7 +336,7 @@ export function AdminPulse() {
             {loads.map(({ t, periods, toReview, busyNow }) => (
               <li key={t.id} className="grid grid-cols-[1fr_auto] items-center gap-x-3 text-sm">
                 <span className="truncate font-semibold">{t.name} {busyNow && <span className="text-xs font-normal text-ink-2">· teaching now</span>}</span>
-                <span className="text-xs text-ink-2 tabular-nums">{periods} periods · {t.coverThisWeek} cover · {toReview} to mark</span>
+                <span className="text-xs text-ink-2 tabular-nums">{plural(periods, "period")} · {t.coverThisWeek} cover · {toReview} to mark</span>
                 <span className="col-span-2 mt-1 flex h-2.5 overflow-hidden rounded-full border border-ink bg-white" aria-hidden>
                   <span className="bg-ink" style={{ width: `${(periods / maxLoad) * 100}%` }} />
                   <span className="bg-pen" style={{ width: `${(t.coverThisWeek / maxLoad) * 100}%` }} />

@@ -20,7 +20,8 @@ export const outbox = sqliteTable("outbox", {
   correlationId: text("correlation_id").notNull(),
   channel: text("channel").notNull(), chatId: text("chat_id").notNull(), topicId: text("topic_id"),
   payload: text("payload", { mode: "json" }).notNull(),
-  status: text("status", { enum: ["pending", "sent", "failed", "dead"] }).notNull().default("pending"),
+  // cancelled: a reminder rechecked just before sending and no longer needed
+  status: text("status", { enum: ["pending", "sent", "failed", "dead", "cancelled"] }).notNull().default("pending"),
   providerMessageId: text("provider_message_id"), attempts: integer("attempts").notNull().default(0), error: text("error"),
   notBefore: integer("not_before", { mode: "timestamp_ms" }), // quiet hours push this forward
   lockedUntil: integer("locked_until", { mode: "timestamp_ms" }), // lease so two deliveries of one row cannot both send
@@ -33,7 +34,8 @@ export const outbox = sqliteTable("outbox", {
 export const reminderDecisions = sqliteTable("reminder_decisions", {
   id: text("id").primaryKey(), schoolId: text("school_id").notNull(), workItemId: text("work_item_id").notNull(),
   rule: text("rule").notNull(), slot: text("slot").notNull(), // e.g. "T-24h", "2026-12-08T09"
-  decision: text("decision", { enum: ["send", "skip_quiet", "skip_state", "skip_optout", "escalate"] }).notNull(),
+  // pending_approval: a family message waiting for staff; skip_staff: staff said no; suppressed: no longer needed when rechecked.
+  decision: text("decision", { enum: ["send", "skip_quiet", "skip_state", "skip_optout", "escalate", "pending_approval", "skip_staff", "suppressed"] }).notNull(),
   policyVersion: integer("policy_version").notNull(), outboxId: text("outbox_id"),
   at: integer("at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [uniqueIndex("reminder_once").on(t.workItemId, t.rule, t.slot)]);
