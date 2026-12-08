@@ -24,6 +24,8 @@ export const ACTIONS = [
   "attendance.student.mark", "attendance.student.view", "attendance.teacher.mark", "attendance.teacher.view",
   "doubt.create", "doubt.view", "doubt.respond", "doubt.schedule", "doubt.group",
   "insight.view", "lesson.complete", "notes.share", "notes.view",
+  // Phase 2: tests and results. Taking a test is work.submit on the student's own work item.
+  "test.create", "test.publish", "result.review", "result.release", "result.view",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -34,12 +36,12 @@ const GRANTS: Record<Role, Partial<Record<Action, Scope>>> = {
     "policy.upload": "school", "assignment.create": "school", "assignment.approve": "school", "assignment.cancel": "school",
     "progress.view": "school", "audit.read": "school", "tracker.view": "school", "cover.assign": "school",
     "attendance.student.view": "school", "attendance.teacher.mark": "school", "attendance.teacher.view": "school",
-    "doubt.view": "school", "insight.view": "school", "notes.view": "school",
+    "doubt.view": "school", "insight.view": "school", "notes.view": "school", "result.view": "school",
   },
   coordinator: {
     "progress.view": "class", "audit.read": "class", "tracker.view": "school", "cover.assign": "class",
     "attendance.student.view": "class", "attendance.teacher.mark": "staff", "attendance.teacher.view": "staff",
-    "doubt.view": "class", "insight.view": "class", "notes.view": "class",
+    "doubt.view": "class", "insight.view": "class", "notes.view": "class", "result.view": "class",
   },
   teacher: {
     "student.invite": "class", "roster.import": "class", "assignment.create": "class", "assignment.approve": "class",
@@ -48,12 +50,13 @@ const GRANTS: Record<Role, Partial<Record<Action, Scope>>> = {
     "attendance.student.mark": "class", "attendance.student.view": "class", "attendance.teacher.view": "self",
     "doubt.view": "class", "doubt.respond": "class", "doubt.schedule": "class", "doubt.group": "class",
     "insight.view": "class", "lesson.complete": "class", "notes.share": "class", "notes.view": "class",
+    "test.create": "class", "test.publish": "class", "result.review": "class", "result.release": "class", "result.view": "class",
   },
   student: {
     "work.submit": "self", "work.report": "self", "progress.view": "self",
-    "attendance.student.view": "self", "doubt.create": "self", "doubt.view": "self", "notes.view": "class",
+    "attendance.student.view": "self", "doubt.create": "self", "doubt.view": "self", "notes.view": "class", "result.view": "self",
   },
-  guardian: { "progress.view": "child", "attendance.student.view": "child" },
+  guardian: { "progress.view": "child", "attendance.student.view": "child", "result.view": "child" },
 };
 
 export type Decision = { allow: true } | { allow: false; reason: string };

@@ -214,6 +214,8 @@ api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.r
 api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({
   classId: id, title: z.string().trim().min(1).max(200), subject: z.string().max(60).optional(), instructions: z.string().max(20_000),
   dueAt: z.string().datetime({ offset: true }), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  kind: z.enum(["task", "test"]).optional(),
+  testConfig: z.object({ durationMin: z.number().int().min(1).max(600).optional(), totalMarks: z.number().min(0).max(1000).optional(), instructions: z.string().max(4000).optional() }).optional(),
 }))), 201));
 api.get("/assignments/:id", async (c) => c.json(await c.var.repo.getAssignment(param(c, "id"))));
 api.post("/assignments/:id/transition", async (c) => c.json(await c.var.repo.transitionAssignment(param(c, "id"), (await body(c, z.object({ event: z.enum(["submit", "approve", "edit", "close", "cancel"]) }))).event)));
@@ -293,6 +295,21 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 // ---------- classroom understanding ----------
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+
+// ---------- tests ----------
+const questionBody = z.object({
+  type: z.enum(["mcq", "short", "long", "true_false", "fill_blank"]), prompt: z.string().trim().min(1).max(4000),
+  options: z.array(z.string().trim().min(1).max(500)).max(8).optional(), answer: z.unknown().optional(), marks: z.number(),
+  rationale: z.string().max(2000).optional(), sourceRef: z.string().max(200).optional(), difficulty: z.enum(["easy", "medium", "hard"]).optional(),
+});
+api.get("/assignments/:id/questions", async (c) => c.json(await c.var.repo.listQuestions(param(c, "id"))));
+api.post("/assignments/:id/questions", async (c) => c.json(await c.var.repo.addQuestion(param(c, "id"), await body(c, questionBody)), 201));
+api.patch("/questions/:id", async (c) => c.json(await c.var.repo.updateQuestion(param(c, "id"), await body(c, questionBody.partial()))));
+api.delete("/questions/:id", async (c) => { await c.var.repo.removeQuestion(param(c, "id")); return c.body(null, 204); });
+api.post("/assignments/:id/questions/order", async (c) => c.json(await c.var.repo.reorderQuestions(param(c, "id"), (await body(c, z.object({ ids: z.array(id).min(1).max(200) }))).ids)));
+api.put("/work/:id/answers/:questionId", async (c) => c.json(await c.var.repo.saveAnswer(param(c, "id"), param(c, "questionId"), await body(c, z.object({ answer: z.unknown(), savedAt: z.string().datetime({ offset: true }).optional() })))));
+api.get("/work/:id/answers", async (c) => c.json(await c.var.repo.listAnswers(param(c, "id"))));
+api.post("/work/:id/submit-test", async (c) => c.json(await c.var.repo.submitTest(param(c, "id"))));
 
 // ---------- lessons and class notes ----------
 api.post("/lessons", async (c) => c.json(await c.var.repo.openLesson(await body(c, z.object({ slotId: id, date }))), 201));

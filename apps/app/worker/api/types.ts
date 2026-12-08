@@ -90,12 +90,13 @@ export type Target = { kind: "class" | "group" | "student"; id: string };
 export type WorkCounts = Record<WorkState, number>;
 export type AssignmentSummary = {
   id: string; classId: string; title: string; subject: string | null; dueAt: string; state: AssignmentState;
+  kind: "task" | "test"; testConfig: TestConfig | null;
   createdBy: { id: string; name: string };
   counts: WorkCounts; overdue: number;
 };
 // GET /api/assignments?classId= -> AssignmentSummary[]
 // POST /api/assignments -> AssignmentSummary (state "draft"; work items created on approve)
-export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[] };
+export type CreateAssignmentReq = { classId: string; title: string; subject?: string; instructions: string; dueAt: string; targets?: Target[]; kind?: "task" | "test"; testConfig?: TestConfig };
 // GET /api/assignments/:id -> AssignmentDetail
 export type AssignmentDetail = AssignmentSummary & { instructions: string; targets: Target[]; work: WorkItem[] };
 // POST /api/assignments/:id/transition -> AssignmentSummary
@@ -302,6 +303,32 @@ export type AssignmentInsight = {
   generatedAt: string; stale: boolean;
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
+
+// ---------- tests ----------
+// A test is an assignment with kind "test" (POST /api/assignments with kind and testConfig; teacher test.create).
+// Questions are edited while it is a draft; publishing (approve) needs at least one question.
+export type TestConfig = { durationMin?: number; totalMarks?: number; instructions?: string };
+export type QuestionType = "mcq" | "short" | "long" | "true_false" | "fill_blank";
+export type Question = {
+  id: string; assignmentId: string; position: number; type: QuestionType; prompt: string; options: string[] | null; marks: number;
+  // teachers only: students never receive these
+  answer?: unknown; rationale?: string | null; sourceRef?: string | null; difficulty?: "easy" | "medium" | "hard" | null;
+};
+// answer by type: mcq -> option index; true_false -> boolean; fill_blank -> accepted strings; short/long -> model answer text
+export type QuestionReq = { type: QuestionType; prompt: string; options?: string[]; answer?: unknown; marks: number; rationale?: string; sourceRef?: string; difficulty?: "easy" | "medium" | "hard" };
+// GET    /api/assignments/:id/questions -> Question[]   teacher of the class: full; a student with this test: no answers
+// POST   /api/assignments/:id/questions -> Question     (appended at the end)
+// PATCH  /api/questions/:id  (any QuestionReq fields) -> Question
+// DELETE /api/questions/:id -> 204
+// POST   /api/assignments/:id/questions/order { ids } -> Question[]   ids must be exactly the test's questions
+
+// Taking a test: the student's own work item (work.submit).
+// PUT  /api/work/:id/answers/:questionId { answer, savedAt? } -> SavedAnswer   autosave, idempotent; an older savedAt
+//   than the stored one is ignored (kept: false). 409 once the work is submitted.
+export type AnswerReq = { answer: unknown; savedAt?: string };
+export type SavedAnswer = { questionId: string; answer: unknown; savedAt: string; kept: boolean };
+// GET  /api/work/:id/answers -> SavedAnswer[]   the student (and the class's teachers)
+// POST /api/work/:id/submit-test -> WorkItem   locks the answers
 
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =

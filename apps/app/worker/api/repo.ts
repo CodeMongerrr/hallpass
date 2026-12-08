@@ -332,7 +332,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
   const getStudent = async (id: string, action: string) => found(await db.query.students.findFirst({ where: and(eq(t.students.schoolId, S), eq(t.students.id, id)) }), "student", id, action);
   const getAssignment = async (id: string, action: string) => found(await db.query.assignments.findFirst({ where: and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id)) }), "assignment", id, action);
   async function getWork(id: string, action: string) {
-    const [row] = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, studentName: t.students.name })
+    const [row] = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, assignmentKind: t.assignments.kind, studentName: t.students.name })
       .from(t.workItems).innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
       .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.id, id)));
     return found(row, "work_item", id, action);
@@ -364,7 +364,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const c = Object.fromEntries(WORK_STATES.map((s) => [s, 0])) as T.WorkCounts;
       for (const x of counts) if (x.a === a.id) c[x.s] = Number(x.n);
       const open = WORK_STATES.filter((s) => s !== "submitted" && s !== "completed").reduce((n, s) => n + c[s], 0);
-      return { id: a.id, classId: a.classId, title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: a.state,
+      return { id: a.id, classId: a.classId, title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: a.state, kind: a.kind, testConfig: a.testConfig ?? null,
         createdBy: { id: a.createdBy, name: authors.find((u) => u.id === a.createdBy)?.name ?? "Unknown" }, counts: c, overdue: a.dueAt < now() ? open : 0 };
     });
   }
@@ -546,6 +546,33 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return { assignmentId: a.id, classId: a.classId, evidenceHash, items };
   }
 
+  // ----- tests -----
+  async function getTest(id: string, action: Action) {
+    const a = await getAssignment(id, action);
+    if (a.kind !== "test") throw new ValidationError("not a test");
+    return a;
+  }
+  // Questions change only while the test is a draft, so a published paper is never edited under a student.
+  async function editableTest(id: string) {
+    const a = await getTest(id, "test.create");
+    await guard("test.create", { classId: a.classId }, ["assignment", id]);
+    if (a.state !== "draft") throw new ConflictError(`test is ${a.state}; questions can change only in draft`);
+    return a;
+  }
+  const toQuestion = (q: typeof t.testQuestions.$inferSelect, full: boolean): T.Question => ({
+    id: q.id, assignmentId: q.assignmentId, position: q.position, type: q.type, prompt: q.prompt, options: q.options ?? null, marks: q.marks,
+    ...(full ? { answer: q.answer ?? null, rationale: q.rationale, sourceRef: q.sourceRef, difficulty: q.difficulty } : {}),
+  });
+  function checkQuestion(q: { type: T.QuestionType; options?: string[] | null; answer?: unknown; marks: number }) {
+    if (!(q.marks > 0 && q.marks <= 100)) throw new ValidationError("marks must be above 0 and at most 100");
+    if (q.type === "mcq") {
+      if (!q.options || q.options.length < 2 || q.options.length > 8) throw new ValidationError("mcq needs 2 to 8 options");
+      if (q.answer !== undefined && q.answer !== null && !(Number.isInteger(q.answer) && (q.answer as number) >= 0 && (q.answer as number) < q.options.length)) throw new ValidationError("mcq answer must be an option index");
+    } else if (q.options?.length) throw new ValidationError("only mcq has options");
+    if (q.type === "true_false" && q.answer !== undefined && q.answer !== null && typeof q.answer !== "boolean") throw new ValidationError("true_false answer must be true or false");
+    if (q.type === "fill_blank" && q.answer !== undefined && q.answer !== null && !(Array.isArray(q.answer) && q.answer.length && q.answer.every((x) => typeof x === "string"))) throw new ValidationError("fill_blank answer must be accepted strings");
+  }
+
   const self = {
     actor,
 
@@ -689,13 +716,15 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     // id: a caller-chosen id (proposal commits) makes a replay return the existing row.
     async createAssignment(r: T.CreateAssignmentReq, id?: string): Promise<T.AssignmentSummary> {
       await getClass(r.classId, "assignment.create");
-      await guard("assignment.create", { classId: r.classId }, ["class", r.classId]);
+      const kind = r.kind ?? "task";
+      await guard(kind === "test" ? "test.create" : "assignment.create", { classId: r.classId }, ["class", r.classId]);
       if (id) { const prev = await db.query.assignments.findFirst({ where: and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id)) }); if (prev) return (await summaries([prev]))[0]!; }
       const dueAt = new Date(r.dueAt);
       if (Number.isNaN(dueAt.getTime())) throw new ValidationError("dueAt must be an ISO date");
       const targets = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
       for (const tg of targets) await checkTarget(r.classId, tg);
-      const a = { id: id ?? uid(), schoolId: S, classId: r.classId, createdBy: actor.userId, title: r.title.trim(), subject: r.subject ?? null, instructions: r.instructions, dueAt, state: "draft" as const };
+      const a = { id: id ?? uid(), schoolId: S, classId: r.classId, createdBy: actor.userId, title: r.title.trim(), subject: r.subject ?? null, instructions: r.instructions, dueAt, state: "draft" as const,
+        kind, testConfig: kind === "test" ? (r.testConfig ?? {}) : null };
       await batch(db, [
         db.insert(t.assignments).values(a),
         ...targets.map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
@@ -708,15 +737,19 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const a = await getAssignment(id, "progress.view");
       await guard("progress.view", { classId: a.classId }, ["assignment", id]);
       const targets = await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
-      const work = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, studentName: t.students.name }).from(t.workItems)
+      const work = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, assignmentKind: t.assignments.kind, studentName: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
         .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id))).orderBy(asc(t.students.name));
       return { ...(await summaries([a]))[0]!, instructions: a.instructions, targets, work: work.map(toWorkItem) };
     },
     async transitionAssignment(id: string, event: AssignmentEvent): Promise<T.AssignmentSummary> {
       const a = await getAssignment(id, "assignment.transition");
-      const action: Action = event === "approve" ? "assignment.approve" : event === "cancel" ? "assignment.cancel" : "assignment.create";
+      const test = a.kind === "test";
+      const action: Action = event === "approve" ? (test ? "test.publish" : "assignment.approve") : event === "cancel" ? "assignment.cancel" : (test ? "test.create" : "assignment.create");
       await guard(action, { classId: a.classId }, ["assignment", id]);
+      if (test && event === "approve" && !(await db.query.testQuestions.findFirst({ where: and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.assignmentId, id)) }))) {
+        throw new ValidationError("a test needs at least one question");
+      }
       let to: AssignmentState;
       try { to = next(ASSIGNMENT, a.state, event); } catch { await audit(action, "assignment", id, "denied", { reason: "illegal_transition", from: a.state, event }); throw new ConflictError(`cannot ${event} from ${a.state}`); }
       const fanout: BatchItem<"sqlite">[] = [];
@@ -814,6 +847,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const w = await getWork(id, "work.submit");
       await guard("work.submit", { classId: w.classId, studentId: w.w.studentId }, ["work_item", id]);
       mustBeOpen(w);
+      if (w.assignmentKind === "test") throw new ValidationError("submit a test with submit-test, so its answers lock");
       if (!r.text?.trim() && !r.file && !r.fileKey) throw new ValidationError("text or file required");
       let fileKey = r.fileKey ?? null, mime = r.mime ?? null;
       if (r.fileKey && !r.fileKey.startsWith(`${S}/`)) throw new ValidationError("file is not in this school");
@@ -1128,6 +1162,90 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
       return { assignmentId: id, evidenceHash: row.evidenceHash, evidenceCount: row.evidenceCount, payload: row.payload, model: row.model, promptVersion: row.promptVersion,
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
+    },
+
+    // ===== tests =====
+    async listQuestions(id: string): Promise<T.Question[]> {
+      const a = await getTest(id, "progress.view");
+      const teacher = can(actor, "test.create", { schoolId: S, classId: a.classId }).allow;
+      if (!teacher) {
+        // A student sees the paper only once it is published and only through their own work item.
+        const wi = actor.studentId ? await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), eq(t.workItems.studentId, actor.studentId)) }) : undefined;
+        await guard("work.submit", { classId: a.classId, studentId: wi?.studentId }, ["assignment", id]);
+        if (a.state !== "published" && a.state !== "closed") throw new NotFoundError("test");
+      }
+      const rows = await db.select().from(t.testQuestions).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.assignmentId, id))).orderBy(asc(t.testQuestions.position));
+      return rows.map((q) => toQuestion(q, teacher));
+    },
+    async addQuestion(id: string, r: T.QuestionReq): Promise<T.Question> {
+      await editableTest(id);
+      checkQuestion(r);
+      const last = await db.select({ p: sql<number>`coalesce(max(${t.testQuestions.position}), -1)` }).from(t.testQuestions).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.assignmentId, id)));
+      const q = { id: uid(), schoolId: S, assignmentId: id, position: Number(last[0]?.p ?? -1) + 1, type: r.type, prompt: r.prompt.trim(), options: r.options ?? null,
+        answer: r.answer ?? null, marks: r.marks, rationale: r.rationale ?? null, sourceRef: r.sourceRef ?? null, difficulty: r.difficulty ?? null, createdAt: now() };
+      await batch(db, [db.insert(t.testQuestions).values(q), audit("test.question.add", "assignment", id, "ok", { questionId: q.id, type: q.type })]);
+      return toQuestion(q, true);
+    },
+    async updateQuestion(qid: string, r: Partial<T.QuestionReq>): Promise<T.Question> {
+      const q = await found(await db.query.testQuestions.findFirst({ where: and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, qid)) }), "question", qid, "test.create");
+      await editableTest(q.assignmentId);
+      const next_ = { type: r.type ?? q.type, prompt: r.prompt?.trim() ?? q.prompt, options: r.options !== undefined ? r.options : q.options, answer: r.answer !== undefined ? r.answer : q.answer,
+        marks: r.marks ?? q.marks, rationale: r.rationale !== undefined ? r.rationale : q.rationale, sourceRef: r.sourceRef !== undefined ? r.sourceRef : q.sourceRef, difficulty: r.difficulty !== undefined ? r.difficulty : q.difficulty };
+      checkQuestion(next_);
+      await batch(db, [db.update(t.testQuestions).set(next_).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, qid))), audit("test.question.update", "assignment", q.assignmentId, "ok", { questionId: qid })]);
+      return toQuestion({ ...q, ...next_ }, true);
+    },
+    async removeQuestion(qid: string) {
+      const q = await found(await db.query.testQuestions.findFirst({ where: and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, qid)) }), "question", qid, "test.create");
+      await editableTest(q.assignmentId);
+      await batch(db, [db.delete(t.testQuestions).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, qid))), audit("test.question.remove", "assignment", q.assignmentId, "ok", { questionId: qid })]);
+    },
+    async reorderQuestions(id: string, ids: string[]): Promise<T.Question[]> {
+      await editableTest(id);
+      const rows = await db.select({ id: t.testQuestions.id }).from(t.testQuestions).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.assignmentId, id)));
+      const have = new Set(rows.map((r) => r.id));
+      if (ids.length !== have.size || new Set(ids).size !== ids.length || ids.some((x) => !have.has(x))) throw new ValidationError("ids must be exactly this test's questions");
+      await batch(db, [...ids.map((qid, position) => db.update(t.testQuestions).set({ position }).where(and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, qid)))),
+        audit("test.question.reorder", "assignment", id, "ok", { count: ids.length })]);
+      return self.listQuestions(id);
+    },
+    // Autosave: an upsert that keeps the newest save by the client's clock (capped at the server's), so retries and a
+    // late-arriving offline save are harmless. Not audited per keystroke; the submit is.
+    async saveAnswer(workItemId: string, questionId: string, r: T.AnswerReq): Promise<T.SavedAnswer> {
+      const w = await getWork(workItemId, "work.submit");
+      await guard("work.submit", { classId: w.classId, studentId: w.w.studentId }, ["work_item", workItemId]);
+      if (w.assignmentKind !== "test") throw new ValidationError("not a test");
+      mustBeOpen(w);
+      if (w.w.state === "submitted" || w.w.state === "completed") throw new ConflictError("answers are locked after submitting");
+      const q = await found(await db.query.testQuestions.findFirst({ where: and(eq(t.testQuestions.schoolId, S), eq(t.testQuestions.id, questionId), eq(t.testQuestions.assignmentId, w.w.assignmentId)) }), "question", questionId, "work.submit");
+      if (JSON.stringify(r.answer ?? null).length > 20_000) throw new ValidationError("answer too long");
+      const client = r.savedAt ? new Date(r.savedAt) : now();
+      if (Number.isNaN(client.getTime())) throw new ValidationError("savedAt must be ISO");
+      const savedAt = new Date(Math.min(client.getTime(), now().getTime()));
+      await db.insert(t.testAnswers).values({ schoolId: S, workItemId, questionId: q.id, answer: r.answer ?? null, savedAt })
+        .onConflictDoUpdate({ target: [t.testAnswers.workItemId, t.testAnswers.questionId], set: { answer: sql`excluded.answer`, savedAt: sql`excluded.saved_at` }, setWhere: sql`excluded.saved_at >= ${t.testAnswers.savedAt}` });
+      const row = (await db.query.testAnswers.findFirst({ where: and(eq(t.testAnswers.workItemId, workItemId), eq(t.testAnswers.questionId, q.id)) }))!;
+      if (w.w.state === "assigned") await moveWork(w, "progress", "work.report").catch(() => undefined); // the first answer starts the work
+      return { questionId: q.id, answer: row.answer, savedAt: row.savedAt.toISOString(), kept: row.savedAt.getTime() === savedAt.getTime() };
+    },
+    async listAnswers(workItemId: string): Promise<T.SavedAnswer[]> {
+      const w = await getWork(workItemId, "progress.view");
+      const teacher = can(actor, "test.create", { schoolId: S, classId: w.classId }).allow;
+      if (!teacher) await guard("work.submit", { classId: w.classId, studentId: w.w.studentId }, ["work_item", workItemId]);
+      const rows = await db.select().from(t.testAnswers).where(and(eq(t.testAnswers.schoolId, S), eq(t.testAnswers.workItemId, workItemId)));
+      return rows.map((a) => ({ questionId: a.questionId, answer: a.answer, savedAt: a.savedAt.toISOString(), kept: true }));
+    },
+    async submitTest(workItemId: string): Promise<T.WorkItem> {
+      const w = await getWork(workItemId, "work.submit");
+      await guard("work.submit", { classId: w.classId, studentId: w.w.studentId }, ["work_item", workItemId]);
+      if (w.assignmentKind !== "test") throw new ValidationError("not a test");
+      mustBeOpen(w);
+      const prev = await db.select({ n: sql<number>`coalesce(max(${t.submissions.attempt}), 0)` }).from(t.submissions).where(and(eq(t.submissions.schoolId, S), eq(t.submissions.workItemId, workItemId)));
+      const sub = { id: uid(), schoolId: S, workItemId, attempt: Number(prev[0]?.n ?? 0) + 1, text: null, fileKey: null, transcript: null, createdAt: now() };
+      const event: WorkEvent = w.w.state === "revision_requested" ? "resubmit" : "submit";
+      const item = await moveWork(w, event, "work.submit", {}, (d) => [insertIfChanged(d, t.submissions, sub)]);
+      live({ type: "submission.created", workItemId, submissionId: sub.id, classId: w.classId });
+      return item;
     },
 
     // ===== lessons and class notes =====

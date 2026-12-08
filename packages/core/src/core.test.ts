@@ -77,3 +77,31 @@ describe("phase 1 permissions", () => {
     expect(can(t1, "lesson.complete", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
   });
 });
+
+describe("Phase 2 test and result grants", () => {
+  const coord: Actor = { userId: "c1", schoolId: "s1", role: "coordinator", classIds: ["7b"] };
+  const admin: Actor = { userId: "a1", schoolId: "s1", role: "admin" };
+  it("lets only the class's teacher create, publish, review and release", () => {
+    for (const a of ["test.create", "test.publish", "result.review", "result.release"] as const) {
+      expect(can(teacher, a, { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+      expect(can(teacher, a, { schoolId: "s1", classId: "8a" })).toEqual({ allow: false, reason: "not_your_class" });
+      expect(can(admin, a, { schoolId: "s1", classId: "7b" })).toEqual({ allow: false, reason: "role_lacks_action" });
+      expect(can(coord, a, { schoolId: "s1", classId: "7b" })).toEqual({ allow: false, reason: "role_lacks_action" });
+      expect(can(student, a, { schoolId: "s1", classId: "7b", studentId: "st1" })).toEqual({ allow: false, reason: "role_lacks_action" });
+      expect(can(guardian, a, { schoolId: "s1", studentId: "st1" })).toEqual({ allow: false, reason: "role_lacks_action" });
+    }
+  });
+  it("scopes result.view to self, child, class and school", () => {
+    expect(can(student, "result.view", { schoolId: "s1", studentId: "st1" }).allow).toBe(true);
+    expect(can(student, "result.view", { schoolId: "s1", studentId: "st2" }).allow).toBe(false);
+    expect(can(guardian, "result.view", { schoolId: "s1", studentId: "st1" }).allow).toBe(true);
+    expect(can(guardian, "result.view", { schoolId: "s1", studentId: "st9" })).toEqual({ allow: false, reason: "not_your_child" });
+    expect(can(teacher, "result.view", { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+    expect(can(teacher, "result.view", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
+    expect(can(coord, "result.view", { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+    expect(can(coord, "result.view", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
+    expect(can(admin, "result.view", { schoolId: "s1", classId: "8a" }).allow).toBe(true);
+    expect(can(admin, "result.view", { schoolId: "s2", classId: "8a" })).toEqual({ allow: false, reason: "cross_school" });
+  });
+});
+

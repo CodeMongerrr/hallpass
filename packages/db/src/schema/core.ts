@@ -74,6 +74,9 @@ export const assignments = sqliteTable("assignments", {
   state: text("state", { enum: ["draft", "pending_approval", "published", "closed", "cancelled"] }).notNull().default("draft"),
   sourceDocumentId: text("source_document_id"),
   telegramTopicId: text("telegram_topic_id"), // forum topic in the class group
+  // A test is an assignment with questions; students reach it through their own work item (plan decision 6).
+  kind: text("kind", { enum: ["task", "test"] }).notNull().default("task"),
+  testConfig: text("test_config", { mode: "json" }).$type<{ durationMin?: number; totalMarks?: number; instructions?: string }>(),
   createdAt: createdAt(),
 });
 
@@ -254,4 +257,23 @@ export const lessons = sqliteTable("lessons", {
   askedAt: integer("asked_at", { mode: "timestamp_ms" }), answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("lessons_slot_date").on(t.slotId, t.date), index("lessons_class_date").on(t.schoolId, t.classId, t.date)]);
+
+export const testQuestions = sqliteTable("test_questions", {
+  id: id(), schoolId: schoolId(), assignmentId: text("assignment_id").notNull(), position: integer("position").notNull(),
+  type: text("type", { enum: ["mcq", "short", "long", "true_false", "fill_blank"] }).notNull(),
+  prompt: text("prompt").notNull(),
+  options: text("options", { mode: "json" }).$type<string[]>(), // mcq choices
+  answer: text("answer", { mode: "json" }), // mcq: index; true_false: boolean; fill_blank: accepted strings; short/long: model answer
+  marks: real("marks").notNull(), rationale: text("rationale"), sourceRef: text("source_ref"),
+  difficulty: text("difficulty", { enum: ["easy", "medium", "hard"] }),
+  createdAt: createdAt(),
+}, (t) => [index("tq_assignment").on(t.assignmentId, t.position)]);
+
+// Autosaved answers, one row per work item and question. A save carries the client's time, and an older save never
+// overwrites a newer one, so a phone that comes back online late can't undo later work. Locked once submitted.
+export const testAnswers = sqliteTable("test_answers", {
+  schoolId: schoolId(), workItemId: text("work_item_id").notNull(), questionId: text("question_id").notNull(),
+  answer: text("answer", { mode: "json" }).notNull(),
+  savedAt: integer("saved_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [uniqueIndex("ta_pk").on(t.workItemId, t.questionId)]);
 
