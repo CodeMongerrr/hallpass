@@ -364,6 +364,16 @@ export type AssignmentInsight = {
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
 
+// POST /api/assignments/:id/insight/draft { group, kind } -> TeachingDraftRes   insight.view. A draft only: nothing is
+//   sent or published. group is the index in the insight's groups; reply drafts are written to that group of students.
+export type TeachingDraftKind = "recap" | "reply" | "practice";
+export type TeachingDraftRes = {
+  kind: TeachingDraftKind; source: "model" | "template" | "none"; // none: no draft (practice needs the model)
+  text?: string; questions?: { prompt: string; answer: string }[];
+  audience: "teacher" | "group_students"; recipients: { id: string; name: string }[]; // who a reply would go to once sent
+  basis: "confirmed" | "inferred"; uncertain: boolean; stale: boolean; // stale: the evidence changed since the summary
+};
+
 // ---------- documents and extracts ----------
 // POST /api/classes/:id/documents  multipart: file (pdf, image; max 20 MB), type "assignment_brief" -> Document
 //   teacher of the class or admin. The same file twice is one document.

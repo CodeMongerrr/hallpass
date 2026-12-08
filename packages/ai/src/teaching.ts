@@ -117,11 +117,12 @@ export function teachingProblems(text: string, factsJson: string, nameWords: str
 function template(input: TeachingInput): string | null {
   const { group, kind } = input;
   const ref = group.questionRef ? `${group.questionRef}: ` : "";
-  if (kind === "recap") return `Recap ${ref}${group.issue} Go over one worked example in the next lesson, then ask the class one quick question to check.`;
+  const issue = /[.!?]$/.test(group.issue.trim()) ? group.issue.trim() : `${group.issue.trim()}.`; // "Common denominators" reads as a sentence
+  if (kind === "recap") return `Recap ${ref}${issue} Go over one worked example in the next lesson, then ask the class one quick question to check.`;
   if (kind === "reply") {
     const who = group.students.length > 1 ? "Some of you" : "You";
     if (group.basis === "inferred") return `${who} may still be working on this. If something is getting in the way, reply here and we can sort it out.`;
-    return `${who} asked about ${ref}${group.issue} We'll go over it in the next lesson. If it's still unclear after that, ask again here.`;
+    return `${who} asked about ${ref}${issue} We'll go over it in the next lesson. If it's still unclear after that, ask again here.`;
   }
   return null; // practice questions need the model: none is better than a generic one
 }
