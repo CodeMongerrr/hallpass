@@ -208,6 +208,8 @@ describe("why did this happen", SLOW, () => {
     const cid = denied.headers.get("x-correlation-id")!;
     const row = await env.d1.prepare("SELECT id FROM audit_events WHERE correlation_id = ? AND outcome = 'denied'").bind(cid).first<{ id: string }>();
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toMatchObject([{ actorName: "Ms. Rao", action: "assignment.create", outcome: "denied" }]);
     const r = await call(`/trace/${cid}/why`, { headers: { cookie: admin } });
     expect(r.status).toBe(200);
     const why = (await r.json()) as TraceWhy;
@@ -222,6 +224,8 @@ describe("why did this happen", SLOW, () => {
     const reg = await call("/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ schoolName: "Other School", adminName: "Head", email: "head@other.test", password: "longenough1", turnstileToken: "x" }) });
     const cid = reg.headers.get("x-correlation-id")!;
     const admin = await signIn("admin@hallpass.test");
+    const detail = await call(`/audit?correlationId=${cid}`, { headers: { cookie: admin } });
+    expect(await detail.json()).toEqual([]);
     expect((await call(`/trace/${cid}/why`, { headers: { cookie: admin } })).status).toBe(404);
   });
 });

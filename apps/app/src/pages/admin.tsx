@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
-import { MISSING, remote } from "../lib/remote";
+import { auditEvent, MISSING, remote } from "../lib/remote";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { AuditEvent, DeadItem, Policy } from "../mocks/types";
-import type { TraceWhy } from "../../worker/api/types"; // GET /api/trace/:correlationId/why, admins only
+import type { AuditEvent as ApiAuditEvent, TraceWhy } from "../../worker/api/types"; // GET /api/trace/:correlationId/why, admins only
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Skeleton, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
 
@@ -586,46 +586,98 @@ const actorIcon = { user: "●", agent: "◆", system: "■" };
 
 export function groupByCorrelation(events: AuditEvent[]) {
   const m = new Map<string, AuditEvent[]>();
-  for (const e of [...events].sort((a, b) => a.at - b.at)) m.set(e.correlationId, [...(m.get(e.correlationId) ?? []), e]);
+  for (const e of [...events].sort((a, b) => a.at - b.at)) {
+    const list = m.get(e.correlationId);
+    if (list) list.push(e);
+    else m.set(e.correlationId, [e]);
+  }
   return [...m.entries()].sort((a, b) => b[1][0]!.at - a[1][0]!.at);
 }
 
+const outcome = {
+  ok: { label: "Completed", tone: "go" },
+  denied: { label: "Denied", tone: "pen" },
+  failed: { label: "Failed", tone: "pen" },
+  skipped: { label: "Skipped", tone: "plain" },
+} as const;
+const actionLabels: Record<string, string> = {
+  "school.register": "School registered", "roster.import": "Roster imported", "policy.published": "Reminder policy published",
+  "progress.view": "Work accessed", "class.create": "Class created", "attendance.save": "Attendance saved",
+  "invite.create": "Invite created", "invite.redeem": "Invite accepted", "assignment.create": "Assignment created",
+  "work.report": "Progress reported", "work.submit": "Work submitted", "feedback.send": "Feedback sent",
+};
+const reasons: Record<string, string> = {
+  role_lacks_action: "This role does not have permission to do that.",
+  not_your_class: "The user is not assigned to this class.",
+  not_your_child: "The student is not linked to this guardian.",
+  not_self: "The item belongs to another user.",
+  not_found: "The requested item was not available.",
+  guardian_limited_view: "Guardians have access to the high-level work status.",
+  not_visible: "The user does not have access to the requested item.",
+  cross_school: "The item belongs to a different school.",
+};
+
+const readableAction = (action: string) => actionLabels[action] ?? action.replace(/[._]+/g, " ").replace(/^\w/, (first) => first.toUpperCase());
+const timestamp = (at: number, timezone: string) =>
+  new Intl.DateTimeFormat(undefined, { timeZone: timezone, dateStyle: "medium", timeStyle: "short" }).format(at);
+const important = (events: AuditEvent[]) => events.find((event) => event.outcome === "denied" || event.outcome === "failed") ?? events[0]!;
+function explanation(event: AuditEvent): string | undefined {
+  if (!event.detail) return;
+  try {
+    const detail = JSON.parse(event.detail) as Record<string, unknown>;
+    if (typeof detail.reason === "string") return reasons[detail.reason] ?? readableAction(detail.reason);
+    if (typeof detail.version === "number") return `Version ${detail.version}`;
+    if (typeof detail.created === "number") return `${detail.created} added, ${detail.merged ?? 0} merged, ${detail.skipped ?? 0} skipped.`;
+  } catch {
+    return event.detail;
+  }
+}
+
 export function AdminAudit() {
-  const s = useStore();
-  const [filter, setFilter] = useState<"all" | "problems">("all");
-  const [q, setQ] = useState("");
-  const groups = groupByCorrelation(s.audit).filter(([cid, evs]) =>
-    (filter === "all" || evs.some((e) => e.outcome === "denied" || e.outcome === "failed")) &&
-    (!q || cid.includes(q) || evs.some((e) => `${e.action} ${e.detail} ${e.actorName}`.toLowerCase().includes(q.toLowerCase()))));
+  const { audit: demoAudit, school, sync } = useStore();
+  const [filter, setFilter] = useState(false);
+  const [query, setQuery] = useState("");
+  const [events, setEvents] = useState<AuditEvent[]>();
+  const [error, setError] = useState<ApiProblem>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (DEMO) return;
+    let active = true;
+    api<ApiAuditEvent[]>("/api/audit?limit=200").then(
+      (latest) => { if (active) { setEvents(latest.map(auditEvent)); setError(undefined); } },
+      (failure) => { if (active) setError(failure instanceof ApiProblem ? failure : new ApiProblem("Couldn't load the audit log.", 0, "unknown")); },
+    );
+    return () => { active = false; };
+  }, [retry, sync.at]);
+  const audit = DEMO ? demoAudit : events ?? [];
+  const search = query.trim().toLowerCase();
+  const groups = groupByCorrelation(audit).map(([, events]) => events).filter((events) => (!filter || ["denied", "failed"].includes(important(events).outcome)) &&
+    (!search || events.some((event) => `${event.correlationId} ${event.actorName} ${event.action} ${readableAction(event.action)} ${outcome[event.outcome].label} ${explanation(event) ?? ""}`.toLowerCase().includes(search))));
   return (
     <>
       <OpsHeader />
+      <PageHeader level={2} title="Audit log" />
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <div className="w-full max-w-xs"><Field label="Search"><Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="cor_8f2c1a, Kabir, denied…" /></Field></div>
-        <div role="group" aria-label="Filter" className="flex gap-1">
-          {(["all", "problems"] as const).map((f) => <Button key={f} tone={filter === f ? "ink" : "ghost"} aria-pressed={filter === f} onClick={() => setFilter(f)}>{f === "all" ? "All" : "Denied or failed"}</Button>)}
-        </div>
+        <div className="w-full max-w-sm"><Field label="Search audit log"><Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Person, event, or reference" /></Field></div>
+        <Button tone={filter ? "ink" : "ghost"} aria-pressed={filter} onClick={() => setFilter(!filter)}>Denied or failed</Button>
       </div>
-      {groups.length === 0 && <Empty title="Nothing matches" />}
-      <ol className="space-y-3">
-        {groups.map(([cid, evs]) => {
-          const first = evs[0]!, bad = evs.filter((e) => e.outcome === "denied" || e.outcome === "failed");
-          return (
-            <li key={cid}>
-              <Link to={`/admin/operations/audit/${cid}`} className="block rounded-lg border-2 border-ink bg-white p-4 shadow-slip-sm hover:bg-bus-soft">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold">{first.actorName}: {first.detail ?? first.action}</p>
-                  <span className="font-mono text-xs text-ink-2">{cid} · {ago(first.at)}</span>
-                </div>
-                <p className="mt-2 flex flex-wrap gap-1">
-                  {evs.map((e) => <Tag key={e.id} tone={outcomeTone[e.outcome]}>{e.action}</Tag>)}
-                </p>
-                {bad.length > 0 && <p className="mt-2 text-sm text-pen">{bad.length} step{bad.length > 1 ? "s" : ""} {bad.map((b) => b.outcome).join(", ")}: {bad[0]!.detail}</p>}
-              </Link>
-            </li>
-          );
+      {error && <ProblemNotice problem={error} onRetry={() => { setError(undefined); setRetry((value) => value + 1); }} />}
+      {!DEMO && events === undefined ? (!error && <Skeleton />) : groups.length ? <ol aria-label="Recent activity" className="divide-y divide-rule overflow-hidden rounded-xl border border-rule bg-white">
+        {groups.map((events) => {
+          const event = important(events);
+          const { label, tone } = outcome[event.outcome];
+          return <li key={event.correlationId}>
+            <Link to={`/admin/operations/audit/${encodeURIComponent(event.correlationId)}`} className="grid gap-2 px-4 py-3.5 hover:bg-bus-soft sm:grid-cols-[minmax(0,1fr)_10rem_6rem] sm:items-center">
+              <div className="min-w-0">
+                <p className="font-semibold">{readableAction(event.action)}</p>
+                <p className="break-words text-sm text-ink-2">{event.actorName}{explanation(event) ? ` · ${explanation(event)}` : ""}</p>
+              </div>
+              <time dateTime={new Date(event.at).toISOString()} className="text-sm tabular-nums text-ink-2">{timestamp(event.at, school.timezone)}</time>
+              <span className="sm:justify-self-end"><Tag tone={tone}>{label}</Tag></span>
+            </Link>
+          </li>;
         })}
-      </ol>
+      </ol> : <Empty title={audit.length ? "No matching activity" : "No activity recorded"}>{audit.length ? "Clear the search or filter to show more events." : "School activity will appear here after the first recorded action."}</Empty>}
     </>
   );
 }
@@ -662,14 +714,29 @@ function useWhy(cid: string, evs: AuditEvent[] | undefined) {
 
 export function AdminTrace() {
   const { cid = "" } = useParams();
-  const evs = groupByCorrelation(useStore().audit).find(([c]) => c === cid)?.[1];
+  const { audit, school } = useStore();
+  const [details, setDetails] = useState<{ id: string; events?: AuditEvent[]; error?: ApiProblem }>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (DEMO) return;
+    let active = true;
+    api<ApiAuditEvent[]>(`/api/audit?correlationId=${encodeURIComponent(cid)}&limit=500`).then(
+      (entries) => { if (active) setDetails({ id: cid, events: entries.map(auditEvent) }); },
+      (failure) => { if (active) setDetails({ id: cid, error: failure instanceof ApiProblem ? failure : new ApiProblem("Couldn't load the event.", 0, "unknown") }); },
+    );
+    return () => { active = false; };
+  }, [cid, retry]);
+  const current = details?.id === cid ? details : undefined;
+  const evs = DEMO ? groupByCorrelation(audit).find(([c]) => c === cid)?.[1] ?? [] : current?.events;
   const why = useWhy(cid, evs);
-  if (!evs) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/operations/audit">audit timeline</Link>.</Empty>;
+  if (current?.error) return <ProblemNotice problem={current.error} onRetry={() => { setDetails(undefined); setRetry((value) => value + 1); }} />;
+  if (!evs) return <Skeleton />;
+  if (!evs.length) return <Empty title="No trace with that id">Check the id or go back to the <Link className="underline" to="/admin/operations/audit">audit timeline</Link>.</Empty>;
   const t0 = evs[0]!.at, cost = evs.reduce((t, e) => t + (e.costUsd ?? 0), 0), latency = evs.reduce((t, e) => t + (e.latencyMs ?? 0), 0);
   return (
     <>
       <p className="mb-2"><Link to="/admin/operations/audit" className="inline-flex items-center text-sm underline">← Audit timeline</Link></p>
-      <PageHeader kicker={`Trace ${cid}`} title="What happened, step by step">
+      <PageHeader title={readableAction(important(evs).action)}>
         <Button tone="bus" disabled={why.status === "loading"} aria-controls="why-answer" onClick={() => void why.ask()}>{why.status === "loading" ? "Working it out…" : why.status === "ok" ? "Ask again" : "Why did this happen?"}</Button>
       </PageHeader>
       <div id="why-answer" aria-live="polite">
@@ -681,16 +748,19 @@ export function AdminTrace() {
         )}
         {why.status === "error" && why.error && <ProblemNotice compact problem={{ ...why.error, title: `Couldn't explain this one, so here is every step instead. ${why.error.title}` }} onRetry={() => void why.ask()} />}
       </div>
-      <p className="mt-4 flex flex-wrap gap-4 text-sm text-ink-2"><span>{evs.length} steps</span><span>{latency} ms measured</span><span>${cost.toFixed(4)} model cost</span><span>{new Date(t0).toLocaleString()}</span></p>
+      <p className="mt-4 flex flex-wrap gap-4 text-sm text-ink-2"><span>{evs.length} steps</span><span>{latency} ms measured</span><span>${cost.toFixed(4)} model cost</span><span>{timestamp(t0, school.timezone)}</span></p>
+      <details className="mt-2 text-sm text-ink-2"><summary className="cursor-pointer font-semibold">Reference</summary><code className="break-all">{cid}</code></details>
       <ol className="relative mt-6 space-y-0 border-l-2 border-ink pl-6">
         {evs.map((e) => (
           <li key={e.id} className={cx("relative pb-5", why.why?.decidingEventId === e.id && "mb-5 rounded-sm bg-pen-soft pb-0 outline-2 outline-offset-4 outline-pen")} aria-current={why.why?.decidingEventId === e.id ? "step" : undefined}>
             {why.why?.decidingEventId === e.id && <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-pen">Deciding step</p>}
             <span aria-hidden className={cx("absolute -left-[33px] grid size-4 place-items-center rounded-full border-2 border-ink text-[8px]", e.outcome === "ok" ? "bg-go" : e.outcome === "skipped" ? "bg-white" : "bg-pen")} />
             <p className="font-mono text-xs text-ink-2">+{Math.round((e.at - t0) / 1000)}s · <span aria-label={e.actorKind}>{actorIcon[e.actorKind]}</span> {e.actorKind} · {e.actorName}{e.channel ? ` · ${e.channel}` : ""}</p>
-            <p className="mt-0.5 flex flex-wrap items-center gap-2"><code className="font-mono font-semibold">{e.action}</code><Tag tone={outcomeTone[e.outcome]}>{e.outcome}</Tag>{e.latencyMs != null && <span className="text-xs text-ink-2">{e.latencyMs} ms</span>}{e.costUsd != null && <span className="text-xs text-ink-2">${e.costUsd}</span>}</p>
-            {e.detail && <p className="mt-1 text-sm">{e.detail}</p>}
-            {e.resource && <p className="text-xs text-ink-2">{e.resource}</p>}
+            <p className="mt-0.5 flex flex-wrap items-center gap-2"><span className="font-semibold">{readableAction(e.action)}</span><Tag tone={outcomeTone[e.outcome]}>{e.outcome}</Tag>{e.latencyMs != null && <span className="text-xs text-ink-2">{e.latencyMs} ms</span>}{e.costUsd != null && <span className="text-xs text-ink-2">${e.costUsd}</span>}</p>
+            {explanation(e) && <p className="mt-1 text-sm">{explanation(e)}</p>}
+            {(e.detail || e.resource) && <details className="mt-1 text-sm text-ink-2"><summary className="cursor-pointer">Technical details</summary>
+              {e.detail && <p className="break-all">{e.detail}</p>}{e.resource && <p className="break-all">{e.resource}</p>}
+            </details>}
           </li>
         ))}
       </ol>

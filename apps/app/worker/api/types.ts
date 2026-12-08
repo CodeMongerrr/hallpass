@@ -141,6 +141,7 @@ export type StudentWork = {
 // ---------- audit ----------
 export type AuditEvent = {
   id: string; correlationId: string; actorId: string | null; actorKind: "user" | "agent" | "system";
+  actorName?: string | null;
   action: string; resourceKind: string | null; resourceId: string | null;
   outcome: "ok" | "denied" | "failed" | "skipped"; detail: unknown; at: string;
 };
