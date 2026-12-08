@@ -174,6 +174,21 @@ describe("accessible controls on every role's home", () => {
   });
 });
 
+describe("teaching drafts from what the class finds hard (#81)", () => {
+  it("TEACH-1 teacher: Draft a reply shows an editable draft and who it would go to; Suggest practice switches", async () => {
+    signInAs("teacher");
+    const p = await open("/teacher/work/a_frac");
+    await p.loaded();
+    await p.until("insight panel", () => /What the class finds hard/.test(p.el.textContent ?? ""));
+    await click([...p.el.querySelectorAll("main button")].find((b) => name(b) === "Draft a reply"));
+    await p.until("reply draft", () => !!p.el.querySelector("dialog textarea") && /Would go to \d+ students/.test(p.el.textContent ?? ""));
+    expect((p.el.querySelector("dialog textarea") as HTMLTextAreaElement).value).toMatch(/^Some of you asked about Q9/);
+    expect(p.el.textContent).toMatch(/Nothing is sent from here/);
+    await click([...p.el.querySelectorAll("dialog button")].find((b) => name(b) === "Suggest practice"));
+    await p.until("practice draft", () => /1\. Write two fractions equal to 1\/3/.test((p.el.querySelector("dialog textarea") as HTMLTextAreaElement | null)?.value ?? ""));
+  });
+});
+
 describe("school document library (#80)", () => {
   it("LIB-1 admin: Settings → Library lists documents, answers a question, and a source opens at its section", async () => {
     signInAs("admin");

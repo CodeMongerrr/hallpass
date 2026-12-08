@@ -8,7 +8,7 @@ import { previewDelivery, reminderSettings } from "../jobs/reminders";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { classKey, coverFacts, coverTemplate, insightEvidenceHash, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
+import { classKey, coverFacts, coverTemplate, insightEvidenceHash, insightInputFromEvidence, type InsightGroup, type TeachingInput, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -1675,6 +1675,34 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
       return { assignmentId: id, evidenceHash: row.evidenceHash, evidenceCount: row.evidenceCount, payload: row.payload, model: row.model, promptVersion: row.promptVersion,
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
+    },
+
+    // #81: what a teaching draft is made from: one group of the stored insight, with only the records still behind it
+    // (a removed doubt or one this teacher can no longer see is never used). Drafts are text for the teacher; nothing is sent.
+    // seen: the insight version (evidenceHash) the teacher was looking at; group is a position in that version's list.
+    async teachingDraftInput(id: string, group: number, seen: string): Promise<{ input: Omit<TeachingInput, "kind">; stale: boolean }> {
+      const a = await getAssignment(id, "insight.view");
+      await guard("insight.view", { classId: a.classId }, ["assignment", id]);
+      const row = await db.query.assignmentInsights.findFirst({ where: and(eq(t.assignmentInsights.schoolId, S), eq(t.assignmentInsights.assignmentId, id)) });
+      const g = (row?.payload as { groups?: InsightGroup[] } | undefined)?.groups?.[group];
+      if (!row || !g) throw new NotFoundError("insight group");
+      if (row.evidenceHash !== seen) throw new ConflictError("the summary was refreshed; reload to see the current groups");
+      const current = await evidenceFor(a);
+      const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
+      const evidence = insightInputFromEvidence({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items: current.items }).evidence;
+      const live = new Set(evidence.map((e) => e.id));
+      const ids = g.evidenceIds.filter((e) => live.has(e));
+      if (!ids.length) throw new ConflictError("the records behind this group have changed; wait for the summary to refresh");
+      const onRoster = new Set(roster.map((r) => r.id));
+      const withRecord = new Set(evidence.filter((e) => ids.includes(e.id)).map((e) => e.studentId));
+      return {
+        input: { assignmentTitle: a.title, subject: a.subject ?? undefined, roster, evidence: evidence.filter((e) => ids.includes(e.id)),
+          group: { ...g, evidenceIds: ids, students: g.students.filter((x) => onRoster.has(x.id) && withRecord.has(x.id)) } },
+        stale: row.evidenceHash !== current.evidenceHash,
+      };
+    },
+    async recordTeachingDraft(id: string, detail: { kind: string; group: number; source: string; uncertain: boolean }) {
+      await audit("insight.draft", "assignment", id, "ok", detail);
     },
 
     // ===== briefs =====
