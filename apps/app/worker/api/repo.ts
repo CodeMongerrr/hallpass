@@ -7,7 +7,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, insightEvidenceHash, type TraceEvent } from "@hallpass/ai";
+import { classKey, coverFacts, coverTemplate, insightEvidenceHash, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -727,49 +727,126 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== roster =====
+    async rosterClass(classId: string) {
+      const cls = await getClass(classId, "roster.import");
+      await guard("roster.import", { classId }, ["class", classId]);
+      return cls;
+    },
+    async rosterReview(classId: string, rows: T.RosterReviewRow[]): Promise<T.RosterFilePreview> {
+      const cls = await self.rosterClass(classId);
+      const issues: T.RosterFilePreview["issues"] = [];
+      const seen = new Set<string>();
+      const classLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
+      const checked = rows.map((row, i) => {
+        const line = i + 1;
+        const name = row.name.trim();
+        const guardianName = row.guardianName?.trim() || undefined;
+        const phone = row.guardianPhone?.trim();
+        const guardianPhone = phone ? normalizePhone(phone) ?? undefined : undefined;
+        if (!/\p{L}/u.test(name) || name.length > 120) issues.push({ line, question: "Enter a student name of up to 120 characters." });
+        if (row.className?.trim() && classLabel(row.className) !== classLabel(cls.name)) {
+          issues.push({ line, question: `This row belongs to a different class. Check the class name before importing to ${cls.name}.` });
+        }
+        if ((guardianName?.length ?? 0) > 120) issues.push({ line, question: "Keep the guardian name to 120 characters or fewer." });
+        if (phone && !/^\+91[6-9]\d{9}$/.test(guardianPhone ?? "")) issues.push({ line, question: "Enter an Indian mobile number or leave the phone blank." });
+        const key = rosterKey(name, classId, guardianPhone);
+        if (seen.has(key)) issues.push({ line, question: "This student appears twice in this table. Skip the extra row or correct it." });
+        seen.add(key);
+        return { name, guardianName, guardianPhone };
+      });
+      return issues.length ? { rows: [], issues } : { rows: await self.rosterPreview(classId, checked), issues: [] };
+    },
+    async rosterFile(classId: string, csv: string): Promise<T.RosterFilePreview> {
+      const cls = await self.rosterClass(classId);
+      const parsed = await parseRoster(csv, { knownClasses: [cls.name], correlationId: ctx.correlationId });
+      const issues = [...parsed.issues];
+      if (!parsed.rows.length && !issues.length) issues.push({ line: 1, field: "row", question: "There are no students in this file." });
+      if (parsed.rows.length > 500) issues.push({ line: 1, field: "row", question: "Upload at most 500 students at a time." });
+      for (const row of parsed.rows) {
+        if (row.name.length > 120 || (row.guardianName?.length ?? 0) > 120) {
+          issues.push({ line: row.line, field: "row", question: "Student and guardian names must be 120 characters or fewer." });
+        }
+        if (row.guardianPhone && !row.guardianPhone.startsWith("+91")) {
+          issues.push({ line: row.line, field: "guardianPhone", question: `Line ${row.line}: enter an Indian mobile number or leave the phone blank.` });
+        }
+      }
+      if (issues.length) return { rows: [], issues };
+      const rows = parsed.rows.map(({ name, guardianName, guardianPhone }) => ({ name, guardianName, guardianPhone }));
+      return { rows: await self.rosterPreview(classId, rows), issues: [] };
+    },
     async rosterPreview(classId: string, rows: T.RosterRow[]): Promise<T.RosterPreviewRow[]> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
-      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name), asc(t.students.id));
       return rows.map((row) => {
         const key = rosterKey(row.name, classId, row.guardianPhone);
         const exact = existing.find((e) => e.key === key);
         if (exact) return { ...row, match: "exact" as const, candidate: { id: exact.id, name: exact.name } };
         const phone = normPhone(row.guardianPhone);
-        const near = existing.find((e) => {
+        const near = existing.filter((e) => {
           const [n, , p] = e.key.split("|");
-          return editDistance(n!, normName(row.name)) <= 2 || (!!phone && p === phone && editDistance(n!, normName(row.name)) <= 4);
-        });
-        return near ? { ...row, match: "near" as const, candidate: { id: near.id, name: near.name } } : { ...row, match: "none" as const };
+          return editDistance(n!, normName(row.name)) <= (phone && p === phone ? 4 : 2);
+        }).map(({ id, name }) => ({ id, name }));
+        return near.length ? { ...row, match: "near" as const, candidate: near[0], candidates: near } : { ...row, match: "none" as const };
       });
     },
     async rosterCommit(classId: string, rows: T.RosterCommitReq["rows"]): Promise<T.RosterCommitRes> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
       const ops: BatchItem<"sqlite">[] = [];
-      let created = 0, skipped = 0, merged = 0;
+      const roster = await db.select({ id: t.students.id, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const rosterIds = new Set(roster.map((student) => student.id));
+      const rosterKeys = new Set(roster.map((student) => student.key));
+      const createdIds: string[] = [];
+      const insertPositions: number[] = [];
+      let merged = 0;
       for (const row of rows) {
-        if (row.decision === "skip") { skipped++; continue; }
+        if (row.decision === "skip") continue;
         let studentId: string;
         if (typeof row.decision === "object") {
-          studentId = (await getStudent(row.decision.mergeInto, "roster.import")).id;
-          if ((await getStudent(studentId, "roster.import")).classId !== classId) throw new ValidationError("merge target is in another class");
+          studentId = row.decision.mergeInto;
+          if (!rosterIds.has(studentId)) {
+            await getStudent(studentId, "roster.import");
+            throw new ValidationError("Merge target is in another class.");
+          }
           merged++;
         } else {
+          const key = rosterKey(row.name, classId, row.guardianPhone);
+          if (rosterKeys.has(key)) continue;
+          rosterKeys.add(key);
           studentId = uid();
-          ops.push(db.insert(t.students).values({ id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: rosterKey(row.name, classId, row.guardianPhone) }));
-          created++;
+          const existing = db.select({ id: t.students.id }).from(t.students)
+            .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId), eq(t.students.rosterKey, key)));
+          createdIds.push(studentId);
+          insertPositions.push(ops.length);
+          ops.push(insertIfChanged(db, t.students, { id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: key }, sql`NOT EXISTS ${existing}`));
         }
         if (row.guardianPhone || row.guardianName) {
           const phone = normPhone(row.guardianPhone);
-          const g = phone ? await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), eq(t.users.phone, phone)) }) : undefined;
-          const gid = g?.id ?? uid();
-          if (!g) ops.push(db.insert(t.users).values({ id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null }));
-          ops.push(db.insert(t.studentGuardians).values({ schoolId: S, studentId, guardianId: gid }).onConflictDoNothing());
+          const gid = uid();
+          const student = db.select({ id: t.students.id }).from(t.students)
+            .where(and(eq(t.students.id, studentId), eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+          const studentExists = sql`EXISTS ${student}`;
+          const guardian = db.select({ id: t.users.id }).from(t.users)
+            .where(and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), phone ? eq(t.users.phone, phone) : eq(t.users.id, gid)))
+            .orderBy(asc(t.users.id)).limit(1);
+          ops.push(insertIfChanged(db, t.users, { id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null },
+            sql`${studentExists} AND NOT EXISTS ${guardian}`));
+          ops.push(db.insert(t.studentGuardians).select(
+            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL WHERE ${studentExists}`,
+          ).onConflictDoNothing());
         }
       }
-      ops.push(audit("roster.import", "class", classId, "ok", { created, skipped, merged }));
-      await batch(db, ops);
+      // Count the new IDs inside the same transaction, so a concurrent import is recorded as skipped.
+      const newCount = sql`(SELECT count(*) FROM ${t.students} WHERE ${t.students.id} IN (SELECT value FROM json_each(${JSON.stringify(createdIds)})))`;
+      ops.push(db.insert(t.auditEvents).values({ ...auditRow("roster.import", "class", classId, "ok"), detail:
+        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged} - ${newCount}, 'merged', ${merged})` }));
+
+      const results = await batch(db, ops);
+      const created = insertPositions.filter((position) => changed(results[position])).length;
+      const skipped = rows.length - merged - created;
       live({ type: "roster.changed", classId });
       return { created, skipped, merged, correlationId: ctx.correlationId };
     },
