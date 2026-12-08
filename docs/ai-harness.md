@@ -153,6 +153,19 @@ const why = await h.explainCoverPlan({
 - Names and the class label go through the title filter; a name that fails it reads "the first choice" or
   "the second choice". Times outside HH:MM read "this period".
 
+## Style
+
+Messages read like a person wrote them, without an extra model call (`style.ts`, plan decision 8).
+
+- `STYLE_RULES` (no dashes, no filler words, no stock openers or sign-offs, short sentences) are in every
+  generator prompt from prompt set v4.
+- `style(text)` runs on every checked model draft before it is sent (digests, "why" summaries; insights next):
+  dashes between words become commas (ranges like 10:00-10:40 stay), stock sentences ("I hope this helps",
+  "feel free to reach out") and openers ("Additionally,") go, a repeated closer is said once, quotes are made
+  straight. List layout is kept line by line.
+- A fact check compares numbers, capitalized names and titles, non-Latin words and quoted references before
+  and after. On any difference the unstyled text is sent instead.
+
 ## Errors
 
 | Error | When | Worker does |
@@ -185,7 +198,7 @@ when a document is longer; show that to the uploader). Re-indexing deletes the o
 
 ## Prompt versions
 
-Prompt sets are files in `packages/ai/src/prompts/` (`v1`, `v2`, `v3`; default `v3`). `verify.ts` is the
+Prompt sets are files in `packages/ai/src/prompts/` (`v1` to `v4`; default `v4`, which adds the style rules). `verify.ts` is the
 grounding check for messages, versioned on its own. A school's `prompt_version`
 setting picks one; unknown values fall back to the default. Wording changes go in a new file, never an edit.
 

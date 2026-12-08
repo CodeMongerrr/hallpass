@@ -33,7 +33,8 @@ export type RedeemRes = { userId: string; role: Role };
 export type Me = {
   user: { id: string; name: string; email: string | null; role: Role; locale: string; locationOptIn: boolean };
   school: { id: string; name: string; timezone: string; dutyStart: string; dutyEnd: string }; // "HH:MM", school time
-  classIds: string[]; // teacher: classes taught
+  classIds: string[]; // teacher: classes taught; coordinator: classes in their grades; student: their class
+  teacherIds: string[]; // coordinator: teachers who teach in their grades
   studentId?: string; // student
   childIds: string[]; // guardian: opted-in children
 };

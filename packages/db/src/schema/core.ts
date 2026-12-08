@@ -35,6 +35,11 @@ export const users = sqliteTable("users", {
   createdAt: createdAt(),
 }, (t) => [index("users_school_role").on(t.schoolId, t.role)]);
 
+// A coordinator manages the classes in these grades and the teachers who teach in them.
+export const coordinatorScopes = sqliteTable("coordinator_scopes", {
+  schoolId: schoolId(), userId: text("user_id").notNull(), gradeId: text("grade_id").notNull(),
+}, (t) => [uniqueIndex("cs_pk").on(t.userId, t.gradeId)]);
+
 export const teacherClasses = sqliteTable("teacher_classes", {
   schoolId: schoolId(), teacherId: text("teacher_id").notNull(), classId: text("class_id").notNull(),
   subject: text("subject"),

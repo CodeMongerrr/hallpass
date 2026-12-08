@@ -57,9 +57,17 @@ export async function loadActor(db: DB, userId: string): Promise<Actor | null> {
   if (u.role === "teacher") {
     const rows = await db.select({ c: t.teacherClasses.classId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, u.schoolId), eq(t.teacherClasses.teacherId, u.id)));
     actor.classIds = [...new Set(rows.map((r) => r.c))];
+  } else if (u.role === "coordinator") {
+    // Classes in the coordinator's grades, and every teacher who teaches one of them.
+    const cls = await db.select({ c: t.classes.id }).from(t.classes).innerJoin(t.coordinatorScopes, and(eq(t.coordinatorScopes.gradeId, t.classes.gradeId), eq(t.coordinatorScopes.schoolId, u.schoolId)))
+      .where(and(eq(t.classes.schoolId, u.schoolId), eq(t.coordinatorScopes.userId, u.id)));
+    actor.classIds = cls.map((r) => r.c);
+    const tch = actor.classIds.length ? await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, u.schoolId), inArray(t.teacherClasses.classId, actor.classIds))) : [];
+    actor.teacherIds = [...new Set(tch.map((r) => r.t))];
   } else if (u.role === "student") {
     const s = await db.query.students.findFirst({ where: and(eq(t.students.schoolId, u.schoolId), eq(t.students.userId, u.id)) });
     actor.studentId = s?.id;
+    actor.classIds = s ? [s.classId] : [];
   } else if (u.role === "guardian") {
     const rows = await db.select({ s: t.studentGuardians.studentId }).from(t.studentGuardians)
       .where(and(eq(t.studentGuardians.schoolId, u.schoolId), eq(t.studentGuardians.guardianId, u.id), sql`${t.studentGuardians.optedInAt} is not null`));
@@ -307,7 +315,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     throw new NotFoundError(kind);
   }
   const live = (e: T.LiveEvent) => { try { void ctx.live?.(e); } catch { /* dashboards are best effort */ } };
-  const staff = actor.role === "admin" || actor.role === "teacher";
+  const staff = actor.role === "admin" || actor.role === "coordinator" || actor.role === "teacher";
 
   // --- loaders, always pinned to the school ---
   const getClass = async (id: string, action: string) => found(await db.query.classes.findFirst({ where: and(eq(t.classes.schoolId, S), eq(t.classes.id, id)) }), "class", id, action);
@@ -382,7 +390,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async me(): Promise<T.Me> {
       const u = (await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) }))!;
       const [s, p] = await Promise.all([school(), db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) })]);
-      return { user: { id: u.id, name: u.name, email: u.email, role: u.role, locale: u.locale, locationOptIn: u.locationOptIn }, school: { id: s.id, name: s.name, timezone: s.timezone, ...dutyHours(p) }, classIds: actor.classIds ?? [], studentId: actor.studentId, childIds: actor.childIds ?? [] };
+      return { user: { id: u.id, name: u.name, email: u.email, role: u.role, locale: u.locale, locationOptIn: u.locationOptIn }, school: { id: s.id, name: s.name, timezone: s.timezone, ...dutyHours(p) }, classIds: actor.classIds ?? [], teacherIds: actor.teacherIds ?? [], studentId: actor.studentId, childIds: actor.childIds ?? [] };
     },
 
     async listGrades(): Promise<T.Grade[]> {
@@ -406,7 +414,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .from(t.teacherClasses).innerJoin(t.users, eq(t.users.id, t.teacherClasses.teacherId)).where(eq(t.teacherClasses.schoolId, S));
       return cls.map((c) => ({
         id: c.id, name: c.name, gradeId: c.gradeId,
-        joinCode: actor.role === "admin" || actor.classIds?.includes(c.id) ? c.joinCode : null,
+        // Staff of the class only; students and guardians never see the code that links a chat group.
+        joinCode: actor.role === "admin" || ((actor.role === "teacher" || actor.role === "coordinator") && actor.classIds?.includes(c.id)) ? c.joinCode : null,
         studentCount: Number(counts.find((x) => x.c === c.id)?.n ?? 0),
         teachers: staff ? tc.filter((x) => x.c === c.id).map(({ id, name, subject }) => ({ id, name, subject })) : [],
       }));
@@ -507,7 +516,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async listAssignments(classId?: string): Promise<T.AssignmentSummary[]> {
       if (classId) { await getClass(classId, "progress.view"); await guard("progress.view", { classId }, ["class", classId]); }
       else if (actor.role !== "admin") {
-        if (actor.role !== "teacher") { await guard("assignment.create", {}); }
+        if (actor.role !== "teacher" && actor.role !== "coordinator") { await guard("assignment.create", {}); }
       }
       const scope = classId ? [classId] : actor.role === "admin" ? null : (actor.classIds ?? []);
       if (scope && !scope.length) return [];
@@ -681,7 +690,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return rows;
     },
     // Work item for (assignment ref, student ref) in the teacher's classes, for chat feedback.
+    // Staff only: a student's classIds name their class, and this search would show classmates' names and work.
     async findWork(assignmentRef: string, studentRef: string) {
+      if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") {
+        await audit("feedback.send", "work_item", null, "denied", { reason: "role_lacks_action" });
+        throw new ForbiddenError("role_lacks_action");
+      }
       const scope = actor.role === "admin" ? null : (actor.classIds ?? []);
       const rows = await db.select({ id: t.workItems.id, assignmentId: t.assignments.id, title: t.assignments.title, name: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
@@ -710,10 +724,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     async auditTimeline(q: { correlationId?: string; limit?: number }): Promise<T.AuditEvent[]> {
-      if (actor.role !== "admin" && actor.role !== "teacher") await guard("audit.read", {});
+      if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") await guard("audit.read", {});
       const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
       // Teachers see chains they took part in; admins see the whole school.
-      const mine = actor.role === "teacher" ? eq(t.auditEvents.actorId, actor.userId) : undefined;
+      // Audit rows carry no class, so teachers and coordinators see the chains they took part in.
+      const mine = actor.role === "teacher" || actor.role === "coordinator" ? eq(t.auditEvents.actorId, actor.userId) : undefined;
       let where: SQL | undefined = and(eq(t.auditEvents.schoolId, S), q.correlationId ? eq(t.auditEvents.correlationId, q.correlationId) : undefined);
       if (mine) {
         if (q.correlationId) {
@@ -949,8 +964,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       }).sort((a, b) => a.slot.start.localeCompare(b.slot.start));
     },
     async assignCover(id: string, coverTeacherId: string): Promise<T.CoverRequest> {
-      await guard("cover.assign", {});
       const req = await found(await db.query.coverRequests.findFirst({ where: and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id)) }), "cover_request", id, "cover.assign");
+      const slotClass = (await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.id, req.slotId)) }))?.classId ?? undefined;
+      await guard("cover.assign", { classId: slotClass }, ["cover_request", id]); // a coordinator covers only their grades' classes
       await getTeacher(coverTeacherId, "cover.assign");
       const current = (await self.listCover(req.date)).find((c) => c.id === id);
       if (!current) throw new NotFoundError("cover_request");
