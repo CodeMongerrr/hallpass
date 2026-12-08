@@ -45,4 +45,5 @@ export const coverRequests = sqliteTable("cover_requests", {
   absentTeacherId: text("absent_teacher_id").notNull(), slotId: text("slot_id").notNull(), date: text("date").notNull(),
   coverTeacherId: text("cover_teacher_id"),
   state: text("state", { enum: ["open", "proposed", "assigned", "declined", "cancelled"] }).notNull().default("open"),
+  acceptedAt: integer("accepted_at", { mode: "timestamp_ms" }), // the covering teacher said yes; null while waiting
 }, (t) => [uniqueIndex("cover_slot_date").on(t.slotId, t.date)]);

@@ -1,0 +1,1 @@
+ALTER TABLE `cover_requests` ADD `accepted_at` integer;

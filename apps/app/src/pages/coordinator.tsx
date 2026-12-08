@@ -1,9 +1,10 @@
 // Coordinator portal: Overview · Teachers · Classes (docs/plans/school-ops-expansion.md, section 3).
 // A coordinator sees the teachers and classes of their grades; attendance joins these screens with its API.
-import { Link } from "react-router";
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { useStore, type State } from "../lib/store";
 import { DEMO } from "../lib/api";
-import { Avatar, Empty, PageHeader, Tabs, Tag, cx, plural } from "../ui/kit";
+import { Avatar, Empty, Field, PageHeader, Select, Tabs, Tag, cx, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { TeacherAttendanceToday } from "./attendance";
 import { MissingMarksList, MoveLesson } from "./cover-plan";
@@ -27,7 +28,7 @@ function absences(s: State) {
   const open = s.coverRequests.filter((r) => r.state !== "declined" && r.state !== "cancelled");
   return {
     away: new Set(open.map((r) => r.absentTeacherId)),
-    uncovered: open.filter((r) => !r.coverTeacherId).map((r) => ({ id: r.id, teacherId: r.absentTeacherId, classId: r.slot.classId ?? undefined, start: r.slot.start, end: r.slot.end, subject: r.slot.subject ?? undefined })),
+    uncovered: open.filter((r) => !r.coverTeacherId).map((r) => ({ id: r.id, teacherId: r.absentTeacherId, classId: r.slot.classId ?? undefined, start: r.slot.start, end: r.slot.end, subject: r.slot.subject ?? undefined, declinedBy: r.declinedBy ?? [] })),
   };
 }
 
@@ -41,9 +42,26 @@ function Tile({ to, label, value, hint, alert }: { to: string; label: string; va
   );
 }
 
+/** A filter kept in the URL (so Back keeps it) and in this browser (so it's there next visit). */
+function useKeptFilter(key: string) {
+  const [params, setParams] = useSearchParams();
+  const [value, setValue] = useState(() => params.get("class") ?? localStorage.getItem(key) ?? "");
+  const set = (v: string) => {
+    setValue(v);
+    if (v) localStorage.setItem(key, v); else localStorage.removeItem(key);
+    setParams((p) => { if (v) p.set("class", v); else p.delete("class"); return p; }, { replace: true });
+  };
+  return [value, set] as const;
+}
+
 export function CoordOverview() {
   const s = useStore();
-  const { classes, teachers } = scope(s);
+  const inScope = scope(s);
+  const [classFilter, setClassFilter] = useKeptFilter("hallpass.coordinator.class");
+  const picked = inScope.classes.find((c) => c.id === classFilter);
+  const classes = picked ? [picked] : inScope.classes;
+  const teachers = picked ? inScope.teachers.filter((t) => picked.teacherIds.includes(t.id)) : inScope.teachers;
+  const waiting = DEMO ? [] : s.coverRequests.filter((r) => r.state === "assigned" && !r.acceptedAt && classes.some((c) => c.id === r.slot.classId));
   const { away, uncovered: all } = absences(s);
   const mineAway = teachers.filter((t) => away.has(t.id));
   const uncovered = all.filter((u) => classes.some((c) => c.id === u.classId)); // only the coordinator's grades
@@ -51,6 +69,8 @@ export function CoordOverview() {
   return (
     <>
       <PageHeader kicker={new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })} title="Overview" />
+      {inScope.classes.length > 1 && <div className="mb-4 max-w-xs"><Field label="Class"><Select value={picked?.id ?? ""} onChange={(e) => setClassFilter(e.target.value)}>
+        <option value="">All my classes</option>{inScope.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field></div>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <Tile to="/coordinator/teachers" label="Teachers away today" value={mineAway.length} hint={mineAway.map((t) => t.name).join(", ") || "everyone in"} alert={mineAway.length > 0} />
         <Tile to="/coordinator/teachers/map#cover" label="Periods without cover" value={uncovered.length} hint={uncovered.length ? "plan cover now" : "all covered"} alert={uncovered.length > 0} />
@@ -62,14 +82,23 @@ export function CoordOverview() {
           <ul className="mt-3 divide-y divide-rule">
             {uncovered.map((u) => (
               <li key={u.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <span className="tabular-nums"><strong>{u.start}–{u.end}</strong> · {s.classes.find((c) => c.id === u.classId)?.name} {u.subject} <span className="text-ink-2">· {name(u.teacherId)} away</span></span>
+                <span className="tabular-nums"><strong>{u.start}–{u.end}</strong> · {s.classes.find((c) => c.id === u.classId)?.name} {u.subject} <span className="text-ink-2">· {name(u.teacherId)} away</span>
+                  {"declinedBy" in u && (u.declinedBy as string[]).length > 0 && <span className="block text-sm text-pen">{(u.declinedBy as string[]).map(name).join(", ")} can't cover</span>}</span>
                 <Link to="/coordinator/teachers/map#cover" className="inline-flex min-h-11 items-center rounded-md border-2 border-ink bg-pen px-3 font-semibold text-white">Plan cover</Link>
               </li>
             ))}
           </ul>
         </section>
       )}
-      <MissingMarksList />
+      {waiting.length > 0 && (
+        <section className="mt-6 rounded-lg border-2 border-ink bg-white p-5 shadow-slip" aria-labelledby="waiting-h">
+          <h2 id="waiting-h" className="text-lg font-extrabold">Waiting for a reply</h2>
+          <ul className="mt-3 divide-y divide-rule">{waiting.map((r) => (
+            <li key={r.id} className="py-2.5 tabular-nums"><strong>{r.slot.start}–{r.slot.end}</strong> · {s.classes.find((c) => c.id === r.slot.classId)?.name} {r.slot.subject} <span className="text-ink-2">· asked {name(r.coverTeacherId ?? "")} to cover {name(r.absentTeacherId)}</span></li>
+          ))}</ul>
+        </section>
+      )}
+      <MissingMarksList classIds={classes.map((c) => c.id)} />
       <MoveLesson />
       <div className="mt-6"><TeacherAttendanceToday teacherIds={teachers.map((t) => t.id)} /></div>
     </>
