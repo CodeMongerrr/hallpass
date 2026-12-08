@@ -219,3 +219,74 @@ describe("red-team fixes", () => {
     expect(h.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(0);
   });
 });
+
+describe("CTO review fixes", () => {
+  it("4007 and 4009 drop the dead session so the next connect identifies afresh", async () => {
+    for (const code of [4007, 4009]) {
+      const gw = gateway();
+      store.set("state", { enabled: true, sessionId: "S1", resumeUrl: "wss://r", seq: 9 });
+      await gw.onClose(code);
+      expect(store.get("state")).toMatchObject({ enabled: true, sessionId: undefined, resumeUrl: undefined, seq: null });
+    }
+  });
+
+  it("4004 and 4014 switch it off for good: no alarm, the code is shown in status", async () => {
+    for (const code of [4004, 4014]) {
+      const gw = gateway();
+      store.set("state", { enabled: true, sessionId: "S1" });
+      alarm = Date.now();
+      await gw.onClose(code);
+      expect(alarm).toBeNull();
+      expect(await gw.status()).toMatchObject({ enabled: false, fatal: code, resumable: false });
+    }
+  });
+
+  it("backoff grows with failed connects, survives eviction, and resets only on READY or RESUMED", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true, failures: 6 });
+    const t = Date.now();
+    await gw.onClose(1006);
+    expect(alarm! - t).toBeGreaterThan(60_000); // 2 s * 2^6 = 128 s, with jitter
+    const fresh = gateway(); // a new instance (eviction) reads the count from storage
+    expect(await fresh.status()).toMatchObject({ failures: 6 });
+    await fresh.onPayload({ op: 0, t: "RESUMED", s: null, d: {} });
+    expect(await fresh.status()).toMatchObject({ failures: 0 });
+  });
+
+  it("with no identifies left today it waits for Discord's reset and opens nothing", async () => {
+    const f = vi.fn(async (u: string) => Response.json({ url: "wss://g", session_start_limit: { remaining: 0, reset_after: 3_600_000 } }));
+    vi.stubGlobal("fetch", f);
+    const gw = gateway();
+    store.set("state", { enabled: true });
+    const t = Date.now();
+    await DiscordGateway.prototype.connect.call(gw);
+    expect(f).toHaveBeenCalledTimes(1); // only /gateway/bot, no upgrade
+    expect(alarm! - t).toBeGreaterThanOrEqual(3_600_000);
+  });
+
+  it("an event skipped after 5 failures is kept as a dead row with its school", async () => {
+    const gw = gateway();
+    await (gw as any).giveUp({ op: 0, t: "MESSAGE_CREATE", s: 12, d: msg("lost1") });
+    expect(h.sql(`SELECT provider_message_id, status, school_id, error FROM inbound_messages`)).toEqual([
+      { provider_message_id: "msg:lost1", status: "dead", school_id: "schA", error: "gateway_store_failed" }]);
+  });
+
+  it("when the flag is turned off, the next alarm closes the socket", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true });
+    const ws = gw.ws;
+    (h.env as any).DISCORD_GATEWAY = undefined;
+    await gw.alarm();
+    expect(ws.close).toHaveBeenCalled();
+    expect(gw.ws).toBeUndefined();
+  });
+
+  it("a stranger over the message cap gets no reply at all", async () => {
+    (h.env as any).RATE_LIMIT = { limit: async () => ({ success: false }) };
+    const { telegramWebhook } = await import("../../apps/app/worker/channels/gateway");
+    const { post, msgUpdate } = await import("./harness");
+    await telegramWebhook(post(msgUpdate({ from: 4242, chat: 4242, text: "hi" })), h.env);
+    await processInbound(h.env, h.inbound[0]!.body.inboundId);
+    expect(h.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(0);
+  });
+});

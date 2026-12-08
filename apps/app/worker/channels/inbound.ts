@@ -102,6 +102,14 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   }).then(() => undefined); };
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
+  // Each message can cost a reply, a file download or a model call: cap it per person (RATE_LIMIT, 20 a minute),
+  // strangers included, before any of that. Over the cap a linked person's message is kept and audited; a
+  // stranger's is dropped like any other stranger's.
+  const limiter: RateLimit | undefined = env.RATE_LIMIT;
+  if (limiter && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
+    if (who) await audit(env, e, who.userId, "message.rate_limited", "skipped");
+    return !!who;
+  }
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
@@ -139,14 +147,6 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (meta.media) {
     const stored = await storeMedia(env, e, meta.media);
     if (!stored.ok) { await reply(`I couldn't accept that file (${stored.reason.replace(/_/g, " ")}). Send a PDF, photo, Word file or voice note under 20 MB.`, { dm: true }); return true; }
-  }
-
-  // Each message can cost a model call: cap it per person (RATE_LIMIT binding: 20 a minute). Over the cap the message
-  // is kept, audited and not classified.
-  const limiter: RateLimit | undefined = env.RATE_LIMIT;
-  if (limiter && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
-    await audit(env, e, who.userId, "message.rate_limited", "skipped");
-    return true;
   }
 
   const open = await openAssignments(env, actor, e);
