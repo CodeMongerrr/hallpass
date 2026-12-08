@@ -519,5 +519,8 @@ api.get("/attendance/concerns", async (c) => c.json(await c.var.repo.attendanceC
 
 api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
 api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
+api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
+api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
+api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
 api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
 

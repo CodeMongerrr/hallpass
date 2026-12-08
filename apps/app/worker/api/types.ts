@@ -218,6 +218,20 @@ export type Whereabouts = {
 
 // ---------- cover ----------
 export type CoverCandidate = { teacherId: string; name: string; sameSubject: boolean; sameBuilding: boolean; coversThisWeek: number };
+// GET /api/attendance/missing?date= -> MissingMarks[]   classes in the caller's scope; marked < students means some
+//   learners are still unmarked (unmarked is not absent)
+export type MissingMarks = { classId: string; className: string; students: number; marked: number };
+// POST /api/room-changes { slotId, date, roomId } -> RoomChange   admin, or a coordinator for their grades' classes
+export type RoomChangeReq = { slotId: string; date: string; roomId: string };
+export type RoomChange = { slotId: string; date: string; roomId: string; roomName: string; createdAt: string };
+// GET /api/me/day?date= -> DayChanges   a teacher's own day: cover they give or get and rooms that moved, with when
+//   each was published; notesToShare: lessons held in the last week with no notes shared yet
+export type DayChange = {
+  kind: "covering" | "covered" | "not_covered" | "room"; slotId: string; start: string; end: string;
+  className: string | null; subject: string | null; roomName: string | null; otherTeacher: string | null; publishedAt: string | null;
+};
+export type DayChanges = { date: string; changes: DayChange[]; notesToShare: number };
+
 export type CoverRequest = {
   id: string; absentTeacherId: string; slot: TimetableSlot; date: string;
   coverTeacherId: string | null; state: "open" | "proposed" | "assigned" | "declined" | "cancelled";
