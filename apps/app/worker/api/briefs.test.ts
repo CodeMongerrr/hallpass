@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { ConflictError, ForbiddenError, NotFoundError, UpstreamError, ValidationError } from "@hallpass/core";
+import { AudienceChanged, ConflictError, ForbiddenError, NotFoundError, UpstreamError, ValidationError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { actors, as, fixture, testDb } from "./test-db";
 import { sniffMime } from "./repo";
@@ -59,6 +59,12 @@ describe("briefs", () => {
   it("keeps the teacher's values when the brief is read again", async () => {
     const reread = await T7().readBrief(id, convert, unclear);
     expect(reread).toMatchObject({ state: "ready", fields: { dueAt: { value: DUE } } });
+  });
+
+  it("refuses a stale audience before publishing anything", async () => {
+    const b = await T7().getBrief(id);
+    await expect(T7().approveBrief(id, { version: b.version, audienceHash: "stale-hash" })).rejects.toThrow(AudienceChanged);
+    expect((await T7().getBrief(id)).state).toBe("ready"); // nothing was claimed
   });
 
   it("publishes once, and a repeat or a restart returns the same assignment", async () => {

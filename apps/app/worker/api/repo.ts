@@ -1366,6 +1366,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         if (r.version !== b.version) throw new ConflictError("brief changed, review again");
         for (const tg of r.targets ?? []) await checkTarget(b.classId, tg);
         checkBriefValues({ dueAt: String(effective(b, "dueAt")) }); // a due date can pass while a brief waits
+        // Checked before the claim, so a stale audience leaves the brief ready to approve again, not half-published.
+        const aud = await audience(b.classId, r.targets?.length ? r.targets : [{ kind: "class", id: b.classId }]);
+        if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
         const claim = await batch(db, [
           db.update(t.briefs).set({ state: "published", assignmentId: `asg_brief_${id}`, updatedAt: now() }).where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "ready"), eq(t.briefs.version, r.version))),
           insertIfChanged(db, t.auditEvents, auditRow("brief.approve", "brief", id, "ok", { version: r.version, targets: r.targets?.length ?? 0 })),
@@ -1375,7 +1378,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const p = (await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!;
       const asgId = p.assignmentId!;
       let a = await self.createAssignment({ classId: p.classId, title: String(effective(p, "title")), subject: (effective(p, "subject") as string | null) ?? undefined,
-        instructions: String(effective(p, "instructions")), dueAt: String(effective(p, "dueAt")), targets: r.targets }, asgId);
+        instructions: String(effective(p, "instructions")), dueAt: String(effective(p, "dueAt")), targets: r.targets, audienceHash: r.audienceHash }, asgId);
       if (a.state === "draft") a = await self.transitionAssignment(asgId, "submit");
       if (a.state === "pending_approval") a = await self.transitionAssignment(asgId, "approve");
       return { brief: await briefView(p), assignment: a };

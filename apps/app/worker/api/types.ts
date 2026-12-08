@@ -349,9 +349,10 @@ export type CreateBriefReq = { classId: string; documentId?: string; text?: stri
 // POST /api/briefs/:id/read -> Brief   re-read (after a failure, or to refresh); the teacher's values are kept
 // PATCH /api/briefs/:id { version, values } -> Brief   set fields; answers the questions on those fields. 409 if version moved.
 export type UpdateBriefReq = { version: number; values: Partial<Record<BriefField, string | null>> };
-// POST /api/briefs/:id/approve { version, targets? } -> { brief, assignment }   publishes once; a repeat returns the same
-//   assignment. 409 if the brief changed since that version; 400 while questions are open.
-export type ApproveBriefReq = { version: number; targets?: Target[] };
+// POST /api/briefs/:id/approve { version, targets?, audienceHash? } -> { brief, assignment }   publishes once; a repeat
+//   returns the same assignment. 409 if the brief changed since that version, or (audience_changed) if the recipients
+//   moved since the preview; 400 while questions are open.
+export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
 export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
 // POST /api/briefs/:id/reject -> Brief
 

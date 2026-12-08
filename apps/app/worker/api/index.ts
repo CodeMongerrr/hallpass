@@ -333,6 +333,7 @@ api.patch("/briefs/:id", async (c) => c.json(await c.var.repo.updateBrief(param(
 })))));
 api.post("/briefs/:id/approve", async (c) => c.json(await c.var.repo.approveBrief(param(c, "id"), await body(c, z.object({
   version: z.number().int().min(1), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  audienceHash: z.string().max(128).optional(),
 })))));
 api.post("/briefs/:id/reject", async (c) => c.json(await c.var.repo.rejectBrief(param(c, "id"))));
 
