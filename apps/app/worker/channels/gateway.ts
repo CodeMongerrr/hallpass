@@ -16,6 +16,14 @@ export async function telegramWebhook(req: Request, env: Env): Promise<Response>
   let update: unknown;
   try { update = JSON.parse(body); } catch { return new Response("bad json", { status: 400 }); }
 
+  // A group that becomes a supergroup (turning on Topics does this) gets a new chat id: move its class link with it,
+  // or the class's posts and the group's messages stop finding each other. Telegram sends this once, in the old chat.
+  const mig = (update as { message?: { chat?: { id?: number }; migrate_to_chat_id?: number } }).message;
+  if (mig?.migrate_to_chat_id && mig.chat?.id) {
+    await env.DB.prepare(`UPDATE class_chats SET chat_id = ? WHERE channel = 'telegram' AND chat_id = ?`).bind(String(mig.migrate_to_chat_id), String(mig.chat.id)).run();
+    return new Response("ok");
+  }
+
   const id = crypto.randomUUID();
   const correlationId = crypto.randomUUID();
   const parsed = api.parse(update, correlationId, id);

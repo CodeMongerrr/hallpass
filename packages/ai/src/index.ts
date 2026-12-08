@@ -83,3 +83,5 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     translateValues: (texts, lang, meta) => translateValues(client, texts, lang, { ...meta, sink }),
   };
 }
+
+export { readRosterImage } from "./roster-image";

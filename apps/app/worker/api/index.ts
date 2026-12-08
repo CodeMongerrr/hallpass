@@ -7,7 +7,10 @@ import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
+import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
 type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
@@ -69,6 +72,7 @@ class IdempotencyKeyReused extends AppError { readonly status = 422; readonly co
 const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise<void>) => {
   const key = c.req.header("idempotency-key");
   if (!key || !["POST", "PATCH", "DELETE"].includes(c.req.method)) return next();
+  if (/\/roster\/(?:file|source|preview|review)$/.test(c.req.path)) return next(); // previews can contain student and guardian data
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
   const len = Number(c.req.header("content-length") ?? 0);
@@ -155,7 +159,10 @@ api.use("*", async (c, next) => {
     correlationId: c.get("correlationId"), files: c.env.FILES,
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
-      try { c.executionCtx.waitUntil(p); } catch { /* no execution context in tests */ }
+      // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
+      const a = e.type === "assignment.changed" && e.state === "published"
+        ? announceAssignment(c.env, actor.schoolId, e.assignmentId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+      try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
   }));
   await next();
@@ -204,6 +211,35 @@ api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
 
 const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
+api.post("/classes/:id/roster/file", async (c) =>
+  c.json(await c.var.repo.rosterFile(param(c, "id"), (await body(c, z.object({ csv: z.string().min(1).max(180_000) }))).csv)));
+api.post("/classes/:id/roster/source", async (c) => {
+  const classId = param(c, "id");
+  await c.var.repo.rosterClass(classId);
+  const { schoolId, userId } = c.get("actor");
+  if (await rateLimited(c.env, `roster:${schoolId}:${userId}`)) throw new RateLimited("rate_limited", 60);
+  const type = c.req.header("content-type")?.split(";")[0];
+  const length = Number(c.req.header("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new ValidationError("Send a roster file or paste a table.");
+  if (length > (type === "multipart/form-data" ? MAX_ROSTER_BYTES + 16_384 : MAX_JSON_BODY)) {
+    throw new ValidationError("The roster is too large. Split it into smaller files and try again.");
+  }
+  if (type !== "multipart/form-data") {
+    const { text } = await body(c, z.object({ text: z.string().min(1).max(180_000) }));
+    return c.json([textRoster(text, "Pasted table")]);
+  }
+  const form = await c.req.raw.formData().catch(() => { throw new ValidationError("Could not open the upload. Choose the file and try again."); });
+  const uploads = form.getAll("file");
+  if (uploads.length !== 1 || !(uploads[0] instanceof File)) throw new ValidationError("Choose one roster file at a time.");
+  return c.json(await fileRoster(uploads[0], c.env.AI, makeDb(c.env.DB), schoolId, c.get("correlationId")));
+});
+api.post("/classes/:id/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(),
+  })).min(1).max(500) }));
+  return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
+});
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
@@ -299,6 +335,50 @@ api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(para
 // ---------- classroom understanding ----------
 api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+
+// Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
+api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));
+api.post("/reminders/preview", async (c) => c.json(await staffRun(c.env, c.var.actor, true, c.get("correlationId"))));
+api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor, false, c.get("correlationId"))));
+
+// ---------- briefs ----------
+// Text comes from the cached document extract (Workers AI once per file); the harness reads the brief's fields from
+// it, passed in as plain text so nothing is converted twice. Document text is only ever data for the parser.
+function briefReader(c: C) {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
+  const extract = async (text: string) => {
+    const timezone = (await c.var.repo.me()).school.timezone;
+    const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+    return h.extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  };
+  return (id: string) => c.var.repo.readBrief(id, convert, extract);
+}
+// Runs after the response where the platform allows it, so an upload returns at once; the brief shows "reading".
+const inBackground = (c: C, p: Promise<unknown>) => {
+  const done = p.catch((e) => console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "brief.read", outcome: "error", error: String(e).slice(0, 200) })));
+  try { c.executionCtx.waitUntil(done); } catch { return done; } // no execution context in tests: wait for it
+};
+const briefField = z.string().max(20_000).nullable();
+api.post("/briefs", async (c) => {
+  const r = await body(c, z.object({ classId: id, documentId: id.optional(), text: z.string().max(20_000).optional() }));
+  const b = await c.var.repo.createBrief(r);
+  await inBackground(c, briefReader(c)(b.id));
+  return c.json(b, 201);
+});
+api.get("/briefs", async (c) => c.json(await c.var.repo.listBriefs(z.object({ classId: id.optional(), state: z.enum(["reading", "needs_input", "ready", "published", "failed", "rejected", "expired"]).optional() }).parse(c.req.query()))));
+api.get("/briefs/:id", async (c) => c.json(await c.var.repo.getBrief(param(c, "id"))));
+api.post("/briefs/:id/read", async (c) => c.json(await briefReader(c)(param(c, "id"))));
+api.patch("/briefs/:id", async (c) => c.json(await c.var.repo.updateBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), values: z.object({ title: briefField, subject: briefField, dueAt: briefField, instructions: briefField }).partial(),
+})))));
+api.post("/briefs/:id/approve", async (c) => c.json(await c.var.repo.approveBrief(param(c, "id"), await body(c, z.object({
+  version: z.number().int().min(1), targets: z.array(z.object({ kind: z.enum(["class", "group", "student"]), id })).max(200).optional(),
+  audienceHash: z.string().max(128).optional(),
+})))));
+api.post("/briefs/:id/reject", async (c) => c.json(await c.var.repo.rejectBrief(param(c, "id"))));
 
 // ---------- documents and extracts ----------
 api.post("/classes/:id/documents", async (c) => {

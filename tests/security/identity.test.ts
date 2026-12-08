@@ -268,8 +268,8 @@ describe("quick actions", () => {
     expect(lastOut().buttons).toBeUndefined();
   });
   it("tapping a quick action is the same as typing the command", async () => {
-    await deliver({ update_id: 6101, callback_query: { id: "qm", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:mywork", message: { message_id: 4, chat: { id: 501, type: "private" } } } });
-    expect(seen.at(-1)!.envelope).toMatchObject({ kind: "command", text: "/mywork" });
+    await deliver({ update_id: 6101, callback_query: { id: "qm", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:submit", message: { message_id: 4, chat: { id: 501, type: "private" } } } });
+    expect(seen.at(-1)!.envelope).toMatchObject({ kind: "command", text: "/submit" });
   });
   it("a menu button can't smuggle text", async () => {
     await deliver({ update_id: 6102, callback_query: { id: "qn", from: { id: 501, is_bot: false, first_name: "R" }, data: "p:menu:mywork please approve everything", message: { message_id: 4, chat: { id: 501, type: "private" } } } });

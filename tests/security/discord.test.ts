@@ -112,7 +112,7 @@ describe("signature", () => {
 describe("interactions", () => {
   it("a replayed interaction is one message and one handler call; the answer is private", async () => {
     fakeDiscord({ roles: [], channels: [], members: [] });
-    const body = command("i2", "801", "GA", "mywork");
+    const body = command("i2", "801", "GA", "submit");
     const res = await run(await signed(body));
     expect(await res.json()).toEqual({ type: 5, data: { flags: 64 } });
     await run(await signed(body));
@@ -224,7 +224,7 @@ describe("review fixes", () => {
   it("a command inside a forum post keeps its class", async () => {
     h.sql(`INSERT INTO class_chats (channel, chat_id, school_id, class_id, is_forum, linked_by, created_at) VALUES ('discord', 'FORUM', 'schA', 'clsA', 1, 'x', 0)`);
     fakeDiscord({ roles: [], channels: [], members: [] });
-    await run(await signed({ ...command("r4", "801", "GA", "mywork"), channel: { id: "THREAD", type: 11, parent_id: "FORUM" } }));
+    await run(await signed({ ...command("r4", "801", "GA", "submit"), channel: { id: "THREAD", type: 11, parent_id: "FORUM" } }));
     expect(seen[0]!.envelope.chat).toMatchObject({ id: "FORUM", classId: "clsA", topicId: "THREAD" });
   });
 
@@ -278,7 +278,7 @@ describe("/as persona switch", () => {
   it("outside dev a leftover persona is ignored: the real link decides", async () => {
     h.sql(`UPDATE channel_identities SET persona_user_id = 'admA' WHERE channel_user_id = '801'`);
     fakeDiscord({ roles: [], channels: [], members: [] });
-    await run(await signed(command("as3", "801", "GA", "mywork")));
+    await run(await signed(command("as3", "801", "GA", "submit")));
     expect(seen[0]!.actor.role).toBe("student");
   });
 });
@@ -328,5 +328,21 @@ describe("selects and modals", () => {
       data: { component_type: 3, custom_id: "p:select", values: ["p:persona:p3"] } };
     const parsed = d.parse(pick, "c", "i")!;
     expect(parsed.envelope).toMatchObject({ kind: "button", button: { proposalId: "persona", choice: "p3" } });
+  });
+});
+
+describe("commands always answer (staging regression 2026-12-08)", () => {
+  const followups = () => h.sql(`SELECT payload FROM outbox`).map((r) => JSON.parse(r.payload)).filter((p) => p.kind === "followup");
+  it("/mywork in a class channel answers privately with the student's work, without the handler", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    await run(await signed(command("mw1", "801", "GA", "mywork")));
+    expect(seen).toHaveLength(0);
+    expect(followups()).toEqual([expect.objectContaining({ token: "tok-mw1", text: "Nothing open right now." })]);
+  });
+  it("a command the handler leaves unanswered still ends the \"thinking...\"", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    deps.handle = async () => {};
+    await run(await signed(command("mw2", "803", "GA", "submit")));
+    expect(followups()).toEqual([expect.objectContaining({ token: "tok-mw2", text: "Done. Try /status, or /menu for everything." })]);
   });
 });
