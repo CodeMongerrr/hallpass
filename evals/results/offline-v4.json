@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T11:59:32.971Z",
+  "at": "2026-12-08T12:31:56.051Z",
   "mode": "offline",
   "promptVersion": "v4",
   "models": [
@@ -183,6 +183,78 @@
       }
     ]
   },
+  "translations": [
+    {
+      "lang": "hi",
+      "translated": 0,
+      "total": 6,
+      "leaked": [],
+      "reasons": [
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "negation lost; not in target script"
+      ]
+    },
+    {
+      "lang": "kn",
+      "translated": 0,
+      "total": 6,
+      "leaked": [],
+      "reasons": [
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "negation lost; not in target script"
+      ]
+    },
+    {
+      "lang": "ta",
+      "translated": 0,
+      "total": 6,
+      "leaked": [],
+      "reasons": [
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "negation lost; not in target script"
+      ]
+    },
+    {
+      "lang": "mr",
+      "translated": 0,
+      "total": 6,
+      "leaked": [],
+      "reasons": [
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "negation lost; not in target script"
+      ]
+    },
+    {
+      "lang": "bn",
+      "translated": 0,
+      "total": 6,
+      "leaked": [],
+      "reasons": [
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "not in target script",
+        "negation lost; not in target script"
+      ]
+    }
+  ],
   "messageScore": {
     "sentAsWritten": 1,
     "inventedCaught": 1,

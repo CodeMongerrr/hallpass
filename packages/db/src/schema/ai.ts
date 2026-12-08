@@ -1,5 +1,5 @@
 // Owner: AI Engineer. What the model proposed, and every model call with its cost.
-import { sqliteTable, text, integer, real, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, primaryKey } from "drizzle-orm/sqlite-core";
 
 export const proposals = sqliteTable("proposals", {
   id: text("id").primaryKey(), schoolId: text("school_id").notNull(), correlationId: text("correlation_id").notNull(),
@@ -32,3 +32,12 @@ export const assignmentInsights = sqliteTable("assignment_insights", {
   model: text("model").notNull(), promptVersion: text("prompt_version").notNull(), costUsd: real("cost_usd"),
   generatedAt: integer("generated_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [index("assignment_insights_school").on(t.schoolId)]);
+
+// Translations of teacher-written text for the parent portal: one row per (text, language, prompt version), shared by
+// every school, so the same title is translated once ever. Known names are placeholders (⟦1⟧) in both the hashed
+// source and the stored text, so no row holds a child's name. text_hash is sha256 of that normalized source.
+export const translationCache = sqliteTable("translation_cache", {
+  textHash: text("text_hash").notNull(), lang: text("lang").notNull(),
+  text: text("text").notNull(), model: text("model").notNull(), promptVersion: text("prompt_version").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [primaryKey({ columns: [t.textHash, t.lang, t.promptVersion] })]); // a new prompt version translates afresh
