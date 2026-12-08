@@ -119,7 +119,10 @@ const why = await h.explainTrace(events.map((e) => ({
   step that was not "ok" (the latest 29 if there are more), plus how many steps were left out. Code also names
   the deciding step (the last step of the most serious outcome: denied, then failed, then skipped), so the model
   doesn't guess it; a summary that doesn't name that step's time gets the plain timeline, which marks it.
-- `actorLabel` shows only if it is a known role; actions and resource kinds only in their plain code form.
+- `actorLabel` shows only if it is a known role. Actions must be on a fixed list (the `can()` actions plus the
+  ones the Worker writes, `KNOWN_ACTIONS` in `messages.ts`); any other action shows as "an action" and the admin
+  gets the plain timeline with no model call. Add new audit actions to that list. Resource kinds pass only in
+  their plain code form.
   From `detail`, only short code values (no spaces, no Title-case words) under allow-listed keys (reason, rule,
   state, status, intent, count, attempts, channel, kind, policy, slot) are kept. Free text, names, ids, contact details and long numbers never reach the prompt or the timeline.
 - If any event carries instruction-like text, the plain timeline is returned without a model call.

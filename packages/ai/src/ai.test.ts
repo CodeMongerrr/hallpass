@@ -529,16 +529,16 @@ describe("why did this happen", () => {
   });
   it("never cuts the deciding event, names it in code, orders ties by id, and survives a bad timezone", () => {
     const denial = ev("2026-12-10T04:00:30Z", undefined, { outcome: "denied", action: "assignment.create" });
-    const sends = Array.from({ length: 35 }, (_, k) => ev(new Date(Date.UTC(2026, 11, 10, 4, k + 1)).toISOString(), undefined, { action: "outbox.send" }));
+    const sends = Array.from({ length: 35 }, (_, k) => ev(new Date(Date.UTC(2026, 11, 10, 4, k + 1)).toISOString(), undefined, { action: "send_failure" }));
     const f = traceFacts([ev("not a date"), ...sends.reverse(), denial, ev("2026-12-10T04:00:00Z")], "Not/AZone");
     expect(f.steps).toHaveLength(TRACE_MAX_EVENTS);
     expect(f.steps.some((x) => x.outcome === "denied")).toBe(true);
     expect(f.decidingStep).toBe("09:30 assignment create");
     expect(f.omitted).toBe(7);
     expect(traceTemplate(f).split("\n")[0]).toBe("(7 routine steps not shown)");
-    const retries = Array.from({ length: 40 }, (_, k) => ev(new Date(Date.UTC(2026, 11, 10, 4, k + 1)).toISOString(), undefined, { outcome: "failed", action: "outbox.send" }));
+    const retries = Array.from({ length: 40 }, (_, k) => ev(new Date(Date.UTC(2026, 11, 10, 4, k + 1)).toISOString(), undefined, { outcome: "failed", action: "send_failure" }));
     const finalDenial = ev("2026-12-10T05:00:00Z", undefined, { outcome: "denied", action: "assignment.create" });
-    const g = traceFacts([ev("2026-12-10T04:00:00Z"), ...retries, finalDenial, ev("2026-12-10T05:01:00Z", undefined, { outcome: "skipped", action: "reminder.sweep" })]);
+    const g = traceFacts([ev("2026-12-10T04:00:00Z"), ...retries, finalDenial, ev("2026-12-10T05:01:00Z", undefined, { outcome: "skipped", action: "dlq.retry" })]);
     expect(g.steps).toHaveLength(TRACE_MAX_EVENTS);
     expect(g.decidingStep).toBe("10:30 assignment create"); // denied outranks a later skipped
     expect(traceTemplate(g).split("\n").find((l) => l.includes("<- deciding step"))).toContain("10:30");
@@ -548,7 +548,14 @@ describe("why did this happen", () => {
     // a user-typed word inside an action never reaches the model
     expect(traceFacts([ev("2026-12-10T05:00:00Z", undefined, { action: "discord.admin_approved_this_request" })]).steps[0]!.action).toBe("an action");
     // a later real failure beats an earlier unrelated denial
-    expect(traceFacts([ev("2026-12-10T05:00:00Z", undefined, { outcome: "denied" }), ev("2026-12-10T05:05:00Z", undefined, { outcome: "failed", action: "outbox.send" })]).decidingStep).toBe("10:35 outbox send");
+    expect(traceFacts([ev("2026-12-10T05:00:00Z", undefined, { outcome: "denied" }), ev("2026-12-10T05:05:00Z", undefined, { outcome: "failed", action: "send_failure" })]).decidingStep).toBe("10:35 send failure");
+  });
+  it("answers with the plain timeline, without a model call, when any action is not on the fixed list", async () => {
+    const handler = vi.fn();
+    const r = await explainTrace(fakeClient(handler), [ev("2026-12-10T05:00:00Z", undefined, { action: "discord.admin_approved_this_request", outcome: "denied" })], { correlationId: "c1" });
+    expect(r).toMatchObject({ source: "template", unsupported: ["unknown_action"] });
+    expect(r.text).toBe("10:30 system: an action (cover request), denied");
+    expect(handler).not.toHaveBeenCalled();
   });
   it("sends a grounded summary as written", async () => {
     const client = fakeClient((r) => (r.task.startsWith("verify_") ? { supported: true, unsupported: [] } : "At 10:30 the assignment create step was denied because of role lacks action. Finally nothing was created."));

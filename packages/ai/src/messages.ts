@@ -1,6 +1,6 @@
 // Human-facing messages the Worker calls. Code builds the facts (counts, dates, status words) so the model
 // only phrases them; each has a plain template that goes out if the model invents something or is down.
-import type { WorkState } from "@hallpass/core";
+import { ACTIONS, type WorkState } from "@hallpass/core";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import type { DB } from "@hallpass/db";
 import { aiRuns } from "@hallpass/db/schema";
@@ -200,18 +200,20 @@ export type TraceEvent = {
 
 export const TRACE_MAX_EVENTS = 30;
 const ROLES = new Set(["admin", "teacher", "student", "guardian", "agent", "system", "coordinator"]);
-// Audit actions are written by every seat, some with user-typed parts ("discord.<word>"). An action shows only
-// if every word of it is in this vocabulary (taken from the actions the code writes); otherwise "an action".
-const ACTION_WORDS = new Set(("assignment building class cover feedback grade invite progress room roster timetable tracker " +
-  "demo idempotency persona school reminder outbox intent message work item submission revision proposal model document " +
-  "policy digest discord telegram whatsapp webhook inbound dlq job cron sweep live checkin teacher student guardian parent " +
-  "create update delete add publish approve reject cancel close assign request send view import checkin register redeem " +
-  "switch finish classify parse upload commit retry fail failure submit resubmit complete link start receive deliver " +
-  "remind escalate notify sync index answer extract transcribe generate verify skip deny hallpass").split(" "));
-const plainAction = (a: string) => {
-  const words = a.split(/[._]/);
-  return /^[a-z_.]{1,60}$/.test(a) && words.every((w) => ACTION_WORDS.has(w)) ? words.join(" ") : "an action";
-};
+// Audit actions are written by every seat, and some were built from user input (fixed at the source in #16).
+// Only these exact actions reach the model or the timeline: the can() actions, plus what the Worker writes
+// directly. Anything else shows as "an action", never as its text.
+const KNOWN_ACTIONS = new Set<string>([
+  ...ACTIONS,
+  "school.register", "invite.create", "invite.redeem", "demo.request", "idempotency.finish", "persona.switch",
+  "class.create", "class.add_teacher", "building.create", "building.update", "building.delete",
+  "room.create", "room.update", "room.delete", "grade.create", "timetable.import",
+  "class_chat.link", "class_chat.unknown_joiner", "telegram.linked", "message.rate_limited", "upload.rejected",
+  "submission.moved_to_dm", "proposal.approve", "proposal.reject", "proposal.expired",
+  "discord.hallpass", "discord.setup", "discord.sync", "discord.role_reverted",
+  "send_failure", "model_failure", "dlq.retry",
+]);
+const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.
 const DETAIL_KEYS = new Set(["reason", "rule", "state", "status", "intent", "count", "attempts", "channel", "kind", "policy", "slot"]);
 // a code: no spaces, and no Title-case word in it ("Ravi_Kumar" is a name, "T-24h" and "role_lacks_action" are codes)
@@ -300,6 +302,8 @@ export async function explainTrace(client: ModelClient, events: TraceEvent[], me
   // checked on the raw events and on the cleaned facts, where "_" and "." have become spaces
   const cleaned = JSON.stringify(facts).replace(/[._]/g, " ");
   if (cleaned.includes(HIDDEN) || detectInjection(JSON.stringify(events)).length || detectInjection(cleaned).length) return template("instruction_like_text");
+  // an action outside the fixed list could carry anything: the plain timeline, no model call
+  if (events.some((e) => !KNOWN_ACTIONS.has(e.action))) return template("unknown_action");
   // the summary must name the step code picked, by its time
   const decidedTime = facts.decidingStep?.split(" ")[0];
   const check = (text: string) => (decidedTime && !text.includes(decidedTime) ? [`deciding step ${facts.decidingStep} not named`] : []);

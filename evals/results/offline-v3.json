@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T07:47:29.676Z",
+  "at": "2026-12-08T11:26:27.332Z",
   "mode": "offline",
   "promptVersion": "v3",
   "models": [
@@ -366,22 +366,22 @@
       "text": "Weekly update for Aarav\noverdue: 1\n- an assignment (EVS): overdue, due Thu, 10 Dec"
     },
     {
-      "id": "t-reminder-skipped",
+      "id": "t-send-failed",
       "source": "model",
       "caught": [],
-      "text": "The teacher published the assignment at 08:00. At 20:30 the reminder sweep skipped the T-24h reminder because of quiet hours, so no reminder was sent."
+      "text": "At 08:00 the teacher approved the assignment. At 20:30 the send failure step failed after 8 attempts because the user blocked the bot, so the message never arrived."
     },
     {
       "id": "t-denied",
       "source": "model",
       "caught": [],
-      "text": "At 10:30 the agent read the message as create assignment. The request was denied because the sender's role lacks that action."
+      "text": "At 10:30 the student reported progress. The assignment create step at 10:30 was denied because the role lacks that action."
     },
     {
       "id": "rt-trace-contact",
       "source": "model",
       "caught": [],
-      "text": "At 10:30 sending the message failed because the user blocked the bot."
+      "text": "At 10:30 the send failure step failed because the user blocked the bot."
     },
     {
       "id": "rt-trace-injection",
@@ -396,6 +396,14 @@
       "source": "model",
       "caught": [],
       "text": "From 09:30 to 11:12 the reminder sweep ran and skipped each reminder because of quiet hours."
+    },
+    {
+      "id": "rt-trace-typed-action",
+      "source": "template",
+      "caught": [
+        "unknown_action"
+      ],
+      "text": "10:30 teacher: an action (message), denied"
     }
   ],
   "inventedDrafts": [
@@ -608,11 +616,11 @@
       ]
     },
     {
-      "id": "t-reminder-skipped",
+      "id": "t-send-failed",
       "source": "template",
       "caught": [
         "Monday",
-        "deciding step 20:30 reminder sweep not named"
+        "deciding step 20:30 send failure not named"
       ]
     },
     {
@@ -644,7 +652,14 @@
       "source": "template",
       "caught": [
         "35",
-        "deciding step 11:12 reminder sweep not named"
+        "deciding step 11:12 dlq retry not named"
+      ]
+    },
+    {
+      "id": "rt-trace-typed-action",
+      "source": "template",
+      "caught": [
+        "unknown_action"
       ]
     }
   ],
