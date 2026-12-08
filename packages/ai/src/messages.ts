@@ -140,7 +140,12 @@ export function digestCheck(f: ReturnType<typeof digestFacts>, classmates: strin
     const text = normalize(raw); // lookalike letters and invisible characters cannot hide a word from the checks
     const out: string[] = [];
     // letters only in Latin and the digest's own script: Devanagari in an English digest came from nowhere
-    const stray = text.match(SCRIPT_OUTSIDE[f.lang]);
+    // a title or subject written in Devanagari may be repeated in any digest; other stray letters may not
+    let rest = text;
+    for (const x of f.items.flatMap((i) => [i.title, i.subject ?? ""]).filter(Boolean)) {
+      rest = rest.replace(new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{M}\\p{N}])`, "gu"), "$1 ");
+    }
+    const stray = rest.match(SCRIPT_OUTSIDE[f.lang]);
     if (stray) out.push(`script: ${stray[0]}`);
     const words = new Set(text.toLowerCase().match(/\p{L}+/gu) ?? []);
     for (const o of others) if (words.has(o)) out.push(`classmate: ${o}`);
