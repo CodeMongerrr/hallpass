@@ -2,11 +2,11 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { hashPassword } from "better-auth/crypto";
-import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
+import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
-import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
+import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
+import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -226,6 +226,7 @@ api.post("/classes", async (c) => c.json(await c.var.repo.createClass(await body
 api.post("/classes/:id/teachers", async (c) => { await c.var.repo.addTeacher(param(c, "id"), await body(c, z.object({ teacherId: id, subject: z.string().max(60).optional() }))); return c.body(null, 204); });
 api.get("/classes/:id/students", async (c) => c.json(await c.var.repo.listStudents(param(c, "id"))));
 api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
+api.get("/schedule", async (c) => c.json(await c.var.repo.studentSchedule(id.optional().parse(c.req.query("teacherId")))));
 
 const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
@@ -367,10 +368,10 @@ api.post("/reminders/run", async (c) => c.json(await staffRun(c.env, c.var.actor
 function briefReader(c: C) {
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const convert = (file: { name: string; mime: string; bytes: ArrayBuffer }) => toText(c.env.AI as never, file, { ...meta, sink: d1RunSink(makeDb(c.env.DB)) });
-  const extract = async (text: string) => {
+  const extract = async (text: string, original?: { name: string; mime: string; bytes: ArrayBuffer }) => {
     const timezone = (await c.var.repo.me()).school.timezone;
     const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
-    return h.extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+    return h.extract(original ?? { name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
   };
   return (id: string) => c.var.repo.readBrief(id, convert, extract);
 }
@@ -439,10 +440,52 @@ api.get("/classes/:id/notes", async (c) => c.json(await c.var.repo.classNotes(pa
 
 // ---------- doubts ----------
 const doubtState = z.enum(["open", "acknowledged", "answered", "scheduled", "resolved"]);
-api.post("/doubts", async (c) => c.json(await c.var.repo.createDoubt(await body(c, z.object({
-  assignmentId: id.optional(), questionRef: z.string().trim().max(120).optional(), chapterRef: z.string().trim().max(120).optional(),
-  documentId: id.optional(), body: z.string().trim().min(1).max(4000),
-}))), 201));
+api.post("/doubts", async (c) => {
+  const d = await c.var.repo.createDoubt(await body(c, z.object({
+    assignmentId: id.optional(), questionRef: z.string().trim().max(120).optional(), chapterRef: z.string().trim().max(120).optional(),
+    documentId: id.optional(), body: z.string().trim().min(1).max(4000),
+  })));
+  // Index the question for "similar questions"; a failure only means it isn't suggested yet.
+  const text = [d.assignmentTitle, d.questionRef, d.messages[0]?.body].filter(Boolean).join(" · ");
+  const p = indexDoubt(c.env.AI as never, c.env.VECTORS as never, { schoolId: c.get("actor").schoolId, classId: d.classId, doubtId: d.id, text },
+    { correlationId: c.get("correlationId"), sink: d1RunSink(makeDb(c.env.DB)) }).catch(() => null);
+  try { c.executionCtx.waitUntil(p); } catch { await p; } // no execution context in tests
+  return c.json(d, 201);
+});
+// Teacher only: earlier questions in the same class that read alike, each linking to its own thread.
+api.get("/doubts/:id/similar", async (c) => {
+  const d = await c.var.repo.getDoubt(param(c, "id"));
+  if (c.get("actor").role === "student" || c.get("actor").role === "guardian") throw new ForbiddenError("role_lacks_action");
+  const text = [d.assignmentTitle, d.questionRef, d.messages.find((m) => !m.internal)?.body].filter(Boolean).join(" · ");
+  const hits = await similarDoubts(c.env.AI as never, c.env.VECTORS as never, { schoolId: c.get("actor").schoolId, classId: d.classId, doubtId: d.id, text },
+    { correlationId: c.get("correlationId"), sink: d1RunSink(makeDb(c.env.DB)) }).catch(() => []);
+  return c.json(await c.var.repo.similarFrom(d.classId, hits) satisfies T.SimilarDoubt[]);
+});
+// A spoken question, as text the student edits before sending. Nothing is stored: the audio is only transcribed.
+const MAX_VOICE = 5 * 1024 * 1024;
+api.post("/doubts/transcribe", async (c) => {
+  if (c.get("actor").role !== "student") throw new ForbiddenError("role_lacks_action");
+  await limit(c, "transcribe");
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required");
+  if (len > MAX_VOICE) throw new ValidationError("too_large");
+  const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
+    .catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  const file = form.get("file");
+  if (!(file instanceof File) || !file.size) throw new ValidationError("file required");
+  const bytes = await file.arrayBuffer(), head = new Uint8Array(bytes.slice(0, 12));
+  // Browsers record WebM (Chrome, Firefox) or MP4 (Safari); phones may send OGG or MP3.
+  const webm = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+  if (!webm && !(sniffMime(head) ?? "").startsWith("audio/") && sniffMime(head) !== "video/mp4") throw new ValidationError("not an audio recording");
+  const { schoolId } = c.get("actor");
+  try {
+    const { text } = await transcribe(c.env.AI as never, bytes, { correlationId: c.get("correlationId"), schoolId, sink: d1RunSink(makeDb(c.env.DB)) });
+    return c.json({ text } satisfies T.TranscribeRes);
+  } catch (e) {
+    if (e instanceof AppError) throw e;
+    throw new UpstreamError("transcription_failed");
+  }
+});
 api.get("/doubts", async (c) => c.json(await c.var.repo.listDoubts(z.object({ classId: id.optional(), assignmentId: id.optional(), state: doubtState.optional(), groupId: id.optional() }).parse(c.req.query()))));
 api.get("/doubts/:id", async (c) => c.json(await c.var.repo.getDoubt(param(c, "id"))));
 api.post("/doubts/:id/messages", async (c) => c.json(await c.var.repo.replyDoubt(param(c, "id"), await body(c, z.object({ body: z.string().trim().min(1).max(4000), internal: z.boolean().optional() }))), 201));
