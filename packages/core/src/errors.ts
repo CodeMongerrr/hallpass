@@ -20,6 +20,8 @@ export class RateLimited extends AppError {
   readonly status = 429; readonly code = "rate_limited"; override readonly retryable = true;
   constructor(message: string, readonly retryAfterSec?: number) { super(message, { retryAfterSec }); }
 }
+// Model key missing, rejected or out of credit: a config problem, so never retried.
+export class ModelNotConfigured extends AppError { readonly status = 503; readonly code = "model_not_configured"; }
 export class UpstreamError extends AppError {
   readonly status = 502; readonly code = "upstream"; override readonly retryable = true;
 }

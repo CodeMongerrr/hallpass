@@ -1,7 +1,7 @@
 // Model client: OpenRouter's OpenAI-compatible chat API, optionally through Cloudflare AI Gateway.
 // Every attempt (first try, retry, fallback) writes one ai_runs row through the RunSink.
 import { z } from "zod";
-import { AppError, UpstreamError, ValidationError } from "@hallpass/core";
+import { AppError, ModelNotConfigured, UpstreamError, ValidationError } from "@hallpass/core";
 import { aiRuns } from "@hallpass/db/schema";
 import type { DB } from "@hallpass/db";
 
@@ -52,10 +52,7 @@ export class ModelError extends Error {
 
 // A missing or rejected key is a setup problem: retrying will not fix it, so queue consumers mark it
 // failed at once instead of burning retries.
-export class ModelNotConfigured extends AppError {
-  readonly status = 503;
-  readonly code = "model_not_configured";
-}
+export { ModelNotConfigured }; // lives in @hallpass/core; re-exported for existing imports
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
 const DIRECT = "https://openrouter.ai/api/v1";
