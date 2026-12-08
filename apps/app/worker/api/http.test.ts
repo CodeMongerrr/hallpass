@@ -133,6 +133,29 @@ describe("Idempotency-Key", () => {
     const a = { classId: "cls_7b", title: "After stale", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" };
     expect((await call("/assignments", json(cookie, "stale-key-01", a))).status).toBe(201);
   });
+
+  it("never stores or replays an invite code", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const a = await call("/invites", json(cookie, "inv-key-0001", { role: "student", studentId: "stu_aarav" }));
+    const b = await call("/invites", json(cookie, "inv-key-0001", { role: "student", studentId: "stu_aarav" }));
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect(b.headers.get("idempotent-replayed")).toBeNull();
+    const [ca, cb] = [((await a.json()) as { code: string }).code, ((await b.json()) as { code: string }).code];
+    expect(ca).not.toBe(cb);
+    const stored = await env.d1.prepare("SELECT count(*) AS n FROM idempotency_keys WHERE response LIKE ? OR response LIKE ?").bind(`%${ca}%`, `%${cb}%`).first();
+    expect(stored).toEqual({ n: 0 });
+  });
+
+  it("replays a repeated demo request", async () => {
+    const body = { name: "Kavya Rao", school: "Sunrise Public School", role: "principal", phone: "+91 98450 12345", turnstileToken: "x" };
+    const text = JSON.stringify(body);
+    const send = () => call("/demo-requests", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "demo-key-001", "content-length": String(text.length) }, body: text });
+    const first = await send();
+    const again = await send();
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    const { id } = (await first.json()) as { id: string };
+    expect((await again.json()) as { id: string }).toEqual({ id });
+  });
 });
 
 describe("guardian and assignment views", () => {

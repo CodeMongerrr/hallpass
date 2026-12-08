@@ -231,12 +231,14 @@ describe("idempotency store", () => {
     expect(await claimIdempotency(db, { ...ref, bodyHash: "h", now: new Date(t0.getTime() + 12 * 60_000) })).toMatchObject({ kind: "replay", response: "current" });
   });
 
-  it("purges expired rows in bounded batches", async () => {
-    const old = new Date("2026-12-01T00:00:00Z");
-    for (let i = 0; i < 3; i++) await claimIdempotency(db, { scope: "u2", route: "POST /api/y", key: `old-key-${i}`, bodyHash: "h", now: old });
-    const now = new Date("2026-12-08T00:00:00Z");
+  it("purges rows older than 24 h in bounded batches and keeps fresh ones", async () => {
+    const now = new Date("2026-12-09T00:00:00Z");
+    const count = async () => (await db.select().from(t.idempotencyKeys).where(eq(t.idempotencyKeys.scope, "u2"))).length;
+    for (let i = 0; i < 3; i++) await claimIdempotency(db, { scope: "u2", route: "POST /api/y", key: `old-key-${i}`, bodyHash: "h", now: new Date(now.getTime() - 25 * 3600_000) });
+    await claimIdempotency(db, { scope: "u2", route: "POST /api/y", key: "fresh-key-0", bodyHash: "h", now: new Date(now.getTime() - 23 * 3600_000) });
     expect(await purgeIdempotency(db, now, 2)).toBe(2);
-    expect(await purgeIdempotency(db, now, 2)).toBeGreaterThanOrEqual(1);
+    await purgeIdempotency(db, now, 2);
+    expect(await count()).toBe(1); // only the 23 h old row is left
     expect(await purgeIdempotency(db, now, 2)).toBe(0);
   });
 });

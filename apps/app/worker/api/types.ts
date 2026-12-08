@@ -8,11 +8,12 @@ export type { AssignmentEvent, AssignmentState, Role, WorkEvent, WorkState };
 // On 403, `title` is the can() reason ("not_your_class", "cross_school", "turnstile"...).
 export type ApiError = { type: string; title: string; status: number; code: "validation" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "idempotency_key_reused" | "rate_limited" | "upstream" | "internal"; correlationId: string };
 
-// Idempotency: send `Idempotency-Key: <8-128 chars>` on any POST/PATCH. A repeat within 24 h returns the first
+// Idempotency: send `Idempotency-Key: <8-128 chars>` on any POST/PATCH/DELETE. A repeat within 24 h returns the first
 // response with header `idempotent-replayed: true`; the same key with a different body is 422
 // (code "idempotency_key_reused"); a repeat while the first is still running is 409.
 // A replayed /register returns the body but no new session cookie.
 // 400/403 answers are replayed too: after fixing a request, send it with a new key.
+// POST /api/invites is never replayed (its code is a secret): a repeat creates a new code.
 
 // ---------- auth ----------
 // Better Auth handles these natively (cookie session):

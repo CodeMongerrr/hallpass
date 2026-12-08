@@ -57,18 +57,22 @@ const MAX_JSON_BODY = 512 * 1024; // the timetable CSV is the largest non-file b
 const MAX_STORED_RESPONSE = 512 * 1024;
 // Free the key on outcomes a retry should re-run: server errors, conflicts and rate limits.
 const RETRYABLE = (status: number) => status >= 500 || status === 409 || status === 429;
+// Responses that carry a secret (a raw invite code) are never stored: the key is freed and a retry runs again.
+const NO_STORE_BODY = [/^\/api\/invites$/];
+const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-// A repeat of a POST/PATCH with the same key replays the first response; the same key with another body is 422.
+// A repeat of a POST/PATCH/DELETE with the same key replays the first response; the same key with another body is 422.
+// A replay is not re-authorized: it only returns, to the same caller, the answer they were already given.
 class IdempotencyKeyReused extends AppError { readonly status = 422; readonly code = "idempotency_key_reused"; }
 const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise<void>) => {
   const key = c.req.header("idempotency-key");
-  if (!key || (c.req.method !== "POST" && c.req.method !== "PATCH")) return next();
+  if (!key || !["POST", "PATCH", "DELETE"].includes(c.req.method)) return next();
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
-  const len = Number(c.req.header("content-length"));
-  if (!len) throw new ValidationError("content_length_required");
+  const len = Number(c.req.header("content-length") ?? 0);
+  if (c.req.raw.body && !len) throw new ValidationError("content_length_required");
   if (len > (c.req.path.endsWith("/submissions") ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
-  const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}`, key };
+  const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}${new URL(c.req.url).search}`, key };
   const db = makeDb(c.env.DB);
   const claim = await claimIdempotency(db, { ...ref, bodyHash: await bodyHash(c), now: new Date() });
   if (claim.kind === "mismatch") throw new IdempotencyKeyReused("idempotency_key_reused");
@@ -81,8 +85,8 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
   const mine = { ...ref, token: claim.token };
   await next();
   const res = c.res;
-  const text = RETRYABLE(res.status) ? null : await res.clone().text();
-  const keep = text !== null && text.length <= MAX_STORED_RESPONSE;
+  const text = RETRYABLE(res.status) || NO_STORE_BODY.some((r) => r.test(c.req.path)) ? null : await res.clone().text();
+  const keep = text !== null && bytes(text) <= MAX_STORED_RESPONSE;
   try {
     await finishIdempotency(db, mine, keep ? { status: res.status, contentType: res.headers.get("content-type"), response: text } : null);
   } catch (err) {
@@ -124,8 +128,7 @@ api.post("/redeem", async (c) => {
 });
 
 // Landing page "Book a demo". Public, so rate limited per IP.
-api.post("/demo-requests", async (c) => {
-  await limit(c, "demo");
+api.post("/demo-requests", async (c, next) => { await limit(c, "demo"); await next(); }, idempotent((c) => `ip:${ip(c) ?? "?"}`), async (c) => {
   const r = await body(c, z.object({
     name: z.string().trim().min(1).max(120), school: z.string().trim().min(2).max(160),
     role: z.enum(["principal", "coordinator", "teacher", "it", "parent", "other"]),
@@ -204,8 +207,8 @@ api.post("/work/:id/transition", async (c) => {
   return c.json(await c.var.repo.transitionWork(param(c, "id"), r.event, r.reason));
 });
 api.post("/work/:id/submissions", async (c) => {
-  const len = Number(c.req.header("content-length"));
-  if (!len) throw new ValidationError("content_length_required"); // a chunked body would dodge the cap
+  const len = Number(c.req.header("content-length") ?? 0);
+  if (c.req.raw.body && !len) throw new ValidationError("content_length_required"); // a chunked body would dodge the cap
   if (len > 21 * 1024 * 1024) throw new ValidationError("too_large");
   // From the cached bytes: the Idempotency-Key check may already have read the body.
   const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
@@ -244,7 +247,7 @@ api.delete("/rooms/:id", async (c) => { await c.var.repo.deleteRoom(param(c, "id
 api.get("/timetable", async (c) => c.json(await c.var.repo.listTimetable({ teacherId: c.req.query("teacherId"), weekday: Number(c.req.query("weekday")) || undefined })));
 api.post("/timetable/import", async (c) => {
   const csv = await c.req.text();
-  if (csv.length > 512 * 1024) throw new ValidationError("too_large");
+  if (bytes(csv) > 512 * 1024) throw new ValidationError("too_large");
   return c.json(await c.var.repo.importTimetable(csv, c.req.query("replace") === "true"));
 });
 api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c, z.object({ roomId: id.optional(), status: z.enum(["in_room", "free", "on_duty", "off_campus", "on_leave"]) }))), 201));
