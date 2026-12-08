@@ -4,6 +4,8 @@ interface Env {
   TELEGRAM_WEBHOOK_SECRET: string;
   TELEGRAM_BOT_USERNAME: string;
   OPS_TOKEN?: string;
+  DISCORD_GATEWAY?: string; // "on" runs the Discord Gateway connection (chat messages, instant role checks)
+  ENVIRONMENT?: string; // "dev" enables /as personas
   OPENROUTER_API_KEY?: string;
   MODEL_FAST?: string;
   MODEL_SMART?: string;

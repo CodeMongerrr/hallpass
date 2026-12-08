@@ -11,6 +11,7 @@ type Overwrite = { id: string; type: 0 | 1; allow: string; deny: string };
 const p = (...bits: bigint[]) => bits.reduce((a, b) => a | b, 0n).toString();
 const READ = p(PERM.VIEW_CHANNEL, PERM.READ_MESSAGE_HISTORY);
 const WRITE = p(PERM.VIEW_CHANNEL, PERM.READ_MESSAGE_HISTORY, PERM.SEND_MESSAGES, PERM.SEND_MESSAGES_IN_THREADS, PERM.CREATE_PUBLIC_THREADS, PERM.CONNECT);
+const BOT = p(BigInt(WRITE), PERM.MANAGE_MESSAGES); // the bot also removes a student's file posted in a class channel
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
 type Cls = { id: string; name: string; grade: string };
@@ -59,7 +60,7 @@ export function plan(guildId: string, botId: string, classes: Cls[]) {
 
   const resolve = (layout: Layout, o: O[]): Overwrite[] => o.map(([k, allow]) => {
     if (k === "@everyone") return { id: guildId, type: 0, allow: allow === "deny" ? "0" : allow, deny: allow === "deny" ? READ : "0" };
-    if (k === "@bot") return { id: botId, type: 1, allow, deny: "0" };
+    if (k === "@bot") return { id: botId, type: 1, allow: allow === WRITE ? BOT : allow, deny: "0" };
     return { id: layout[k]!, type: 0, allow, deny: "0" };
   });
   return { roles, channels, resolve };

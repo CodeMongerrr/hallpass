@@ -92,13 +92,24 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   let n = 0;
   // Discord: every answer is an ephemeral follow-up to the interaction, so it is private wherever it was asked.
   const ixToken = meta.discord?.token;
-  const reply: Reply = (text, opts) => enqueue(env, {
+  // Discord chat read from the Gateway: answers go to the person's DM unless a handler asks otherwise, since the
+  // bot reads class channels and a personal answer must not land there.
+  const dmByDefault = e.channel === "discord" && !ixToken && e.chat.type === "group";
+  const reply: Reply = (text, o) => { const opts = dmByDefault && o?.dm === undefined ? { ...o, dm: true } : o; return enqueue(env, {
     idemKey: opts?.key ? `${opts.key}:${e.id}` : `reply:${e.id}:${n++}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: e.channel,
-    chatId: opts?.dm ? e.from.channelUserId : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
+    chatId: opts?.dm ? (e.channel === "discord" ? `dm:${e.from.channelUserId}` : e.from.channelUserId) : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
     payload: ixToken ? { kind: "followup", token: ixToken, text, buttons: opts?.buttons } : { kind: "text", text, buttons: opts?.buttons },
-  }).then(() => undefined);
+  }).then(() => undefined); };
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
+  // Each message can cost a reply, a file download or a model call: cap it per person (RATE_LIMIT, 20 a minute),
+  // strangers included, before any of that. Over the cap a linked person's message is kept and audited; a
+  // stranger's is dropped like any other stranger's.
+  const limiter: RateLimit | undefined = env.RATE_LIMIT;
+  if (limiter && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
+    if (who) await audit(env, e, who.userId, "message.rate_limited", "skipped");
+    return !!who;
+  }
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
@@ -122,10 +133,13 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (e.kind === "button") { await onButton(env, ctx); return true; }
 
   // Private work does not belong in the class group: take it out, receipt in DM, then handle it there.
-  const movedToDm = e.channel === "telegram" && e.chat.type === "group" && who.role === "student" && !!meta.media;
+  // Telegram group posts, and Discord channel messages read by the Gateway (interactions are already private).
+  // Only in class chats, where the bot is allowed to delete; elsewhere it could not, and must not say it did.
+  const movedToDm = !!cc && who.role === "student" && !!meta.media && (e.channel === "telegram" || !!meta.discord?.messageId);
   if (movedToDm) {
-    const [, messageId] = e.providerMessageId.split(":");
-    await enqueue(env, { idemKey: `del:${e.id}`, schoolId: e.schoolId!, correlationId: e.correlationId, chatId: e.chat.id, payload: { kind: "delete", messageId: messageId! } });
+    const messageId = e.channel === "discord" ? meta.discord!.messageId! : e.providerMessageId.split(":")[1]!;
+    await enqueue(env, { idemKey: `del:${e.id}`, schoolId: e.schoolId!, correlationId: e.correlationId, channel: e.channel,
+      chatId: e.chat.topicId && e.channel === "discord" ? e.chat.topicId : e.chat.id, payload: { kind: "delete", messageId } });
     await reply("I took your file out of the class group so classmates can't see it. I have it here and will pass it on.", { dm: true });
     await audit(env, e, who.userId, "submission.moved_to_dm", "ok");
   }
@@ -149,7 +163,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     const upstream = err instanceof UpstreamError, unreadable = err instanceof ValidationError;
     if (!(upstream || unreadable) || (upstream && !lastTry)) throw err;
     await audit(env, e, who.userId, "model_failure", "failed", { code: (err as AppError).code, retryable: upstream });
-    await reply(upstream ? MODEL_BUSY_REPLY : MODEL_UNREADABLE_REPLY, { dm: movedToDm, key: "model_failure" });
+    await reply(upstream ? MODEL_BUSY_REPLY : MODEL_UNREADABLE_REPLY, { dm: movedToDm || undefined, key: "model_failure" });
     throw new ModelGaveUp((err as Error).message);
   }
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;

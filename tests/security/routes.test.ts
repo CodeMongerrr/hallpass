@@ -141,3 +141,12 @@ describe("queue consumer under deployed queue names", () => {
     expect(m.acked).toBe(false);
   });
 });
+
+describe("gateway control", () => {
+  it("a school admin cannot start or stop the shared Discord connection; only the ops token can", async () => {
+    deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
+    expect((await call("/ops/discord/gateway?action=stop", { method: "POST" })).status).toBe(401);
+    (h.env as any).DISCORD_GW = { idFromName: () => "main", get: () => ({ status: async () => ({ enabled: false }) }) };
+    expect((await call("/ops/discord/gateway", { method: "POST", headers: { Authorization: "Bearer ops-token" } })).status).toBe(200);
+  });
+});
