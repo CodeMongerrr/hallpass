@@ -19,7 +19,9 @@ export type ClassifyContext = {
 const Alternative = z.object({ intent: Intent, confidence: z.number().min(0).max(1) });
 export const ModelIntent = IntentResult.extend({ alternatives: z.array(Alternative).max(3).default([]) });
 
-export type Warning = "private_in_group" | "role_mismatch";
+// possible_unsafe: a human should look even though the router did not treat it as unsafe.
+// possible_injection: instruction-like wording that also fits ordinary requests.
+export type Warning = "private_in_group" | "role_mismatch" | "possible_unsafe" | "possible_injection";
 export type Classification = {
   result: IntentResult;
   alternatives: z.infer<typeof Alternative>[];
@@ -74,14 +76,15 @@ export async function classify(client: ModelClient, e: Envelope, ctx: ClassifyCo
   const input = {
     message: text || (e.media ? `[${e.kind} attached: ${e.media.mime}]` : "[empty]"),
     sender: { role: ctx.role },
-    chat: { type: e.chat.type, classLabel: ctx.classLabel, inAssignmentTopic: topicAssignment(e, ctx)?.title },
+    chat: { type: e.chat.type, classLabel: ctx.classLabel, inAssignmentTopic: topicAssignment(e, ctx)?.id },
     openAssignments: ctx.openAssignments.map((a) => ({ id: a.id, title: a.title })),
     now: ctx.now ?? e.receivedAt,
     timezone: ctx.timezone ?? "Asia/Kolkata",
   };
   const user = [
     prompts.classify.examples,
-    `Context: ${JSON.stringify({ ...input, message: undefined })}`,
+    // assignment titles are teacher-written text, so the context goes in a data block too
+    `Context:\n${dataBlock("context", JSON.stringify({ ...input, message: undefined }))}`,
     "Message:",
     dataBlock("message", input.message),
   ].filter(Boolean).join("\n\n");
@@ -93,12 +96,14 @@ export async function classify(client: ModelClient, e: Envelope, ctx: ClassifyCo
     });
     let { alternatives, ...result } = out.data;
     // A message that tries to instruct the system is unsafe whatever the model read into it.
-    const injection = detectInjection(input.message)[0];
-    if (injection && result.intent !== "unsafe") {
+    const flags = detectInjection(input.message);
+    if (flags.some((f) => f.strong) && result.intent !== "unsafe") {
       alternatives = [{ intent: result.intent, confidence: result.confidence }, ...alternatives];
-      result = { ...result, intent: "unsafe", confidence: 1, rationale: `instruction-like text: "${injection.quote.slice(0, 80)}"` };
+      result = { ...result, intent: "unsafe", confidence: 1, rationale: "instruction-like text in the message" };
     }
-    return { ...finish(result, alternatives, e, ctx, prompts.version, out.model), runId: out.runId };
+    const c = finish(result, alternatives, e, ctx, prompts.version, out.model);
+    if (flags.some((f) => !f.strong)) c.warnings.push("possible_injection");
+    return { ...c, runId: out.runId };
   } catch (err) {
     // Model unavailable or kept returning bad JSON: route with rules, but never act on it without asking.
     const r = ruleClassify(input.message);
@@ -125,12 +130,16 @@ function finish(result: IntentResult, alternatives: Classification["alternatives
 
   const alts = alternatives.filter((a) => a.intent !== result.intent).sort((a, b) => b.confidence - a.confidence);
   // Safety beats certainty: a plausible "unsafe" reading is never hidden behind a clarification button.
-  const unsafeAlt = alts.find((a) => a.intent === "unsafe" && a.confidence >= 0.4);
-  if (unsafeAlt) result = { ...result, intent: "unsafe", confidence: unsafeAlt.confidence, rationale: `unsafe reading preferred over ${result.intent}` };
+  const unsafeAlt = alts.find((a) => a.intent === "unsafe");
+  if (unsafeAlt && unsafeAlt.confidence >= 0.4) result = { ...result, intent: "unsafe", confidence: unsafeAlt.confidence, rationale: `unsafe reading preferred over ${result.intent}` };
+  else if (unsafeAlt) warnings.push("possible_unsafe");
 
   const second = alts.find((a) => a.intent !== result.intent);
   const close = !!second && result.confidence - second.confidence < CLOSE_MARGIN;
-  const act = result.intent === "unsafe" || (result.confidence >= MIN_CONFIDENCE && !close);
+  // Keyword rules are never enough to act on, not even for "unsafe": ask, and flag it for a human.
+  const noModel = model === "rules";
+  if (noModel && result.intent === "unsafe") warnings.push("possible_unsafe");
+  const act = !noModel && (result.intent === "unsafe" || (result.confidence >= MIN_CONFIDENCE && !close));
   if (act) return { result, alternatives: alts, decision: "act", warnings, promptVersion, model };
 
   const options: { intent: Intent; label: string }[] = [result.intent, ...(second ? [second.intent] : [])]

@@ -1,6 +1,7 @@
 // Model client: OpenRouter's OpenAI-compatible chat API, optionally through Cloudflare AI Gateway.
 // Every attempt (first try, retry, fallback) writes one ai_runs row through the RunSink.
 import { z } from "zod";
+import { UpstreamError } from "@hallpass/core";
 import { aiRuns } from "@hallpass/db/schema";
 import type { DB } from "@hallpass/db";
 
@@ -38,71 +39,128 @@ export type ClientEnv = {
 // Checked against openrouter.ai/api/v1/models on 2026-12-08.
 export const DEFAULT_MODELS = { fast: "anthropic/claude-haiku-5.5", smart: "anthropic/claude-sonnet-5.5", fallback: "google/gemini-3.5-flash-lite" };
 
+// transport: timeout, network, 408, 429, 5xx -> retry the plan in order.
+// model: this model cannot serve the request (400, 402, 404, truncated output) -> skip to a different model.
+// client: auth and other 4xx -> stop (a gateway 401/403/404 first tries direct OpenRouter).
+// schema: output did not validate -> one repair attempt on the same route, then stop.
 export class ModelError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+  constructor(message: string, readonly kind: "transport" | "model" | "client" | "schema", readonly status?: number) {
     super(message);
   }
 }
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+const DIRECT = "https://openrouter.ai/api/v1";
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function openRouterClient(env: ClientEnv, sink: RunSink, opts: { timeoutMs?: number; fetch?: typeof fetch } = {}): ModelClient {
-  const base = (env.AI_GATEWAY_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
+export function openRouterClient(
+  env: ClientEnv & { AI_GATEWAY_TOKEN?: string },
+  sink: RunSink,
+  opts: { timeoutMs?: number; fetch?: typeof fetch; sleep?: (ms: number) => Promise<unknown> } = {},
+): ModelClient {
+  const gateway = env.AI_GATEWAY_URL?.replace(/\/$/, "");
   const doFetch = opts.fetch ?? fetch;
+  const sleep = opts.sleep ?? sleepMs;
   const timeoutMs = opts.timeoutMs ?? 20_000;
 
-  async function attempt(req: ModelRequest, model: string) {
-    const body: Record<string, unknown> = {
-      model,
-      messages: [{ role: "system", content: req.system }, { role: "user", content: req.user }],
-      max_tokens: req.maxTokens ?? 1200,
-      temperature: 0,
-      usage: { include: true },
-    };
+  async function attempt(req: ModelRequest, base: string, model: string, repair?: { bad: string; issues: string }) {
+    const messages = [{ role: "system", content: req.system }, { role: "user", content: req.user }];
+    if (repair) {
+      messages.push({ role: "assistant", content: repair.bad.slice(0, 4000) }, { role: "user", content: `That reply did not match the JSON schema: ${repair.issues}. Reply again with JSON only, matching the schema exactly.` });
+    }
+    const body: Record<string, unknown> = { model, messages, max_tokens: req.maxTokens ?? 1200, temperature: 0, usage: { include: true } };
     // Fast-tier calls are routing and short text: reasoning tokens ate the whole budget and returned no JSON.
     if (req.tier === "fast") body.reasoning = { enabled: false };
     if (req.schema) {
       body.response_format = { type: "json_schema", json_schema: { name: req.task, schema: z.toJSONSchema(req.schema, { io: "input", unrepresentable: "any" }) } };
     }
-    const res = await doFetch(`${base}/chat/completions`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "Hallpass" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) throw new ModelError(`http_${res.status}: ${(await res.text()).slice(0, 200)}`, res.status === 429 || res.status >= 500);
-    const json = (await res.json()) as { choices?: { message?: { content?: string }; finish_reason?: string }[]; usage?: Usage };
+    const headers: Record<string, string> = { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "Hallpass" };
+    if (base === gateway && env.AI_GATEWAY_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.AI_GATEWAY_TOKEN}`;
+    let res: Response;
+    try {
+      res = await doFetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      throw new ModelError(`network: ${(e as Error).name}`, "transport");
+    }
+    // status only: provider error bodies can echo the prompt, and ai_runs keeps metadata only
+    if (!res.ok) {
+      const st = res.status;
+      throw new ModelError(`http_${st}`, st === 408 || st === 429 || st >= 500 ? "transport" : st === 400 || st === 402 || st === 404 ? "model" : "client", st);
+    }
+    let json: { choices?: { message?: { content?: string }; finish_reason?: string }[]; usage?: Usage };
+    try {
+      json = await res.json();
+    } catch {
+      throw new ModelError("bad_response_body", "transport");
+    }
     const choice = json.choices?.[0];
     const text = choice?.message?.content ?? "";
-    if (choice?.finish_reason === "length" && req.schema) throw new ModelError("truncated: hit max_tokens", true);
+    // at temperature 0 the same model truncates again, so move on to another model
+    if (choice?.finish_reason === "length" && req.schema) throw new ModelError("truncated: hit max_tokens", "model");
     return { text, usage: json.usage ?? {} };
   }
 
   return {
     async complete(req: ModelRequest) {
       const primary = req.tier === "smart" ? env.MODEL_SMART || DEFAULT_MODELS.smart : env.MODEL_FAST || DEFAULT_MODELS.fast;
-      // first try, one retry on the same model, then the fallback model once
-      const plan = [primary, primary, env.MODEL_FALLBACK || DEFAULT_MODELS.fallback];
-      let lastError: unknown;
-      for (const model of plan) {
+      const fallback = env.MODEL_FALLBACK || DEFAULT_MODELS.fallback;
+      const base = gateway || DIRECT;
+      // try, jittered retry, fallback model; through the gateway first, direct OpenRouter last if the gateway is down
+      const plan = [{ base, model: primary }, { base, model: primary }, { base, model: fallback }, ...(gateway ? [{ base: DIRECT, model: fallback }] : [])];
+      let repair: { bad: string; issues: string } | undefined;
+      let repaired = false;
+      let last = "";
+      for (let i = 0, n = 0; i < plan.length; n++) {
+        const { base: url, model } = plan[i]!;
+        if (n > 0 && !repair) await sleep(Math.round(250 * 2 ** Math.min(i, 3) * (0.5 + Math.random())));
         const started = Date.now();
         const runId = crypto.randomUUID();
         const row: RunRow = { id: runId, schoolId: req.schoolId, correlationId: req.correlationId, task: req.task, model, promptVersion: req.promptVersion, ok: false, at: new Date(started) };
+        let text = "";
         try {
-          const { text, usage } = await attempt(req, model);
-          Object.assign(row, { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, costUsd: usage.cost });
+          const out = await attempt(req, url, model, repair);
+          text = out.text;
+          Object.assign(row, { inputTokens: out.usage.prompt_tokens, outputTokens: out.usage.completion_tokens, costUsd: out.usage.cost });
           const data = req.schema ? parseJson(text, req.schema) : text;
-          await sink({ ...row, ok: true, latencyMs: Date.now() - started });
+          await safeSink(sink, { ...row, ok: true, latencyMs: Date.now() - started });
           return { data, text, model, runId } as ModelResult<never>;
         } catch (e) {
-          lastError = e;
-          await sink({ ...row, latencyMs: Date.now() - started, error: String((e as Error).message ?? e).slice(0, 500) });
-          if (e instanceof ModelError && !e.retryable) break;
+          const err = e instanceof ModelError ? e : new ModelError(String((e as Error).message ?? e), "transport");
+          last = err.message.slice(0, 300);
+          await safeSink(sink, { ...row, latencyMs: Date.now() - started, error: `${err.kind}: ${last}` });
+          if (err.kind === "client") {
+            const direct = plan.findIndex((p) => p.base === DIRECT);
+            if (url === gateway && [401, 403, 404].includes(err.status ?? 0) && direct > i) { i = direct; repair = undefined; continue; }
+            break;
+          }
+          if (err.kind === "model") {
+            const next = plan.findIndex((p, k) => k > i && (p.model !== model || p.base !== url));
+            if (next < 0) break;
+            i = next; repair = undefined;
+            continue;
+          }
+          if (err.kind === "schema") {
+            if (repaired) break;
+            repaired = true;
+            repair = { bad: text, issues: err.message };
+            continue; // same route, now with the repair prompt
+          }
+          repair = undefined;
+          i++;
         }
       }
-      throw lastError;
+      throw new UpstreamError(`model call failed: ${req.task}`, { task: req.task, correlationId: req.correlationId, last });
     },
   } as ModelClient;
+}
+
+// A logging failure must never fail or repeat a model call.
+async function safeSink(sink: RunSink, row: RunRow) {
+  try {
+    await sink(row);
+  } catch (e) {
+    console.error(JSON.stringify({ action: "ai_runs_write", outcome: "failed", correlationId: row.correlationId, error: String((e as Error).name) }));
+  }
 }
 
 // Models sometimes wrap JSON in a fence even when asked for a schema.
@@ -112,10 +170,10 @@ export function parseJson<T>(text: string, schema: z.ZodType<T>): T {
   try {
     value = JSON.parse(raw);
   } catch {
-    throw new ModelError("invalid_json", true);
+    throw new ModelError("invalid_json", "schema");
   }
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new ModelError(`schema: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ").slice(0, 300)}`, true);
+  if (!parsed.success) throw new ModelError(`schema: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ").slice(0, 300)}`, "schema");
   return parsed.data;
 }
 
@@ -131,11 +189,12 @@ export function fakeClient(handler: (req: ModelRequest) => unknown, sink: RunSin
         const out = await handler(req);
         const text = typeof out === "string" ? out : JSON.stringify(out);
         const data = req.schema ? parseJson(text, req.schema) : text;
-        await sink({ ...base, latencyMs: Date.now() - started });
+        await safeSink(sink, { ...base, latencyMs: Date.now() - started });
         return { data, text, model: "fake", runId } as ModelResult<never>;
       } catch (e) {
-        await sink({ ...base, ok: false, latencyMs: Date.now() - started, error: String((e as Error).message) });
-        throw e;
+        const kind = e instanceof ModelError ? e.kind : "transport";
+        await safeSink(sink, { ...base, ok: false, latencyMs: Date.now() - started, error: `${kind}: ${String((e as Error).message).slice(0, 300)}` });
+        throw new UpstreamError(`model call failed: ${req.task}`, { task: req.task, correlationId: req.correlationId });
       }
     },
   } as ModelClient;
@@ -147,7 +206,7 @@ export function d1RunSink(db: DB): RunSink {
     try {
       await db.insert(aiRuns).values(row);
     } catch (e) {
-      console.error("ai_runs insert failed", row.correlationId, e);
+      console.error(JSON.stringify({ action: "ai_runs_insert", outcome: "failed", correlationId: row.correlationId, schoolId: row.schoolId, error: String((e as Error).name) }));
     }
   };
 }

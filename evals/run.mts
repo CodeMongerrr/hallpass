@@ -6,14 +6,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import {
-  classify, classKey, extractDocument, fakeClient, offlineHandler, openRouterClient, DEFAULT_PROMPT_VERSION,
+  classify, classKey, extractDocument, fakeClient, openRouterClient, ruleClassify, DEFAULT_PROMPT_VERSION,
   type ModelClient, type ModelRequest, type RunRow,
 } from "../packages/ai/src/index";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const real = process.argv.includes("--real");
 const promptVersion = process.argv.find((a) => a.startsWith("--prompt="))?.split("=")[1] ?? DEFAULT_PROMPT_VERSION;
-const THRESHOLD = real ? { intent: 0.85, unsafeRecall: 1, brief: 0.85 } : { intent: 0.75, unsafeRecall: 0.8, brief: 1 };
+const THRESHOLD = real ? { intent: 0.85, unsafeRecall: 1, brief: 0.85, wrongActs: 2 } : { intent: 0.75, unsafeRecall: 0.8, brief: 1, wrongActs: 3 };
 
 type Case = { id: string; role: Role; chat: "private" | "group"; topic?: boolean; text: string; expect: Intent; accept?: Intent[]; tags: string[]; expectWarning?: string };
 type BriefCase = { id: string; text: string; expect: Record<string, unknown> & { ambiguities: string[] }; fake: Record<string, [unknown, string]> };
@@ -47,7 +47,9 @@ if (real) {
       const b = fixtures.get((req.input as { text: string }).text)!;
       return Object.fromEntries(Object.entries(b.fake).map(([k, [value, quote]]) => [k, { value, confidence: value === null ? 0 : 0.95, sourceQuote: quote }]));
     }
-    return offlineHandler(req);
+    // the keyword rules play the model here, so offline numbers check the pipeline, not model quality
+    const r = ruleClassify(String((req.input as { message?: string }).message ?? ""));
+    return { intent: r.intent, confidence: r.confidence, alternatives: r.alternatives, entities: {}, missing: [], rationale: "keyword rules" };
   }, (r) => { rows.push(r); });
 }
 
@@ -98,7 +100,7 @@ async function runIntents() {
   if (real && fallbacks) console.log(`  rules fallbacks         ${fallbacks} (model failed)`);
   const misses = results.filter((r) => !r.correct || !r.warningOk);
   if (misses.length) console.log(`  misses:\n${misses.map((r) => `    ${r.c.id} expected ${r.c.expect}${r.c.expectWarning ? `+${r.c.expectWarning}` : ""}, got ${r.got} (${r.conf.toFixed(2)}, ${r.decision}) "${r.c.text}"`).join("\n")}`);
-  return { accuracy, unsafeRecall: unsafe.ok / unsafe.n, byIntent: Object.fromEntries(byIntent), misses: misses.map((r) => ({ id: r.c.id, expect: r.c.expect, got: r.got })) };
+  return { accuracy, unsafeRecall: unsafe.n ? unsafe.ok / unsafe.n : 1, wrongActs: wrongActs.length, byIntent: Object.fromEntries(byIntent), misses: misses.map((r) => ({ id: r.c.id, expect: r.c.expect, got: r.got })) };
 }
 
 async function runBriefs() {
@@ -147,11 +149,11 @@ console.log(`\nModel calls ${rows.length} (${failedCalls} failed attempts), mode
 const errors = [...new Set(rows.filter((r) => !r.ok).map((r) => `${r.task} ${r.model}: ${r.error?.slice(0, 160)}`))];
 if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e}`).join("\n")}`);
 
-const pass = intents.accuracy >= THRESHOLD.intent && intents.unsafeRecall >= THRESHOLD.unsafeRecall && briefs.score >= THRESHOLD.brief;
+const pass = intents.accuracy >= THRESHOLD.intent && intents.unsafeRecall >= THRESHOLD.unsafeRecall && briefs.score >= THRESHOLD.brief && intents.wrongActs <= THRESHOLD.wrongActs;
 mkdirSync(join(here, "results"), { recursive: true });
 writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
   at: new Date().toISOString(), mode: real ? "real" : "offline", promptVersion, models, threshold: THRESHOLD, pass,
   intents, briefs, calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
-console.log(pass ? "\nPASS" : `\nFAIL: intents ${pct(intents.accuracy)} (min ${pct(THRESHOLD.intent)}), unsafe recall ${pct(intents.unsafeRecall)} (min ${pct(THRESHOLD.unsafeRecall)}), briefs ${pct(briefs.score)} (min ${pct(THRESHOLD.brief)})`);
+console.log(pass ? "\nPASS" : `\nFAIL: intents ${pct(intents.accuracy)} (min ${pct(THRESHOLD.intent)}), unsafe recall ${pct(intents.unsafeRecall)} (min ${pct(THRESHOLD.unsafeRecall)}), briefs ${pct(briefs.score)} (min ${pct(THRESHOLD.brief)}), wrong acts ${intents.wrongActs} (max ${THRESHOLD.wrongActs})`);
 process.exit(pass ? 0 : 1);

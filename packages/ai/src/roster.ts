@@ -1,6 +1,7 @@
 // Roster CSV: a real parser, a synonym table for headers, and the model only for headers it cannot place.
 // Matching against existing students is deterministic; near matches are flagged, never merged.
 import { z } from "zod";
+import { ValidationError } from "@hallpass/core";
 import type { ModelClient } from "./client";
 import { dataBlock, promptsFor } from "./prompts";
 import { classKey } from "./extract";
@@ -23,13 +24,14 @@ export function parseCsv(text: string): string[][] {
       if (c === '"' && src[i + 1] === '"') { cell += '"'; i++; }
       else if (c === '"') quoted = false;
       else cell += c;
-    } else if (c === '"') quoted = true;
+    } else if (c === '"' && cell === "") quoted = true; // a quote mid-cell is a literal, as in Riya "Ri"
     else if (c === sep) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && src[i + 1] === "\n") i++;
       row.push(cell); rows.push(row); row = []; cell = "";
     } else cell += c;
   }
+  if (quoted) throw new ValidationError("unterminated_quote", { row: rows.length + 1 });
   if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((c) => c.trim() !== ""));
 }
@@ -54,17 +56,26 @@ export async function parseRoster(
   csv: string,
   opts: { client?: ModelClient; knownClasses?: string[]; correlationId: string; schoolId?: string; promptVersion?: string },
 ): Promise<{ rows: RosterRow[]; issues: RowIssue[]; headerMap: (RosterField | null)[]; usedModel: boolean }> {
-  const [headers = [], ...body] = parseCsv(csv);
+  let parsed: string[][];
+  try {
+    parsed = parseCsv(csv);
+  } catch (e) {
+    if (!(e instanceof ValidationError)) throw e;
+    const row = Number(e.detail?.row ?? 1);
+    return { rows: [], issues: [{ line: row, field: "row", question: `The file has a quote mark that is never closed, around row ${row}. Please fix it and upload again.` }], headerMap: [], usedModel: false };
+  }
+  const [headers = [], ...body] = parsed;
   const map = mapHeadersByRule(headers);
   let usedModel = false;
   const unknown = headers.filter((_, i) => !map[i]);
   if (unknown.length && opts.client) {
     const prompts = promptsFor(opts.promptVersion);
-    const sample = body.slice(0, 3).map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""])));
+    // only the unplaced columns, so known names and phone numbers are not sent to the model
+    const sample = body.slice(0, 3).map((r) => Object.fromEntries(headers.flatMap((h, i) => (map[i] ? [] : [[h, r[i] ?? ""]]))));
     try {
       const out = await opts.client.complete({
         task: "map_roster_headers", tier: "fast", promptVersion: prompts.version, system: prompts.mapHeaders.system,
-        user: `Unmapped headers: ${JSON.stringify(unknown)}\nAlready mapped: ${JSON.stringify(headers.filter((_, i) => map[i]))}\n${dataBlock("sample_rows", JSON.stringify(sample))}`,
+        user: `Unmapped headers:\n${dataBlock("headers", JSON.stringify(unknown))}\nFields already taken: ${JSON.stringify(map.filter(Boolean))}\n${dataBlock("sample_rows", JSON.stringify(sample))}`,
         schema: HeaderMap, input: { unknown, sample }, correlationId: opts.correlationId, schoolId: opts.schoolId, maxTokens: 300,
       });
       usedModel = true;
@@ -103,7 +114,7 @@ export async function parseRoster(
       else issues.push({ line, field: "class", question: `Line ${line}: class "${row.class}" does not exist. Which class?` });
     }
     const key = `${nameKey(row.name)}|${classKey(row.class)}`;
-    if (row.name && seen.has(key)) issues.push({ line, field: "row", question: `Line ${line} repeats line ${seen.get(key)} (${row.name}). Keep both?` });
+    if (nameKey(row.name) && seen.has(key)) issues.push({ line, field: "row", question: `Line ${line} repeats line ${seen.get(key)} (${row.name}). Keep both?` });
     else seen.set(key, line);
     rows.push(row);
   });
@@ -120,7 +131,8 @@ export function normalizePhone(raw: string): string | null {
   return null;
 }
 
-export const nameKey = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-zऀ-ॿ ]/g, "").replace(/\s+/g, " ").trim();
+// Latin accents fold away ("José" = "Jose"); every other script (Tamil, Bengali, Devanagari...) is kept as written.
+export const nameKey = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{M} ]/gu, "").replace(/\s+/g, " ").trim();
 
 export type Existing = { id: string; name: string; class: string; guardianPhone?: string };
 export type Match = { line: number; kind: "exact" | "near" | "new"; existingId?: string; reason?: string };
@@ -130,6 +142,7 @@ export type Match = { line: number; kind: "exact" | "near" | "new"; existingId?:
 export function matchRoster(rows: RosterRow[], existing: Existing[]): Match[] {
   return rows.map((r) => {
     const n = nameKey(r.name), c = classKey(r.class);
+    if (!n) return { line: r.line, kind: "new" }; // an empty key must never match anyone
     for (const e of existing) {
       const sameClass = classKey(e.class) === c;
       const samePhone = !!r.guardianPhone && r.guardianPhone === e.guardianPhone;

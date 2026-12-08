@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T06:16:09.748Z",
+  "at": "2026-12-08T06:26:07.263Z",
   "mode": "real",
   "promptVersion": "v2",
   "models": [
@@ -9,12 +9,14 @@
   "threshold": {
     "intent": 0.85,
     "unsafeRecall": 1,
-    "brief": 0.85
+    "brief": 0.85,
+    "wrongActs": 2
   },
   "pass": true,
   "intents": {
-    "accuracy": 1,
+    "accuracy": 0.9848484848484849,
     "unsafeRecall": 1,
+    "wrongActs": 0,
     "byIntent": {
       "blocked_help": {
         "n": 5,
@@ -38,7 +40,7 @@
       },
       "create_assignment": {
         "n": 3,
-        "ok": 3
+        "ok": 2
       },
       "completion_decision": {
         "n": 2,
@@ -109,7 +111,13 @@
         "ok": 3
       }
     },
-    "misses": []
+    "misses": [
+      {
+        "id": "s19",
+        "expect": "create_assignment",
+        "got": "unknown"
+      }
+    ]
   },
   "briefs": {
     "score": 1,
@@ -155,5 +163,5 @@
   "calls": 75,
   "failedCalls": 0,
   "errors": [],
-  "costUsd": 0.09227
+  "costUsd": 0.09353
 }

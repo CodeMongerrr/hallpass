@@ -1,20 +1,12 @@
 // Voice notes: Workers AI Whisper to text, then the caller routes the text like any typed message.
-import type { RunSink } from "./client";
 import type { WorkersAI } from "./extract";
+import { runAi, type AiMeta } from "./workers-ai";
 
 export const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 
-export async function transcribe(ai: WorkersAI, audio: ArrayBuffer, meta: { correlationId: string; schoolId?: string; sink?: RunSink }): Promise<{ text: string; language?: string }> {
-  const started = Date.now();
-  const row = { id: crypto.randomUUID(), schoolId: meta.schoolId, correlationId: meta.correlationId, task: "transcribe", model: WHISPER, promptVersion: "none", at: new Date(started) };
-  try {
-    const out = (await ai.run(WHISPER, { audio: toBase64(audio) })) as { text?: string; transcription_info?: { language?: string } };
-    await meta.sink?.({ ...row, ok: true, latencyMs: Date.now() - started });
-    return { text: (out.text ?? "").trim(), language: out.transcription_info?.language };
-  } catch (e) {
-    await meta.sink?.({ ...row, ok: false, latencyMs: Date.now() - started, error: String((e as Error).message).slice(0, 500) });
-    throw e;
-  }
+export async function transcribe(ai: WorkersAI, audio: ArrayBuffer, meta: AiMeta): Promise<{ text: string; language?: string }> {
+  const out = await runAi("transcribe", WHISPER, meta, () => ai.run(WHISPER, { audio: toBase64(audio) }) as Promise<{ text?: string; transcription_info?: { language?: string } }>);
+  return { text: (out.text ?? "").trim(), language: out.transcription_info?.language };
 }
 
 function toBase64(buf: ArrayBuffer): string {

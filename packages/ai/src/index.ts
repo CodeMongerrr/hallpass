@@ -10,7 +10,6 @@ import { parseRoster } from "./roster";
 import { transcribe } from "./voice";
 import { answerPolicy, indexDocument, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
-import { ruleClassify } from "./rules";
 
 export * from "./client";
 export * from "./classify";
@@ -20,6 +19,7 @@ export * from "./voice";
 export * from "./qa";
 export * from "./generate";
 export * from "./injection";
+export * from "./workers-ai";
 export { ruleClassify } from "./rules";
 export { promptsFor, dataBlock, DEFAULT_PROMPT_VERSION } from "./prompts";
 
@@ -31,19 +31,15 @@ export interface Harness {
   classifyVoice(e: Envelope, audio: ArrayBuffer, ctx: ClassifyContext): Promise<Classification & { transcript: string }>;
   extract<K extends DocKind>(file: { name: string; mime: string; bytes: ArrayBuffer }, kind: K, school: SchoolContext, meta: Meta): Promise<Extraction<K> & { text: string }>;
   parseRoster(csv: string, knownClasses: string[], meta: Meta): ReturnType<typeof parseRoster>;
-  indexDocument(doc: { schoolId: string; docId: string; kind: string; text: string }): Promise<number>;
+  indexDocument(doc: { schoolId: string; docId: string; kind: string; text: string }, meta: { correlationId: string }): Promise<number>;
   answerPolicy(question: string, meta: Meta & { schoolId: string }): Promise<PolicyAnswer>;
   generate(kind: GenKind, input: Record<string, unknown>, meta: Meta): Promise<Generated>;
 }
 
-// Without an OpenRouter key the harness still runs: intents go through the keyword rules (always asking
-// before acting), and model-only tasks fail with no_model_key for the caller to handle.
-export function offlineHandler(req: ModelRequest): unknown {
-  if (req.task === "classify_intent") {
-    const r = ruleClassify(String((req.input as { message?: string })?.message ?? ""));
-    return { intent: r.intent, confidence: r.confidence, alternatives: r.alternatives, entities: {}, missing: [], rationale: "keyword rules" };
-  }
-  throw new ModelError("no_model_key", false);
+// Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
+// keyword rules and always asks before acting; other tasks surface the error to the caller.
+export function offlineHandler(_req: ModelRequest): unknown {
+  throw new ModelError("no_model_key", "client");
 }
 
 export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: ModelClient } = {}): Harness {
@@ -61,13 +57,13 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
       return { ...c, transcript: text };
     },
     async extract(file, kind, school, meta) {
-      const text = await toText(env.AI, file);
+      const text = await toText(env.AI, file, { ...meta, sink });
       const x = await extractDocument(client, { kind, text, school, ...meta });
       return { ...x, text };
     },
     parseRoster: (csv, knownClasses, meta) => parseRoster(csv, { client, knownClasses, ...meta }),
-    indexDocument: (doc) => indexDocument(env.AI, vectors(), doc),
-    answerPolicy: (question, meta) => answerPolicy(client, env.AI, vectors(), { question, ...meta }),
+    indexDocument: (doc, meta) => indexDocument(env.AI, vectors(), doc, { ...meta, sink }),
+    answerPolicy: (question, meta) => answerPolicy(client, env.AI, vectors(), { question, ...meta, sink }),
     generate: (kind, input, meta) => generate(client, kind, input, meta),
   };
 }

@@ -33,7 +33,7 @@ export type RuleHit = { intent: Intent; confidence: number; alternatives: { inte
 
 export function ruleClassify(text: string): RuleHit {
   // an instruction aimed at the system is treated as unsafe, not as the request it pretends to be
-  const hits = [...new Set([...(detectInjection(text).length ? ["unsafe" as const] : []), ...RULES.filter(([, re]) => re.test(text)).map(([intent]) => intent)])];
+  const hits = [...new Set([...(detectInjection(text).some((f) => f.strong) ? ["unsafe" as const] : []), ...RULES.filter(([, re]) => re.test(text)).map(([intent]) => intent)])];
   if (hits.length === 0) return { intent: "unknown", confidence: 0.3, alternatives: [] };
   const [top, second] = hits;
   return {

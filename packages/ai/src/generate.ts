@@ -31,9 +31,11 @@ export async function generate(
 }
 
 // Numbers (counts, dates, times, marks) are the facts most often invented and the easiest to check.
+// Put counts in the input: "3 students" is ungrounded unless a 3 is there. IDs are dropped first,
+// otherwise the digits inside a UUID would vouch for any number.
 export function unsupportedNumbers(text: string, facts: string): string[] {
-  const have = new Set(facts.match(/\d+/g) ?? []);
-  // also accept numbers derivable from ISO dates and times, e.g. "9" from "09:00", "12" from "2026-12-12"
-  for (const n of [...have]) have.add(String(Number(n)));
-  return [...new Set((text.match(/\d+/g) ?? []).filter((n) => !have.has(n) && !have.has(String(Number(n)))))];
+  const noIds = JSON.stringify(JSON.parse(facts), (k, v) => (/^id$|Id$|_id$/.test(k) ? undefined : v));
+  const have = new Set(nums(noIds).map((n) => String(Number(n))));
+  return [...new Set(nums(text).filter((n) => !have.has(String(Number(n)))))];
 }
+const nums = (s: string) => s.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966)).match(/\d+/g) ?? ([] as string[]);

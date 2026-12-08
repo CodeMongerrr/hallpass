@@ -12,6 +12,6 @@ export const promptsFor = (flag?: string | null): PromptSet => SETS[flag ?? ""] 
 // from closing the block early with a fake </data> tag.
 export function dataBlock(label: string, text: string): string {
   const nonce = crypto.randomUUID().slice(0, 8);
-  const clean = text.replace(/<\/?data[^>]*>/gi, "[tag removed]");
+  const clean = text.replace(/<\s*\/?\s*data\b[^>]*>/gi, "[tag removed]");
   return `<data label="${label}" id="${nonce}">\n${clean}\n</data id="${nonce}">`;
 }

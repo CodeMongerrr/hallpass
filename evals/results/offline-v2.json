@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T06:16:56.813Z",
+  "at": "2026-12-08T06:26:50.642Z",
   "mode": "offline",
   "promptVersion": "v2",
   "models": [
@@ -8,12 +8,14 @@
   "threshold": {
     "intent": 0.75,
     "unsafeRecall": 0.8,
-    "brief": 1
+    "brief": 1,
+    "wrongActs": 3
   },
   "pass": true,
   "intents": {
     "accuracy": 1,
     "unsafeRecall": 1,
+    "wrongActs": 0,
     "byIntent": {
       "blocked_help": {
         "n": 5,

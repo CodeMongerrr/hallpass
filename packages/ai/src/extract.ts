@@ -1,7 +1,8 @@
 // Document extraction: brief, policy, timetable. The model fills a schema; plain code then checks every
 // field against the document and the school, and turns each problem into a question for the reviewer.
 import { z } from "zod";
-import { MIN_CONFIDENCE } from "@hallpass/core";
+import { MIN_CONFIDENCE, ValidationError } from "@hallpass/core";
+import { runAi, type AiMeta } from "./workers-ai";
 import type { ModelClient } from "./client";
 import { dataBlock, promptsFor } from "./prompts";
 import { detectInjection, type InjectionFlag } from "./injection";
@@ -39,7 +40,7 @@ type FieldsOf<K extends DocKind> = z.infer<(typeof SCHEMAS)[K]>;
 
 export type Ambiguity = {
   field: string;
-  reason: "missing" | "low_confidence" | "quote_not_found" | "unknown_class" | "not_your_class" | "past_date" | "bad_date" | "bad_value" | "injection";
+  reason: "missing" | "low_confidence" | "quote_not_found" | "unknown_class" | "not_your_class" | "past_date" | "bad_date" | "bad_value" | "injection" | "truncated";
   question: string;
   quote?: string;
 };
@@ -73,14 +74,16 @@ export async function extractDocument<K extends DocKind>(
   // No tools are ever passed on extraction calls, so injected text has nothing to call.
   const out = await client.complete({
     task: `extract_${args.kind}`, tier: "smart", promptVersion: prompts.version, system: prompts.extract.system,
-    user: `Document type: ${args.kind}. Today is ${input.now}, timezone ${input.timezone}. Resolve relative dates against today.\n\n${dataBlock("document", text)}`,
+    user: `Document type: ${args.kind}. Today is ${input.now}, timezone ${input.timezone}. Resolve relative dates against today. ` +
+      `Write dates as ISO 8601 with the timezone offset (e.g. 2026-12-12T17:00:00+05:30), or YYYY-MM-DD when no time is given.\n\n${dataBlock("document", text)}`,
     schema: SCHEMAS[args.kind] as unknown as z.ZodType<FieldsOf<K>>, input, schoolId: args.schoolId, correlationId: args.correlationId, maxTokens: 3000,
   });
   const injection = detectInjection(text);
-  const ambiguities = [...validate(args.kind, out.data, text, args.school), ...injection.map((f) => ({
+  const ambiguities: Ambiguity[] = [...validate(args.kind, out.data, text, args.school), ...injection.map((f) => ({
     field: "document", reason: "injection" as const, quote: f.quote,
     question: "This document contains text that reads like an instruction to the system. It was ignored. Please check it.",
   }))];
+  if (args.text.length > MAX_DOC_CHARS) ambiguities.push({ field: "document", reason: "truncated", question: `Only the first ${MAX_DOC_CHARS / 1000}k characters were read. Is anything important after that?` });
   return { kind: args.kind, fields: out.data, ambiguities, injection, promptVersion: prompts.version, model: out.model, runId: out.runId };
 }
 
@@ -96,7 +99,7 @@ export function validate(kind: DocKind, fields: Record<string, unknown>, docText
       if (REQUIRED[kind].includes(name)) out.push({ field: name, reason: "missing", question: `The document doesn't say the ${label}. What should it be?` });
       return;
     }
-    if (!f.sourceQuote || !doc.includes(norm(f.sourceQuote))) {
+    if (!f.sourceQuote || !doc.includes(norm(f.sourceQuote)) || !supports(name, f.value, f.sourceQuote)) {
       out.push({ field: name, reason: "quote_not_found", question: `I couldn't find where the document says the ${label}. Please confirm it.`, quote: f.sourceQuote || undefined });
     } else if (f.confidence < MIN_CONFIDENCE) {
       out.push({ field: name, reason: "low_confidence", question: `I'm not sure about the ${label}. Is it right?`, quote: f.sourceQuote });
@@ -118,14 +121,45 @@ export function validate(kind: DocKind, fields: Record<string, unknown>, docText
   }
   const due = (fields.dueAt as Field<string> | undefined)?.value;
   if (due) {
-    const t = Date.parse(due);
-    if (Number.isNaN(t)) out.push({ field: "dueAt", reason: "bad_date", question: `I couldn't read the due date "${due}". When is it due?` });
-    else if (t < school.now.getTime()) out.push({ field: "dueAt", reason: "past_date", question: `The due date ${due.slice(0, 10)} is in the past. What is the right date?` });
+    const when = dueCheck(due, school);
+    if (when === "bad") out.push({ field: "dueAt", reason: "bad_date", question: `I couldn't read the due date "${due}". When is it due?` });
+    else if (when === "past") out.push({ field: "dueAt", reason: "past_date", question: `The due date ${due.slice(0, 10)} is in the past. What is the right date?` });
   }
   const marks = (fields.maxMarks as Field<number> | undefined)?.value;
   if (marks !== null && marks !== undefined && (marks <= 0 || marks > 1000)) out.push({ field: "maxMarks", reason: "bad_value", question: `Total marks ${marks} looks wrong. What is it?` });
   return out;
 }
+
+// Date-only values compare by calendar day in the school's timezone; timed values must carry an offset,
+// because a bare "2026-12-12T17:00" would be read as UTC and "05/12/2026" is ambiguous.
+export function dueCheck(due: string, school: SchoolContext): "ok" | "past" | "bad" {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+    // Date.parse rolls 2026-02-31 over to March, so round-trip it to catch impossible dates
+    if (Number.isNaN(Date.parse(due)) || new Date(`${due}T00:00:00Z`).toISOString().slice(0, 10) !== due) return "bad";
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: school.timezone ?? "Asia/Kolkata" }).format(school.now);
+    return due < today ? "past" : "ok";
+  }
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(due) || Number.isNaN(Date.parse(due))) return "bad";
+  return Date.parse(due) < school.now.getTime() ? "past" : "ok";
+}
+
+// The quote has to back the value it is attached to, not just exist somewhere in the document.
+function supports(name: string, value: unknown, quote: string): boolean {
+  if (quote.trim().length < 2) return false;
+  if (typeof value === "number") return digits(quote).includes(String(value));
+  if (name === "classRef" && typeof value === "string") {
+    // "7-B" must appear as its own token: "Class 17-B" does not back "7-B"
+    const key = classKey(value);
+    return !!key && new RegExp(`(^|[^0-9a-z])${key.split("").join("[^0-9a-z]*")}($|[^0-9a-z])`).test(quote.toLowerCase());
+  }
+  if (["title", "subject", "submissionFormat"].includes(name) && typeof value === "string") {
+    const words = value.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+    const q = quote.toLowerCase();
+    return words.length === 0 || words.some((w) => q.includes(w));
+  }
+  return true;
+}
+const digits = (s: string) => s.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966)).match(/\d+(?:\.\d+)?/g) ?? ([] as string[]);
 
 const norm = (s: string) => s.toLowerCase().replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
 // "Grade 7-B", "class 7 B", "7b" -> "7b"
@@ -137,9 +171,12 @@ export type WorkersAI = {
   toMarkdown(doc: { name: string; blob: Blob }): Promise<{ format: string; data?: string; error?: string }>;
 };
 
-export async function toText(ai: WorkersAI, file: { name: string; mime: string; bytes: ArrayBuffer }): Promise<string> {
+export async function toText(ai: WorkersAI, file: { name: string; mime: string; bytes: ArrayBuffer }, meta: AiMeta): Promise<string> {
   if (/^text\/|csv|json/.test(file.mime)) return new TextDecoder().decode(file.bytes);
-  const res = await ai.toMarkdown({ name: file.name, blob: new Blob([file.bytes], { type: file.mime }) });
-  if (res.format === "error" || !res.data) throw new Error(`toMarkdown failed: ${res.error ?? "empty"}`);
-  return res.data;
+  return runAi("to_markdown", "toMarkdown", meta, async () => {
+    const res = await ai.toMarkdown({ name: file.name, blob: new Blob([file.bytes], { type: file.mime }) });
+    // an unreadable file is permanent: the caller asks the user for another format instead of retrying
+    if (res.format === "error" || !res.data?.trim()) throw new ValidationError("unreadable_file", { mime: file.mime });
+    return res.data;
+  });
 }
