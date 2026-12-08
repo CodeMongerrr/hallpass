@@ -1,1 +1,0 @@
-ALTER TABLE `channel_identities` ADD `preferred` integer DEFAULT false NOT NULL;
