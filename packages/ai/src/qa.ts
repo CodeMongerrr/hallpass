@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { ModelClient } from "./client";
 import type { WorkersAI } from "./extract";
 import { dataBlock, promptsFor } from "./prompts";
+import { detectInjection } from "./injection";
+import { unsafeForParents } from "./teacher-text";
 import { runAi, type AiMeta } from "./workers-ai";
 
 export const EMBED_MODEL = "@cf/baai/bge-m3"; // multilingual, so Hindi questions find English clauses
@@ -96,6 +98,8 @@ export async function answerPolicy(
   // the quote must be a few words of real text from the clause it names, or we show no answer
   const quoteOk = !!source && squash(a.quote).split(" ").length >= 4 && squash(source.text).includes(squash(a.quote));
   if (!a.found || !quoteOk) return notFound;
+  // the clauses are uploaded text and the question is anyone's: a link, OTP or payment ask, or an instruction never reaches a parent or student
+  if (unsafeForParents(a.answer).length || detectInjection(a.answer).length) return notFound;
   return { found: true, status: "answered", answer: a.answer, quote: a.quote, chunkId: a.chunkId, docId: source.docId, promptVersion: prompts.version };
 }
 
