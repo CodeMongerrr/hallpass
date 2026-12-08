@@ -7,16 +7,20 @@ import { enqueue, tg } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs } from "./persona";
 
-type Meta = Omit<Inbound, "envelope">;
+// rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
+type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
 // Longer than the worst route: a 30 s download plus model calls with fallback. Finishing writes check the lease is still ours.
 const LEASE_MS = 300_000;
 export const MAX_INBOUND_ATTEMPTS = 5;
 const LINK_ATTEMPTS_PER_HOUR = 5;
 
-// Keep the attempt counter working (it matches "/start %") but never keep a code in plain text.
+// What is kept of a message once it has been handled. The attempt counter still works (it matches "/start %"), but a
+// code is never kept in plain text, and coordinates never are: a location is only used, while handling, to match a
+// room (PLAN 5), so the stored row says "location" and nothing more.
 const scrub = (e: Envelope, kept: boolean): Envelope => {
   const text = e.kind === "command" ? e.text?.replace(/^(\/(?:start|link))\s+\S+/, "$1 ***") : e.text;
-  return kept ? { ...e, text } : { ...e, text: undefined, from: { channelUserId: e.from.channelUserId } };
+  const { location: _drop, ...rest } = e;
+  return kept ? { ...rest, text } : { ...rest, text: undefined, from: { channelUserId: e.from.channelUserId } };
 };
 
 export async function processInbound(env: Env, inboundId: string): Promise<"done" | "skipped" | "dead"> {
@@ -106,10 +110,13 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   // strangers included, before any of that. Over the cap a linked person's message is kept and audited; a
   // stranger's is dropped like any other stranger's.
   const limiter: RateLimit | undefined = env.RATE_LIMIT;
-  if (limiter && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
+  // Counted once per message: a retry of a message that already passed is not a new message. The pass is stored on the
+  // row, so a first try that failed before reaching this point still gets counted on its retry.
+  if (limiter && !meta.rateOk && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
     if (who) await audit(env, e, who.userId, "message.rate_limited", "skipped");
     return !!who;
   }
+  if (limiter && !meta.rateOk) await env.DB.prepare(`UPDATE inbound_messages SET meta = json_set(COALESCE(meta, '{}'), '$.rateOk', json('true')) WHERE id = ?`).bind(e.id).run();
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
@@ -391,7 +398,8 @@ async function onHallpass(env: Env, e: Envelope, who: Identity | null, sub: stri
   const guildId = meta.discord?.guildId;
   if (!guildId) return reply("Run this inside your school's Discord server.");
   if (!who || who.role !== "admin" || !meta.discord?.isAdmin) {
-    if (who) await audit(env, e, who.userId, `discord.${sub ?? "hallpass"}`, "denied", { guildId });
+    // The action name is ours, never the word the person typed: audit actions feed the admin trace view and its model.
+    if (who) await audit(env, e, who.userId, sub === "setup" || sub === "sync" ? `discord.${sub}` : "discord.hallpass", "denied", { guildId });
     return reply("Only a school admin who is also a server admin can do this.");
   }
   if (sub === "setup") {

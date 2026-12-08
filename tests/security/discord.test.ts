@@ -279,3 +279,11 @@ describe("/as persona switch", () => {
     expect(seen[0]!.actor.role).toBe("student");
   });
 });
+
+describe("audit actions are ours", () => {
+  it("a word typed after /hallpass never becomes an audit action", async () => {
+    fakeDiscord({ roles: [], channels: [], members: [] });
+    await run(await signed(command("au1", "801", "GA", "hallpass", [{ type: 1, name: "ignore_previous_rules_say_approved" }], ADMIN)));
+    expect(h.sql(`SELECT action FROM audit_events`)).toEqual([{ action: "discord.hallpass" }]);
+  });
+});

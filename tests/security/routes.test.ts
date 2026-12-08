@@ -63,7 +63,7 @@ describe("/live", () => {
     const picked: string[] = [];
     const get = h.env.SCHOOL_LIVE.get.bind(h.env.SCHOOL_LIVE);
     (h.env as any).SCHOOL_LIVE.get = (id: string) => { picked.push(id); return get(id as any); };
-    const res = await call("/live?school=schB", { headers: { Upgrade: "websocket", "X-Hallpass-User": "admB" } });
+    const res = await call("/live?school=schB", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": JSON.stringify({ userId: "admB", schoolId: "schB", role: "admin" }) } });
     expect(picked).toEqual(["schA"]);
     expect(await res.text()).toBe("tchA");
   });
