@@ -91,7 +91,7 @@ export function CoordTeachers() {
               <Avatar initials={t.initials} />
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">{t.name}</span>
-                <span className="block text-sm text-ink-2">{t.subjects.join(", ") || "No subject set"} · {s.timetable.filter((x) => x.teacherId === t.id).length} periods today · {t.coverThisWeek} cover this week{DEMO && (() => { const d = schoolDays(s.attendance.reduce((m, r) => (r.date > m ? r.date : m), ""), 30); const p = percentPresent(s.attendance, t.id, d[0]!, d.at(-1)!); return p === null ? "" : ` · ${p}% attendance (30 days)`; })()}</span>
+                <span className="block text-sm text-ink-2">{t.subjects.join(", ") || "No subject set"} · {s.timetable.filter((x) => x.teacherId === t.id).length} periods today · {t.coverThisWeek} cover this week{(() => { const d = schoolDays(s.attendance.reduce((m, r) => (r.date > m ? r.date : m), new Date().toLocaleDateString("en-CA")), 30); const p = percentPresent(s.attendance, t.id, d[0]!, d.at(-1)!); return p === null ? "" : ` · ${p}% attendance (30 days)`; })()}</span>
               </span>
               {away.has(t.id) ? <Tag tone="pen">away today</Tag> : <Tag tone="go">in</Tag>}
             </li>

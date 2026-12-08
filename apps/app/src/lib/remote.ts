@@ -3,6 +3,8 @@
 import type * as T from "../../worker/api/types";
 import { api } from "./api";
 import { schoolDate } from "./tracker";
+import type { AttendanceConcern, AttendanceRecord, MarkRes, MarkStudentsReq, MarkTeachersReq } from "../mocks/types";
+import { schoolDays } from "./attendance";
 import type { Assignment, AuditEvent, ClassRow, Feedback, Me, Room, Student, Submission, Teacher, TimetableSlot, WorkItem } from "../mocks/types";
 
 /** Screens whose data has no endpoint yet. They show a "not connected yet" state outside demo mode. */
@@ -43,6 +45,7 @@ export async function loadSchool(me: Me) {
   const assignments: Assignment[] = [], workItems: WorkItem[] = [], submissions: Submission[] = [], feedback: Feedback[] = [];
   let students: Student[] = [], classes: ClassRow[] = [], teachers: Teacher[] = [], audit: AuditEvent[] = [];
   let rooms: Room[] = [], buildings: T.Building[] = [], timetable: TimetableSlot[] = [], coverRequests: T.CoverRequest[] = [];
+  let attendance: AttendanceRecord[] = [], attendanceConcerns: AttendanceConcern[] = [];
 
   if (staff) {
     const [cls, grades, tlist, summaries, ev, rm, bl, tt] = await Promise.all([
@@ -87,6 +90,14 @@ export async function loadSchool(me: Me) {
     }));
     rooms = rm; buildings = bl;
     coverRequests = await remote.cover(today(me.timezone)).catch(() => []);
+    // Attendance for the last 30 school days, current rows only; concerns are worked out on the server.
+    const to = today(me.timezone), from = schoolDays(to, 30)[0]!;
+    const kinds: ("student" | "teacher")[] = me.role === "teacher" ? ["student"] : ["student", "teacher"];
+    const [rows, concerns] = await Promise.all([
+      Promise.all(kinds.map((k) => api<AttendanceRecord[]>(`/api/attendance?kind=${k}&from=${from}&to=${to}`).catch(() => []))).then((x) => x.flat()),
+      api<AttendanceConcern[]>("/api/attendance/concerns?kind=student").catch(() => []),
+    ]);
+    attendance = rows; attendanceConcerns = concerns;
     timetable = tt.map((s) => ({ ...s, classId: s.classId ?? undefined, subject: s.subject ?? undefined }));
   } else {
     // Students see their own work; guardians each opted-in child's (no feedback text for guardians).
@@ -115,7 +126,7 @@ export async function loadSchool(me: Me) {
   return {
     school: { id: me.schoolId, name: me.schoolName ?? "", timezone: me.timezone ?? "Asia/Kolkata", agentPaused: false, dutyStart: me.dutyStart, dutyEnd: me.dutyEnd },
     classes, teachers, students, assignments, workItems, submissions, feedback, audit,
-    rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests,
+    rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests, attendance, attendanceConcerns,
     // No endpoints yet: empty, and the screens say so.
     proposals: [], policies: [], costDays: [], checkins: [], guardians: [],
   };
@@ -153,6 +164,9 @@ export const remote = {
   assignCover: (idemKey: string, coverRequestId: string, coverTeacherId: string) =>
     api<T.CoverRequest>(`/api/cover/${coverRequestId}/assign`, { method: "POST", idemKey, body: { coverTeacherId } }),
   reportLeave: (idemKey: string, date: string, teacherId?: string) => api<T.CoverRequest[]>("/api/cover", { method: "POST", idemKey, body: { date, teacherId } }),
+  /** Only the changes go up; the server skips marks that match what it already has. */
+  markStudents: (idemKey: string, r: MarkStudentsReq) => api<MarkRes>("/api/attendance/students", { method: "POST", idemKey, body: r }),
+  markTeachers: (idemKey: string, r: MarkTeachersReq) => api<MarkRes>("/api/attendance/teachers", { method: "POST", idemKey, body: r }),
   invite: (idemKey: string, r: T.CreateInviteReq) => api<T.CreateInviteRes>("/api/invites", { method: "POST", idemKey, body: r }),
   submissions: (workItemId: string) => api<(T.Submission & { feedback: T.Feedback[] })[]>(`/api/work/${workItemId}/submissions`),
   tracker: (at: Date) => api<T.Whereabouts[]>(`/api/tracker?at=${encodeURIComponent(at.toISOString())}`),

@@ -270,7 +270,8 @@ const todayStr = new Date(NOW - new Date(NOW).getTimezoneOffset() * 60_000).toIS
 const days = schoolDays(todayStr, 20);
 let aid = 0;
 const att = (subjectKind: "student" | "teacher", subjectId: string, date: string, status: AttendanceRow["status"], classId?: string): AttendanceRow =>
-  ({ id: `att_${aid++}`, subjectKind, subjectId, classId, date, status, markedBy: subjectKind === "student" ? "t_rao" : "u_meena", source: "web", createdAt: Date.parse(`${date}T03:30:00Z`) });
+  ({ id: `att_${aid++}`, subjectKind, subjectId, subjectName: (subjectKind === "student" ? students : teachers).find((x) => x.id === subjectId)?.name ?? "", classId: classId ?? null, date, status, note: null,
+    markedBy: subjectKind === "student" ? "t_rao" : "u_meena", source: "web", at: `${date}T03:30:00.000Z`, supersedesId: null });
 export const attendance: AttendanceRow[] = [
   ...students.flatMap((st) => days.slice(0, -1).map((d, i) => {
     const r = rand();
