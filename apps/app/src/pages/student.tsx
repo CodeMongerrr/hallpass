@@ -73,8 +73,8 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
 
   return (
     <>
-      {view === "learning" ? <PageHeader title="My learning" /> : <>
-      <PageHeader kicker={s.classes.find((c) => c.id === s.students.find((x) => x.id === s.me?.studentId)?.classId)?.name} title={`Hi ${first}`} />
+      {view === "learning" ? <PageHeader title="My learning"><LinkButton to="/student/learning/schedule" tone="ghost">Timetable</LinkButton></PageHeader> : <>
+      <PageHeader title={`Hi ${first}`}><LinkButton to="/student/learning/schedule" tone="ghost">Timetable</LinkButton></PageHeader>
       <Card className={cx("mb-6 p-5", overdue.length ? "bg-pen-soft" : "bg-bus-soft")} as="div">
         <p className="text-lg font-semibold">
           {open.length === 0 ? "You're all caught up." : <>You have <strong>{open.length}</strong> thing{open.length > 1 ? "s" : ""} to do{overdue.length ? <>, <span className="text-pen">{overdue.length} past the due time</span></> : ""}. Next up: <strong>{open[0]!.a.title}</strong>, due {fmtDue(open[0]!.a.dueAt)}.</>}

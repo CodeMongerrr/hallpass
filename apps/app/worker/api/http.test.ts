@@ -175,6 +175,20 @@ describe("Idempotency-Key", SLOW, () => {
   });
 });
 
+describe("Student timetable", () => {
+  it("allows students to see their teachers' schedules without exposing other classes or locations", async () => {
+    await env.d1.prepare("INSERT INTO timetable_slots (id, school_id, teacher_id, class_id, room_id, subject, weekday, start, end) VALUES ('tt_hidden', 'sch_demo', 'usr_rao', 'cls_8a', 'rm_8a', 'Maths', 1, '15:00', '15:30')").run();
+    const student = await signIn("riya@hallpass.test");
+    const mine = await (await call("/schedule", { headers: { cookie: student } })).json();
+    expect(mine).toMatchObject({ periods: expect.arrayContaining([expect.objectContaining({ teacher: { id: "usr_rao", name: "Ms. Rao" }, className: "7-B" })]) });
+    const teacher = await (await call("/schedule?teacherId=usr_rao", { headers: { cookie: student } })).json();
+    expect(teacher).toMatchObject({ periods: expect.arrayContaining([expect.objectContaining({ id: "tt_hidden", className: null, roomName: null, subject: null })]) });
+    expect((await call("/schedule?teacherId=usr_das", { headers: { cookie: student } })).status).toBe(404);
+    const guardian = await signIn("sunita@hallpass.test");
+    expect((await call("/schedule", { headers: { cookie: guardian } })).status).toBe(403);
+  });
+});
+
 describe("guardian and assignment views", SLOW, () => {
   it("gives a guardian the plain projection only", async () => {
     const cookie = await signIn("sunita@hallpass.test");

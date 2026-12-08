@@ -26,6 +26,7 @@ export async function insightBatch(env: Env, now = Date.now(), h?: Harness): Pro
   for (const s of schools) {
     try { await school(env, db, harness, s, now, out); }
     catch (err) {
+      if (err instanceof ModelNotConfigured && err.detail?.reason === "daily_cap") { out.overBudget.push(s.id); continue; } // this school only
       if (err instanceof ModelNotConfigured) return out; // no model key: nothing will work this run
       console.error(JSON.stringify({ at: "insights", schoolId: s.id, error: String((err as Error)?.message).slice(0, 200) }));
     }

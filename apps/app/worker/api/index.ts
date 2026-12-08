@@ -208,6 +208,7 @@ api.post("/classes", async (c) => c.json(await c.var.repo.createClass(await body
 api.post("/classes/:id/teachers", async (c) => { await c.var.repo.addTeacher(param(c, "id"), await body(c, z.object({ teacherId: id, subject: z.string().max(60).optional() }))); return c.body(null, 204); });
 api.get("/classes/:id/students", async (c) => c.json(await c.var.repo.listStudents(param(c, "id"))));
 api.get("/teachers", async (c) => c.json(await c.var.repo.listTeachers()));
+api.get("/schedule", async (c) => c.json(await c.var.repo.studentSchedule(id.optional().parse(c.req.query("teacherId")))));
 
 const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianName: z.string().max(120).optional(), guardianPhone: z.string().max(30).optional() });
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
