@@ -35,3 +35,13 @@ export const reminderDecisions = sqliteTable("reminder_decisions", {
   policyVersion: integer("policy_version").notNull(), outboxId: text("outbox_id"),
   at: integer("at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [uniqueIndex("reminder_once").on(t.workItemId, t.rule, t.slot)]);
+
+// A Discord server bound to one school by /hallpass setup. layout maps our keys ("role:student:<classId>",
+// "chan:<classId>:classroom"...) to Discord ids, so setup and role sync are re-runnable and know what they own.
+export const discordGuilds = sqliteTable("discord_guilds", {
+  guildId: text("guild_id").primaryKey(), schoolId: text("school_id").notNull(),
+  layout: text("layout", { mode: "json" }).notNull(),
+  linkedBy: text("linked_by").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  syncedAt: integer("synced_at", { mode: "timestamp_ms" }),
+}, (t) => [index("discord_guilds_school").on(t.schoolId)]);
