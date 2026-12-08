@@ -14,12 +14,12 @@ const seeded = {
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, attendanceConcerns: [] as AttendanceConcern[], doubts: seed.doubts, doubtMessages: seed.doubtMessages,
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, attendanceConcerns: [] as AttendanceConcern[], doubts: seed.doubts, doubtMessages: seed.doubtMessages, insights: seed.insights,
 };
 const empty: typeof seeded = {
   school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
   assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
-  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], attendanceConcerns: [], doubts: [], doubtMessages: [],
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], attendanceConcerns: [], doubts: [], doubtMessages: [], insights: [],
 };
 const initial = {
   ...(DEMO ? seeded : empty),

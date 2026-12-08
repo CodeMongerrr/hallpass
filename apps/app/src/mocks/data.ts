@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AttendanceRow, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AssignmentInsight, AttendanceRow, InsightGroup, InsightPayload, DeadItem, Doubt, StoredDoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -312,4 +312,30 @@ export const doubts: Doubt[] = [
   doubt("d_3", "s_0", "a_photo", "Conclusion", "scheduled", 26 * 60, 20 * 60, new Date(NOW + 24 * 60 * MINUTE).toLocaleDateString("en-CA")),
   doubt("d_4", "s_9", "a_photo", "Iodine test", "answered", 30 * 60, 28 * 60),
   doubt("d_5", "s_5", null, "Chapter 4", "resolved", 3 * 24 * 60, 2 * 24 * 60),
+];
+
+// Insights for the two busiest 7-B assignments, built from the seeded doubts and work so every link resolves.
+const wi = (assignmentId: string, state: WorkState) => workItems.filter((w) => w.assignmentId === assignmentId && w.state === state);
+const fracBlocked = wi("a_frac", "blocked"), fracIdle = wi("a_frac", "assigned"), photoRedo = wi("a_photo", "revision_requested");
+const studentNames = Object.fromEntries(students.map((x) => [x.id, x.name]));
+const grp = (issue: string, basis: InsightGroup["basis"], ids: string[], evidenceIds: string[], questionRef?: string): InsightGroup =>
+  ({ issue, basis, questionRef, students: [...new Set(ids)].map((id) => ({ id, name: studentNames[id] ?? id })), evidenceIds });
+const insight = (assignmentId: string, minsAgo: number, payload: InsightPayload): AssignmentInsight =>
+  ({ assignmentId, evidenceHash: `demo-${assignmentId}`, evidenceCount: new Set(payload.groups.flatMap((g) => g.evidenceIds)).size, payload,
+    model: "demo", promptVersion: "demo", generatedAt: new Date(NOW - minsAgo * MINUTE).toISOString(), stale: false, students: studentNames });
+export const insights: AssignmentInsight[] = [
+  insight("a_frac", 40, {
+    summary: "Most of the class is moving. The sticking point is Q9: finding a common denominator before adding. A short worked example in class would unblock this group.",
+    groups: [
+      grp("Common denominators", "confirmed", ["s_1", "s_3", ...fracBlocked.map((w) => w.studentId)], ["d_1", "d_2", ...fracBlocked.map((w) => w.id)], "Q9"),
+      grp("Haven't started yet", "inferred", fracIdle.map((w) => w.studentId), fracIdle.map((w) => w.id)),
+    ],
+  }),
+  insight("a_photo", 180, {
+    summary: "Method sections are solid. Conclusions are the weak spot: several reports stop at the observation without saying what it shows. One student had no iodine at home.",
+    groups: [
+      grp("Conclusion doesn't explain the result", "confirmed", ["s_0", ...photoRedo.map((w) => w.studentId)], ["d_3", ...photoRedo.map((w) => w.id)], "Conclusion"),
+      grp("No iodine at home", "confirmed", ["s_9"], ["d_4"], "Iodine test"),
+    ],
+  }),
 ];
