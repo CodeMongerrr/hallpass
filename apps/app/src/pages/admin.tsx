@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { ReminderRunPanel } from "./reminders";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { DeadItem, Policy } from "../mocks/types";
@@ -10,6 +11,7 @@ import { ago, minuteOf, slotAt } from "../lib/tracker";
 import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
+import { AddClass, LiveRoster } from "./roster-import";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -179,6 +181,7 @@ export function AdminOperations() {
     <>
       <OpsHeader />
       <FailedDeliveries />
+      <ReminderRunPanel />
       <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>
     </>
   );
@@ -362,6 +365,7 @@ export function AdminClasses() {
   return (
     <>
       <PeopleHeader />
+      {!DEMO && <AddClass />}
       {m.error && <div className="mb-6"><ProblemNotice compact problem={m.error} /></div>}
       {invite && (
         <Card className="mb-6 bg-bus-soft p-5" as="div">
@@ -415,7 +419,7 @@ export function AdminClasses() {
 }
 
 export function AdminRoster() {
-  if (!DEMO) return <><PeopleHeader /><NotYet what="Roster import with duplicate review" needs={MISSING.roster} /></>;
+  if (!DEMO) return <><PeopleHeader /><LiveRoster /></>;
   return <RosterReview />;
 }
 function RosterReview() {

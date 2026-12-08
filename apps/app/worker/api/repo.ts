@@ -1,13 +1,13 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
+import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
-import { coverFacts, coverTemplate, insightEvidenceHash, type TraceEvent } from "@hallpass/ai";
+import { classKey, coverFacts, coverTemplate, insightEvidenceHash, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
 import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
@@ -597,6 +597,54 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     return d;
   }
 
+  // ----- briefs -----
+  const BRIEF_FIELDS = ["title", "subject", "dueAt", "instructions"] as const;
+  const REQUIRED: readonly T.BriefField[] = ["title", "dueAt", "instructions"];
+  const BRIEF_EXPIRY_MS = 14 * 86_400_000;
+  const ASK: Record<T.BriefField, string> = { title: "What should the assignment be called?", subject: "Which subject is this?", dueAt: "When is it due?", instructions: "What should students do?" };
+  type BriefRow = typeof t.briefs.$inferSelect;
+  type Parsed = { fields?: Record<string, { value: unknown; confidence: number; sourceQuote: string }>; injection?: { text?: string; quote?: string }[]; promptVersion?: string; model?: string };
+  // Briefs left untouched for two weeks can no longer be published; marked lazily whenever briefs are read.
+  const expireBriefs = () => db.update(t.briefs).set({ state: "expired" })
+    .where(and(eq(t.briefs.schoolId, S), inArray(t.briefs.state, ["needs_input", "ready", "failed"]), lt(t.briefs.updatedAt, new Date(now().getTime() - BRIEF_EXPIRY_MS))));
+  async function getBrief(id: string, action: Action = "assignment.create") {
+    await expireBriefs();
+    const b = await found(await db.query.briefs.findFirst({ where: and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id)) }), "brief", id, action);
+    await guard(action, { classId: b.classId }, ["brief", id]);
+    return b;
+  }
+  const effective = (b: BriefRow, f: T.BriefField) => {
+    const v = b.values[f];
+    return v !== undefined && v !== null && v !== "" ? v : ((b.parsed as Parsed | null)?.fields?.[f]?.value ?? null);
+  };
+  // Open questions: the model's ambiguities on fields the teacher edits, plus any required field still empty. A field
+  // the teacher has set answers its questions. Class questions are dropped: the teacher chose the class.
+  function briefQuestions(b: BriefRow): T.BriefQuestion[] {
+    const qs: T.BriefQuestion[] = (b.ambiguities ?? []).filter((a) => (BRIEF_FIELDS as readonly string[]).includes(a.field))
+      .map((a) => ({ ...a, answered: b.values[a.field] !== undefined && b.values[a.field] !== null && b.values[a.field] !== "" }));
+    for (const f of REQUIRED) if (effective(b, f) === null && !qs.some((q) => q.field === f)) qs.push({ field: f, reason: "missing", question: ASK[f], answered: false });
+    return qs;
+  }
+  const nextState = (b: BriefRow) => (briefQuestions(b).some((q) => !q.answered) ? "needs_input" : "ready") as T.BriefState;
+  async function briefView(b: BriefRow): Promise<T.Brief> {
+    const p = (b.parsed as Parsed | null) ?? {};
+    const fields = Object.fromEntries(BRIEF_FIELDS.map((f) => [f, { suggested: p.fields?.[f]?.value ?? null, confidence: p.fields?.[f]?.confidence ?? null, sourceQuote: p.fields?.[f]?.sourceQuote ?? null, value: b.values[f] ?? null }])) as T.Brief["fields"];
+    return { id: b.id, classId: b.classId, authorId: b.authorId, documentId: b.documentId, hasPastedText: !!b.pastedText, state: b.state, failure: b.failure ?? null, fields,
+      questions: briefQuestions(b), warnings: (p.injection ?? []).map((x) => x.quote ?? x.text ?? "Instruction-like text was found and ignored."),
+      timezone: (await school()).timezone, version: b.version, assignmentId: b.assignmentId, createdAt: b.createdAt.toISOString(), updatedAt: b.updatedAt.toISOString() };
+  }
+  // Same checks as the manual form, plus a due date in the future.
+  function checkBriefValues(v: Partial<Record<T.BriefField, string | null>>) {
+    if (v.title !== undefined && v.title !== null && !(v.title.trim() && v.title.length <= 200)) throw new ValidationError("title must be 1 to 200 characters");
+    if (v.subject !== undefined && v.subject !== null && v.subject.length > 60) throw new ValidationError("subject is at most 60 characters");
+    if (v.instructions !== undefined && v.instructions !== null && v.instructions.length > 20_000) throw new ValidationError("instructions are at most 20,000 characters");
+    if (v.dueAt !== undefined && v.dueAt !== null) {
+      const d = Date.parse(v.dueAt);
+      if (Number.isNaN(d) || !/[zZ]|[+-]\d\d:\d\d$/.test(v.dueAt)) throw new ValidationError("dueAt must be an ISO date with a time zone");
+      if (d <= now().getTime()) throw new ValidationError("dueAt must be in the future");
+    }
+  }
+
   const self = {
     actor,
 
@@ -679,49 +727,126 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== roster =====
+    async rosterClass(classId: string) {
+      const cls = await getClass(classId, "roster.import");
+      await guard("roster.import", { classId }, ["class", classId]);
+      return cls;
+    },
+    async rosterReview(classId: string, rows: T.RosterReviewRow[]): Promise<T.RosterFilePreview> {
+      const cls = await self.rosterClass(classId);
+      const issues: T.RosterFilePreview["issues"] = [];
+      const seen = new Set<string>();
+      const classLabel = (name: string) => classKey(name) || name.normalize("NFKC").toLowerCase().trim();
+      const checked = rows.map((row, i) => {
+        const line = i + 1;
+        const name = row.name.trim();
+        const guardianName = row.guardianName?.trim() || undefined;
+        const phone = row.guardianPhone?.trim();
+        const guardianPhone = phone ? normalizePhone(phone) ?? undefined : undefined;
+        if (!/\p{L}/u.test(name) || name.length > 120) issues.push({ line, question: "Enter a student name of up to 120 characters." });
+        if (row.className?.trim() && classLabel(row.className) !== classLabel(cls.name)) {
+          issues.push({ line, question: `This row belongs to a different class. Check the class name before importing to ${cls.name}.` });
+        }
+        if ((guardianName?.length ?? 0) > 120) issues.push({ line, question: "Keep the guardian name to 120 characters or fewer." });
+        if (phone && !/^\+91[6-9]\d{9}$/.test(guardianPhone ?? "")) issues.push({ line, question: "Enter an Indian mobile number or leave the phone blank." });
+        const key = rosterKey(name, classId, guardianPhone);
+        if (seen.has(key)) issues.push({ line, question: "This student appears twice in this table. Skip the extra row or correct it." });
+        seen.add(key);
+        return { name, guardianName, guardianPhone };
+      });
+      return issues.length ? { rows: [], issues } : { rows: await self.rosterPreview(classId, checked), issues: [] };
+    },
+    async rosterFile(classId: string, csv: string): Promise<T.RosterFilePreview> {
+      const cls = await self.rosterClass(classId);
+      const parsed = await parseRoster(csv, { knownClasses: [cls.name], correlationId: ctx.correlationId });
+      const issues = [...parsed.issues];
+      if (!parsed.rows.length && !issues.length) issues.push({ line: 1, field: "row", question: "There are no students in this file." });
+      if (parsed.rows.length > 500) issues.push({ line: 1, field: "row", question: "Upload at most 500 students at a time." });
+      for (const row of parsed.rows) {
+        if (row.name.length > 120 || (row.guardianName?.length ?? 0) > 120) {
+          issues.push({ line: row.line, field: "row", question: "Student and guardian names must be 120 characters or fewer." });
+        }
+        if (row.guardianPhone && !row.guardianPhone.startsWith("+91")) {
+          issues.push({ line: row.line, field: "guardianPhone", question: `Line ${row.line}: enter an Indian mobile number or leave the phone blank.` });
+        }
+      }
+      if (issues.length) return { rows: [], issues };
+      const rows = parsed.rows.map(({ name, guardianName, guardianPhone }) => ({ name, guardianName, guardianPhone }));
+      return { rows: await self.rosterPreview(classId, rows), issues: [] };
+    },
     async rosterPreview(classId: string, rows: T.RosterRow[]): Promise<T.RosterPreviewRow[]> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
-      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const existing = await db.select({ id: t.students.id, name: t.students.name, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name), asc(t.students.id));
       return rows.map((row) => {
         const key = rosterKey(row.name, classId, row.guardianPhone);
         const exact = existing.find((e) => e.key === key);
         if (exact) return { ...row, match: "exact" as const, candidate: { id: exact.id, name: exact.name } };
         const phone = normPhone(row.guardianPhone);
-        const near = existing.find((e) => {
+        const near = existing.filter((e) => {
           const [n, , p] = e.key.split("|");
-          return editDistance(n!, normName(row.name)) <= 2 || (!!phone && p === phone && editDistance(n!, normName(row.name)) <= 4);
-        });
-        return near ? { ...row, match: "near" as const, candidate: { id: near.id, name: near.name } } : { ...row, match: "none" as const };
+          return editDistance(n!, normName(row.name)) <= (phone && p === phone ? 4 : 2);
+        }).map(({ id, name }) => ({ id, name }));
+        return near.length ? { ...row, match: "near" as const, candidate: near[0], candidates: near } : { ...row, match: "none" as const };
       });
     },
     async rosterCommit(classId: string, rows: T.RosterCommitReq["rows"]): Promise<T.RosterCommitRes> {
       await getClass(classId, "roster.import");
       await guard("roster.import", { classId }, ["class", classId]);
       const ops: BatchItem<"sqlite">[] = [];
-      let created = 0, skipped = 0, merged = 0;
+      const roster = await db.select({ id: t.students.id, key: t.students.rosterKey }).from(t.students)
+        .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const rosterIds = new Set(roster.map((student) => student.id));
+      const rosterKeys = new Set(roster.map((student) => student.key));
+      const createdIds: string[] = [];
+      const insertPositions: number[] = [];
+      let merged = 0;
       for (const row of rows) {
-        if (row.decision === "skip") { skipped++; continue; }
+        if (row.decision === "skip") continue;
         let studentId: string;
         if (typeof row.decision === "object") {
-          studentId = (await getStudent(row.decision.mergeInto, "roster.import")).id;
-          if ((await getStudent(studentId, "roster.import")).classId !== classId) throw new ValidationError("merge target is in another class");
+          studentId = row.decision.mergeInto;
+          if (!rosterIds.has(studentId)) {
+            await getStudent(studentId, "roster.import");
+            throw new ValidationError("Merge target is in another class.");
+          }
           merged++;
         } else {
+          const key = rosterKey(row.name, classId, row.guardianPhone);
+          if (rosterKeys.has(key)) continue;
+          rosterKeys.add(key);
           studentId = uid();
-          ops.push(db.insert(t.students).values({ id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: rosterKey(row.name, classId, row.guardianPhone) }));
-          created++;
+          const existing = db.select({ id: t.students.id }).from(t.students)
+            .where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId), eq(t.students.rosterKey, key)));
+          createdIds.push(studentId);
+          insertPositions.push(ops.length);
+          ops.push(insertIfChanged(db, t.students, { id: studentId, schoolId: S, classId, name: row.name.trim(), rosterKey: key }, sql`NOT EXISTS ${existing}`));
         }
         if (row.guardianPhone || row.guardianName) {
           const phone = normPhone(row.guardianPhone);
-          const g = phone ? await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), eq(t.users.phone, phone)) }) : undefined;
-          const gid = g?.id ?? uid();
-          if (!g) ops.push(db.insert(t.users).values({ id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null }));
-          ops.push(db.insert(t.studentGuardians).values({ schoolId: S, studentId, guardianId: gid }).onConflictDoNothing());
+          const gid = uid();
+          const student = db.select({ id: t.students.id }).from(t.students)
+            .where(and(eq(t.students.id, studentId), eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+          const studentExists = sql`EXISTS ${student}`;
+          const guardian = db.select({ id: t.users.id }).from(t.users)
+            .where(and(eq(t.users.schoolId, S), eq(t.users.role, "guardian"), phone ? eq(t.users.phone, phone) : eq(t.users.id, gid)))
+            .orderBy(asc(t.users.id)).limit(1);
+          ops.push(insertIfChanged(db, t.users, { id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null },
+            sql`${studentExists} AND NOT EXISTS ${guardian}`));
+          ops.push(db.insert(t.studentGuardians).select(
+            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL WHERE ${studentExists}`,
+          ).onConflictDoNothing());
         }
       }
-      ops.push(audit("roster.import", "class", classId, "ok", { created, skipped, merged }));
-      await batch(db, ops);
+      // Count the new IDs inside the same transaction, so a concurrent import is recorded as skipped.
+      const newCount = sql`(SELECT count(*) FROM ${t.students} WHERE ${t.students.id} IN (SELECT value FROM json_each(${JSON.stringify(createdIds)})))`;
+      ops.push(db.insert(t.auditEvents).values({ ...auditRow("roster.import", "class", classId, "ok"), detail:
+        sql`json_object('created', ${newCount}, 'skipped', ${rows.length - merged} - ${newCount}, 'merged', ${merged})` }));
+
+      const results = await batch(db, ops);
+      const created = insertPositions.filter((position) => changed(results[position])).length;
+      const skipped = rows.length - merged - created;
       live({ type: "roster.changed", classId });
       return { created, skipped, merged, correlationId: ctx.correlationId };
     },
@@ -744,24 +869,74 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (id) { const prev = await db.query.assignments.findFirst({ where: and(eq(t.assignments.schoolId, S), eq(t.assignments.id, id)) }); if (prev) return (await summaries([prev]))[0]!; }
       const dueAt = new Date(r.dueAt);
       if (Number.isNaN(dueAt.getTime())) throw new ValidationError("dueAt must be an ISO date");
-      const targets = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
-      for (const tg of targets) await checkTarget(r.classId, tg);
+      const given = r.targets?.length ? r.targets : [{ kind: "class" as const, id: r.classId }];
+      const aud = await audience(r.classId, given);
+      if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
+      // Snapshot: a group or individual audience is stored as its resolved students, so a later group edit
+      // can't add or remove work. The group rows stay for "where is this group used". A class stays a class.
+      const classWide = given.some((tg) => tg.kind === "class");
+      const targets = classWide ? given : [...given.filter((tg) => tg.kind === "group"), ...aud.studentIds.map((sid) => ({ kind: "student" as const, id: sid }))];
       const a = { id: id ?? uid(), schoolId: S, classId: r.classId, createdBy: actor.userId, title: r.title.trim(), subject: r.subject ?? null, instructions: r.instructions, dueAt, state: "draft" as const };
       await batch(db, [
         db.insert(t.assignments).values(a),
-        ...targets.map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
-        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: targets.length }),
+        ...[...new Map(targets.map((tg) => [`${tg.kind}:${tg.id}`, tg])).values()].map((tg) => db.insert(t.assignmentTargets).values({ assignmentId: a.id, kind: tg.kind, targetId: tg.id })),
+        audit("assignment.create", "assignment", a.id, "ok", { classId: r.classId, targets: given.length, recipients: aud.recipients }),
       ]);
       live({ type: "assignment.changed", assignmentId: a.id, classId: a.classId, state: "draft" });
       return (await summaries([{ ...a, sourceDocumentId: null, telegramTopicId: null, createdAt: now() }]))[0]!;
     },
+    async previewAudience(r: T.AudiencePreviewReq): Promise<T.AudiencePreview> {
+      await getClass(r.classId, "assignment.create");
+      await guard("assignment.create", { classId: r.classId }, ["class", r.classId]);
+      const { studentIds: _, ...p } = await audience(r.classId, r.targets);
+      return p;
+    },
+    async listGroups(classId: string): Promise<T.StudentGroup[]> {
+      await getClass(classId, "assignment.create");
+      await guard("assignment.create", { classId }, ["class", classId]);
+      const groups = await db.select().from(t.studentGroups).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.classId, classId))).orderBy(asc(t.studentGroups.name));
+      if (!groups.length) return [];
+      const ids = groups.map((g) => g.id);
+      const members = await db.select({ g: t.studentGroupMembers.groupId, s: t.studentGroupMembers.studentId }).from(t.studentGroupMembers)
+        .innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId)).where(and(inArray(t.studentGroupMembers.groupId, ids), eq(t.students.schoolId, S), eq(t.students.classId, classId)));
+      const uses = await db.select({ g: t.assignmentTargets.targetId, n: sql<number>`count(*)` }).from(t.assignmentTargets).innerJoin(t.assignments, eq(t.assignments.id, t.assignmentTargets.assignmentId))
+        .where(and(eq(t.assignments.schoolId, S), eq(t.assignmentTargets.kind, "group"), inArray(t.assignmentTargets.targetId, ids), inArray(t.assignments.state, ["pending_approval", "published"]))).groupBy(t.assignmentTargets.targetId);
+      return groups.map((g) => ({ id: g.id, name: g.name, studentIds: members.filter((m) => m.g === g.id).map((m) => m.s), inUse: Number(uses.find((u) => u.g === g.id)?.n ?? 0) }));
+    },
+    async saveGroup(classId: string | null, groupId: string | null, r: T.SaveGroupReq): Promise<{ id: string }> {
+      const g = groupId ? await found(await db.query.studentGroups.findFirst({ where: and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, groupId)) }), "group", groupId, "group.save") : null;
+      const cid = g?.classId ?? classId!;
+      await getClass(cid, "group.save");
+      await guard("assignment.create", { classId: cid }, ["class", cid]);
+      const name = r.name.trim(), studentIds = [...new Set(r.studentIds)];
+      if (!name) throw new ValidationError("a group needs a name");
+      if (!studentIds.length) throw new ValidationError("a group needs at least one student");
+      const ok = await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, cid), inArray(t.students.id, studentIds)));
+      if (ok.length !== studentIds.length) throw new ValidationError("every member must be a student of this class");
+      const id = g?.id ?? uid();
+      await batch(db, [
+        g ? db.update(t.studentGroups).set({ name }).where(and(eq(t.studentGroups.schoolId, S), eq(t.studentGroups.id, id))) : db.insert(t.studentGroups).values({ id, schoolId: S, classId: cid, name }),
+        db.delete(t.studentGroupMembers).where(eq(t.studentGroupMembers.groupId, id)),
+        ...studentIds.map((sid) => db.insert(t.studentGroupMembers).values({ groupId: id, studentId: sid })),
+        audit("group.save", "group", id, "ok", { classId: cid, members: studentIds.length }),
+      ]);
+      return { id };
+    },
     async getAssignment(id: string): Promise<T.AssignmentDetail> {
       const a = await getAssignment(id, "progress.view");
-      await guard("progress.view", { classId: a.classId }, ["assignment", id]);
-      const targets = await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
+      // Students and parents only reach work set for them; anyone else gets the same answer as a wrong id.
+      if (actor.role === "student" || actor.role === "guardian") {
+        const mine = actor.role === "student" ? (actor.studentId ? [actor.studentId] : []) : (actor.childIds ?? []);
+        const w = mine.length ? await db.query.workItems.findFirst({ where: and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), inArray(t.workItems.studentId, mine)) }) : undefined;
+        if (!w) { await audit("progress.view", "assignment", id, "denied", { reason: "not_a_recipient" }); throw new NotFoundError("assignment"); }
+        await guard("progress.view", { studentId: w.studentId }, ["assignment", id]);
+      } else await guard("progress.view", { classId: a.classId }, ["assignment", id]);
+      const own = actor.role === "student" ? [actor.studentId!] : actor.role === "guardian" ? (actor.childIds ?? []) : null;
+      // Who else got targeted work is staff-only: students and parents see no targets and only their own work.
+      const targets = own ? [] : await db.select({ kind: t.assignmentTargets.kind, id: t.assignmentTargets.targetId }).from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, id));
       const work = await db.select({ w: t.workItems, classId: t.assignments.classId, dueAt: t.assignments.dueAt, assignmentState: t.assignments.state, studentName: t.students.name }).from(t.workItems)
         .innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
-        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id))).orderBy(asc(t.students.name));
+        .where(and(eq(t.workItems.schoolId, S), eq(t.workItems.assignmentId, id), own ? inArray(t.workItems.studentId, own) : undefined)).orderBy(asc(t.students.name));
       return { ...(await summaries([a]))[0]!, instructions: a.instructions, targets, work: work.map(toWorkItem) };
     },
     async transitionAssignment(id: string, event: AssignmentEvent): Promise<T.AssignmentSummary> {
@@ -1040,6 +1215,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
     async deleteRoom(id: string) {
       await guard("school.configure", {});
+      // Another school's room id is "not found", so no false "room.delete ok" audit row is written.
+      await found(await db.query.rooms.findFirst({ where: and(eq(t.rooms.schoolId, S), eq(t.rooms.id, id)) }), "room", id, "school.configure");
       if (await db.query.timetableSlots.findFirst({ where: and(eq(t.timetableSlots.schoolId, S), eq(t.timetableSlots.roomId, id)) })) throw new ConflictError("room is on the timetable");
       await batch(db, [db.delete(t.rooms).where(and(eq(t.rooms.schoolId, S), eq(t.rooms.id, id))), audit("room.delete", "room", id, "ok")]);
     },
@@ -1182,6 +1359,121 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const students = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
       return { assignmentId: id, evidenceHash: row.evidenceHash, evidenceCount: row.evidenceCount, payload: row.payload, model: row.model, promptVersion: row.promptVersion,
         generatedAt: row.generatedAt.toISOString(), stale: row.evidenceHash !== current.evidenceHash, students: Object.fromEntries(students.map((x) => [x.id, x.name])) };
+    },
+
+    // ===== briefs =====
+    async createBrief(r: T.CreateBriefReq): Promise<T.Brief> {
+      await getClass(r.classId, "assignment.create");
+      await guard("assignment.create", { classId: r.classId }, ["class", r.classId]);
+      if (!!r.documentId === !!r.text) throw new ValidationError("send either documentId or text");
+      if (r.documentId) {
+        const d = await getReadableDocument(r.documentId);
+        if (d.ownerKind !== "class" || d.ownerId !== r.classId) throw new ValidationError("document belongs to another class");
+      }
+      const text = r.text?.trim();
+      if (r.text !== undefined && (!text || text.length > 20_000)) throw new ValidationError("text must be 1 to 20,000 characters");
+      const b = { id: uid(), schoolId: S, classId: r.classId, authorId: actor.userId, documentId: r.documentId ?? null, pastedText: text ?? null, state: "reading" as const, values: {}, version: 1, readStartedAt: now(), createdAt: now(), updatedAt: now() };
+      await batch(db, [db.insert(t.briefs).values(b), audit("brief.create", "brief", b.id, "ok", { classId: r.classId, source: r.documentId ? "document" : "text" })]);
+      return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, b.id) }))!);
+    },
+    // Reads the brief: text from the cached extract (or the pasted text), then the model's fields. An unreadable file
+    // and a passing model or network failure end in different states, so the teacher gets the right way out.
+    async readBrief(id: string, convert: (file: { name: string; mime: string; bytes: ArrayBuffer }) => Promise<string>, extract: (text: string) => Promise<{ fields: unknown; ambiguities: unknown[]; injection: unknown[]; promptVersion: string; model: string }>): Promise<T.Brief> {
+      const b = await getBrief(id);
+      if (!["reading", "needs_input", "ready", "failed"].includes(b.state)) throw new ConflictError(`brief is ${b.state}`);
+      const claim = await db.update(t.briefs).set({ state: "reading", failure: null, readStartedAt: now(), updatedAt: now() })
+        .where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, b.state), eq(t.briefs.version, b.version))).run();
+      if (!changed(claim)) throw new ConflictError("brief changed, reload");
+      const fail = async (failure: "unreadable" | "transient", err: unknown) => {
+        await batch(db, [db.update(t.briefs).set({ state: "failed", failure, updatedAt: now() }).where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "reading"))),
+          audit("brief.read", "brief", id, "failed", { failure, error: err instanceof AppError ? err.code : "error" })]);
+        return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
+      };
+      let text: string;
+      try {
+        if (b.pastedText) text = b.pastedText;
+        else {
+          await self.extractDocument(b.documentId!, convert);
+          const x = (await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, b.documentId!)) }))!;
+          text = (await (await ctx.files!.get(x.markdownKey))?.text()) ?? "";
+          if (!text.trim()) throw new ValidationError("unreadable_file");
+        }
+      } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      let x: Awaited<ReturnType<typeof extract>>;
+      try { x = await extract(text); } catch (err) { return fail(err instanceof ValidationError ? "unreadable" : "transient", err); }
+      const parsed = { fields: x.fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model };
+      const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
+      const state = nextState(merged);
+      const res = await batch(db, [
+        db.update(t.briefs).set({ parsed, ambiguities: merged.ambiguities, state, version: sql`${t.briefs.version} + 1`, updatedAt: now() })
+          .where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "reading"))),
+        insertIfChanged(db, t.auditEvents, auditRow("brief.read", "brief", id, "ok", { state, questions: briefQuestions(merged).length, injection: x.injection.length })),
+      ]);
+      if (!changed(res[0])) throw new ConflictError("brief changed while reading");
+      return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
+    },
+    async listBriefs(q: { classId?: string; state?: T.BriefState }): Promise<T.Brief[]> {
+      await expireBriefs();
+      let cond: SQL | undefined;
+      if (q.classId) { await getClass(q.classId, "assignment.create"); await guard("assignment.create", { classId: q.classId }, ["class", q.classId]); cond = eq(t.briefs.classId, q.classId); }
+      else if (actor.role === "admin") await guard("assignment.create", {});
+      else if (actor.role === "teacher") { if (!actor.classIds?.length) return []; cond = inArray(t.briefs.classId, actor.classIds); }
+      else await guard("assignment.create", {});
+      const rows = await db.select().from(t.briefs).where(and(eq(t.briefs.schoolId, S), cond, q.state ? eq(t.briefs.state, q.state) : undefined)).orderBy(desc(t.briefs.updatedAt)).limit(200);
+      return Promise.all(rows.map(briefView));
+    },
+    async getBrief(id: string): Promise<T.Brief> { return briefView(await getBrief(id)); },
+    async updateBrief(id: string, r: T.UpdateBriefReq): Promise<T.Brief> {
+      const b = await getBrief(id);
+      if (b.state !== "needs_input" && b.state !== "ready") throw new ConflictError(`brief is ${b.state}`);
+      if (r.version !== b.version) throw new ConflictError("brief changed, review again");
+      checkBriefValues(r.values);
+      const values = { ...b.values };
+      for (const [k, v] of Object.entries(r.values)) if ((BRIEF_FIELDS as readonly string[]).includes(k)) values[k] = typeof v === "string" ? v.trim() : null;
+      const state = nextState({ ...b, values });
+      const res = await batch(db, [
+        db.update(t.briefs).set({ values, state, version: b.version + 1, updatedAt: now() }).where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.version, b.version))),
+        insertIfChanged(db, t.auditEvents, auditRow("brief.update", "brief", id, "ok", { fields: Object.keys(r.values), state })),
+      ]);
+      if (!changed(res[0])) throw new ConflictError("brief changed, review again");
+      return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
+    },
+    // Publishes once. The brief is claimed (ready -> published at this version) before the assignment is made under
+    // a fixed id, so a repeat or a retry after a crash finishes the same assignment instead of making a second one.
+    async approveBrief(id: string, r: T.ApproveBriefReq): Promise<T.ApproveBriefRes> {
+      const b = await getBrief(id, "assignment.approve");
+      if (b.state !== "published") {
+        if (b.state === "needs_input") throw new ValidationError("answer the open questions before publishing", { questions: briefQuestions(b).filter((q) => !q.answered).map((q) => q.field) });
+        if (b.state !== "ready") throw new ConflictError(`brief is ${b.state}`);
+        if (r.version !== b.version) throw new ConflictError("brief changed, review again");
+        for (const tg of r.targets ?? []) await checkTarget(b.classId, tg);
+        checkBriefValues({ dueAt: String(effective(b, "dueAt")) }); // a due date can pass while a brief waits
+        // Checked before the claim, so a stale audience leaves the brief ready to approve again, not half-published.
+        const aud = await audience(b.classId, r.targets?.length ? r.targets : [{ kind: "class", id: b.classId }]);
+        if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
+        const claim = await batch(db, [
+          db.update(t.briefs).set({ state: "published", assignmentId: `asg_brief_${id}`, updatedAt: now() }).where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, "ready"), eq(t.briefs.version, r.version))),
+          insertIfChanged(db, t.auditEvents, auditRow("brief.approve", "brief", id, "ok", { version: r.version, targets: r.targets?.length ?? 0 })),
+        ]);
+        if (!changed(claim[0])) throw new ConflictError("brief changed, review again");
+      }
+      const p = (await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!;
+      const asgId = p.assignmentId!;
+      let a = await self.createAssignment({ classId: p.classId, title: String(effective(p, "title")), subject: (effective(p, "subject") as string | null) ?? undefined,
+        instructions: String(effective(p, "instructions")), dueAt: String(effective(p, "dueAt")), targets: r.targets, audienceHash: r.audienceHash }, asgId);
+      if (a.state === "draft") a = await self.transitionAssignment(asgId, "submit");
+      if (a.state === "pending_approval") a = await self.transitionAssignment(asgId, "approve");
+      return { brief: await briefView(p), assignment: a };
+    },
+    async rejectBrief(id: string): Promise<T.Brief> {
+      const b = await getBrief(id);
+      if (b.state === "published" || b.state === "rejected") throw new ConflictError(`brief is ${b.state}`);
+      const res = await batch(db, [
+        db.update(t.briefs).set({ state: "rejected", updatedAt: now() }).where(and(eq(t.briefs.schoolId, S), eq(t.briefs.id, id), eq(t.briefs.state, b.state))),
+        insertIfChanged(db, t.auditEvents, auditRow("brief.reject", "brief", id, "ok", { from: b.state })),
+      ]);
+      if (!changed(res[0])) throw new ConflictError("brief changed, reload");
+      return briefView((await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!);
     },
 
     // ===== documents and extracts =====
@@ -1526,14 +1818,28 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
+  /** Unique students an audience reaches now, with a hash the teacher's preview is checked against. */
+  async function audience(classId: string, targets: T.Target[]) {
+    for (const tg of targets) await checkTarget(classId, tg);
+    const ids = new Set<string>();
+    for (const tg of targets) {
+      if (tg.kind === "student") ids.add(tg.id);
+      if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
+        .where(and(eq(t.studentGroupMembers.groupId, tg.id), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
+    }
+    const studentIds = [...ids].sort();
+    if (!studentIds.length) throw new ValidationError("no students in this audience");
+    const linked = studentIds.length ? (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds), isNotNull(t.students.userId)))).length : 0;
+    return { studentIds, recipients: studentIds.length, chat: linked, webOnly: studentIds.length - linked, audienceHash: await sha256Hex(`${classId}|${studentIds.join(",")}`) };
+  }
   async function targetStudents(assignmentId: string, classId: string) {
     const targets = await db.select().from(t.assignmentTargets).where(eq(t.assignmentTargets.assignmentId, assignmentId));
     const ids = new Set<string>();
+    // Group rows are skipped: their members were snapshotted as student rows when the assignment was created.
     for (const tg of targets) {
       if (tg.kind === "student") ids.add(tg.targetId);
       if (tg.kind === "class") (await db.select({ id: t.students.id }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
-      if (tg.kind === "group") (await db.select({ id: t.studentGroupMembers.studentId }).from(t.studentGroupMembers).innerJoin(t.students, eq(t.students.id, t.studentGroupMembers.studentId))
-        .where(and(eq(t.studentGroupMembers.groupId, tg.targetId), eq(t.students.schoolId, S), eq(t.students.classId, classId)))).forEach((r) => ids.add(r.id));
     }
     return [...ids];
   }
@@ -1552,6 +1858,11 @@ export function randomCode(n: number) {
 export function sniffMime(b: Uint8Array): string | null {
   const at = (o: number, s: string) => [...s].every((ch, i) => b[o + i] === ch.charCodeAt(0));
   if (at(0, "%PDF")) return "application/pdf";
+  // DOCX is a zip whose entries live under word/; the name shows near the start or in the directory at the end.
+  if (at(0, "PK\x03\x04")) {
+    const has = (from: number, to: number) => new TextDecoder("latin1").decode(b.subarray(Math.max(0, from), to)).includes("word/");
+    return has(0, 65_536) || has(b.length - 65_536, b.length) ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : null;
+  }
   if (b[0] === 0x89 && at(1, "PNG")) return "image/png";
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
   if (at(0, "RIFF") && at(8, "WEBP")) return "image/webp";

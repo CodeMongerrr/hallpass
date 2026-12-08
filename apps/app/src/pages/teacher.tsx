@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { actions, getState, useStore, write, type State } from "../lib/store";
 import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
+import { AssignmentReminders } from "./reminders";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago, schoolDate } from "../lib/tracker";
@@ -10,6 +11,9 @@ import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
+import { resolve, targets, type Audience } from "../lib/audience";
+import { saveGroup, useAudiencePreview, useGroups } from "../lib/groups";
+import { AudiencePicker, StudentChecklist } from "../ui/AudiencePicker";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue, plural } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -33,7 +37,7 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 }
 
 /** One assignment's board: who is where, live. Reached from Academic work or a class. */
-export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" }) {
+export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" | "reminders" }) {
   const s = useStore();
   const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
@@ -52,9 +56,10 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
-      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
+      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length], [`/teacher/work/${a.id}/reminders`, "Reminders"]]} />}
+      {a && tab === "reminders" && <AssignmentReminders assignmentId={a.id} />}
       {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
-      {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {tab !== "submissions" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);
@@ -227,7 +232,28 @@ const toLocalInput = (t: number) => { const d = new Date(t - new Date(t).getTime
 export function TeacherNew() {
   const s = useStore(), nav = useNavigate();
   const classes = myClasses(s);
-  const [classId, setClassId] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
+  const [classId, setClassIdRaw] = useState(classes.find((c) => c.id === "c_7b")?.id ?? classes[0]?.id ?? "");
+  const [audience, setAudience] = useState<Audience>({ mode: "class" });
+  const m = useMutation(write(remote.createAssignment, actions.createAssignment));
+  const [stale, setStale] = useState("");
+  const grp = useGroups(classId);
+  const setClassId = (id: string) => { setClassIdRaw(id); setAudience({ mode: "class" }); setStale(""); };
+  const recipients = resolve(audience, classId, s.students, grp.groups);
+  const pv = useAudiencePreview(classId, audience, s.students, grp.groups);
+  const count = pv.counts?.recipients ?? 0;
+  const pickAudience = (a: Audience) => { setAudience(a); setStale(""); };
+  const publish = async () => {
+    if (!pv.counts || !count) return false;
+    return m.run({ classId, subject, title, instructions, dueAt: due, targets: targets(audience, classId), audienceHash: pv.counts.audienceHash, studentIds: audience.mode === "class" ? undefined : recipients });
+  };
+  // The server refused a stale preview: recount, say what changed, and let the teacher publish again.
+  useEffect(() => {
+    if (m.error?.code !== "audience_changed") return;
+    const was = count;
+    void pv.refresh().then((now) => setStale(`Someone changed a group since you looked: it now reaches ${now?.recipients ?? "a different number of"} ${now?.recipients === 1 ? "student" : "students"}, not ${was}. Check the list, then publish again.`));
+    void grp.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.error]);
   // Default to the busiest upcoming day so the collision warning shows in the demo.
   const busiest = s.assignments.filter((a) => a.classId === classId && a.dueAt > Date.now()).sort((a, b) => a.dueAt - b.dueAt)[0]?.dueAt ?? Date.now() + 2 * 86_400_000;
   const [due, setDue] = useState(() => { const d = new Date(busiest); d.setHours(9, 0, 0, 0); return d.getTime(); });
@@ -237,16 +263,17 @@ export function TeacherNew() {
   const subjects = [...new Set([...mine, ...SUBJECTS])];
   const [subject, setSubject] = useState<string>(subjects[0] ?? "Other");
   const [instructions, setInstructions] = useState("");
-  const m = useMutation(write(remote.createAssignment, actions.createAssignment));
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
-      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await m.run({ classId, subject, title, instructions, dueAt: due })) nav("/teacher/work"); }}>
+      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await publish()) nav("/teacher/work"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
             <Field label="Subject"><Select value={subject} onChange={(e) => setSubject(e.target.value)}>{subjects.map((x) => <option key={x}>{x}</option>)}</Select></Field>
           </div>
+          <AudiencePicker classId={classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={pickAudience} counts={pv.counts} />
+          {stale && <p role="alert" className="rounded-md bg-pen-soft p-3 text-sm font-semibold text-pen">{stale}</p>}
           <Field label="Title"><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Food chains poster" /></Field>
           <Field label="What students should do" hint="Students see this in Telegram, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
           <Field label="Due"><Input type="datetime-local" required value={toLocalInput(due)} onChange={(e) => setDue(new Date(e.target.value).getTime())} /></Field>
@@ -256,13 +283,16 @@ export function TeacherNew() {
           <Card className="bg-bus-soft p-5" as="div">
             <h2 className="font-mono text-xs uppercase tracking-wider text-ink-2">What happens when you publish</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
-              <li>A topic opens in the {s.classes.find((c) => c.id === classId)?.name} Telegram group.</li>
-              <li>Each student gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
+              {audience.mode === "class"
+                ? <li>A topic opens in the {s.classes.find((c) => c.id === classId)?.name} Telegram group.</li>
+                : <li>Nothing goes to the class group. Only the chosen students see it.</li>}
+              <li>Each of the {count} {count === 1 ? "student" : "students"} gets a DM with the brief and buttons: On it / Stuck / Submit.</li>
               <li>Reminders follow the school ladder{s.policies[0] ? ` (policy v${s.policies[0].version})` : ""}, never in quiet hours.</li>
             </ul>
           </Card>
-          {m.error && <ProblemNotice compact problem={m.error} />}
-          <Button className="w-full" tone="bus" disabled={m.pending}>{m.pending ? "Publishing…" : "Publish"}</Button>
+          {m.error && m.error.code !== "audience_changed" && <ProblemNotice compact problem={m.error} />}
+          {pv.error && <ProblemNotice compact problem={pv.error} onRetry={() => void pv.refresh()} />}
+          <Button className="w-full" tone="bus" disabled={m.pending || !count || pv.loading}>{m.pending ? "Publishing…" : `Publish to ${count} ${count === 1 ? "student" : "students"}`}</Button>
         </div>
       </form>
     </>
@@ -487,7 +517,7 @@ export function TeacherClasses() {
 }
 
 /** A class: its roster (attendance lands here next) and its work in progress. */
-export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" }) {
+export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" | "groups" }) {
   const s = useStore();
   const { classId = "" } = useParams();
   const c = myClasses(s).find((x) => x.id === classId);
@@ -498,11 +528,62 @@ export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" }
     <>
       <p className="mb-2"><Link to="/teacher/classes" className="inline-flex items-center text-sm underline">← Classes</Link></p>
       <PageHeader kicker={c.grade} title={c.name} />
-      <Tabs items={[[`/teacher/classes/${classId}`, "Roster and attendance"], [`/teacher/classes/${classId}/history`, "Attendance history"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
+      <Tabs items={[[`/teacher/classes/${classId}`, "Roster and attendance"], [`/teacher/classes/${classId}/history`, "Attendance history"], [`/teacher/classes/${classId}/progress`, "Progress"], [`/teacher/classes/${classId}/groups`, "Groups"]]} />
       {tab === "history" ? <ClassAttendanceHistory classId={classId} />
+        : tab === "groups" ? <ClassGroups classId={classId} students={students} />
         : tab === "roster" ? <ClassAttendance classId={classId} />
         : live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />}
     </>
+  );
+}
+
+/** Named groups for differentiated work. Private to staff; a change never alters work already assigned. */
+function ClassGroups({ classId, students }: { classId: string; students: State["students"] }) {
+  const grp = useGroups(classId);
+  const [edit, setEdit] = useState<{ id?: string; name: string; studentIds: string[] } | null>(null);
+  const m = useMutation(async (_k: string, g: { id?: string; name: string; studentIds: string[] }) => { await saveGroup(classId, g); await grp.reload(); });
+  const names = new Map(students.map((x) => [x.id, x.name]));
+  if (!grp.available) return <Empty title="Groups are being switched on for your school">Until then, pick students by name when you set work.</Empty>;
+  if (grp.error) return <ProblemNotice problem={grp.error} onRetry={() => void grp.reload()} />;
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1fr]">
+      <div className="space-y-3">
+        <p className="text-sm text-ink-2">Only staff see groups. Changing a group later doesn't add or remove work already set.</p>
+        {grp.loading ? <p aria-busy="true" className="text-ink-2">Loading groups…</p>
+          : grp.groups.length === 0 ? <Empty title="No groups yet">Make one for students who need extra help or extension work.</Empty>
+          : (
+            <ul className="space-y-3">
+              {grp.groups.map((g) => (
+                <li key={g.id}>
+                  <Card className="p-4" as="div">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-extrabold">{g.name}</h3>
+                        <p className="text-sm text-ink-2">{g.studentIds.length} students · {g.inUse ? `used by ${g.inUse} live ${g.inUse === 1 ? "assignment" : "assignments"}` : "not used yet"}</p>
+                      </div>
+                      <Button tone="ghost" onClick={() => setEdit({ id: g.id, name: g.name, studentIds: g.studentIds })}>Edit</Button>
+                    </div>
+                    <p className="mt-2 text-sm">{g.studentIds.map((id) => names.get(id) ?? "Moved student").join(", ")}</p>
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          )}
+        {!edit && <Button tone="bus" onClick={() => setEdit({ name: "", studentIds: [] })}>New group</Button>}
+      </div>
+      {edit && (
+        <Card className="h-fit space-y-4 p-5">
+          <h2 className="text-lg font-extrabold">{edit.id ? "Edit group" : "New group"}</h2>
+          <Field label="Name"><Input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="Needs extra help" maxLength={60} /></Field>
+          <StudentChecklist students={students} selected={edit.studentIds} onChange={(studentIds) => setEdit({ ...edit, studentIds })} />
+          {m.error && <ProblemNotice compact problem={m.error} />}
+          <div className="flex gap-2">
+            <Button tone="bus" disabled={m.pending || !edit.name.trim() || edit.studentIds.length === 0} onClick={async () => { if (await m.run({ ...edit, name: edit.name.trim() })) setEdit(null); }}>{m.pending ? "Saving…" : "Save group"}</Button>
+            <Button tone="ghost" onClick={() => setEdit(null)}>Cancel</Button>
+          </div>
+        </Card>
+      )}
+    </div>
   );
 }
 
