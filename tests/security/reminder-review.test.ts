@@ -61,7 +61,8 @@ describe("silent, stuck and handed in", () => {
     expect(rows.find((r) => r.workItemId === "w2")).toMatchObject({ bucket: "approval" }); // stuck a day: family message waits
     h.sql(`UPDATE reminder_decisions SET decision = 'skip_staff' WHERE work_item_id = 'w2'`);
     expect((await assignmentReminders(h.env, teacherA, "asg", "c", NIGHT)).rows.find((r) => r.workItemId === "w2")).toMatchObject({ bucket: "help" });
-    expect(JSON.stringify(rows)).not.toMatch(/50[12]|777|778/);
+    // Without the random ids (a UUID can contain "501"): no chat id appears in any field.
+    expect(JSON.stringify(rows.map(({ decisionId: _d, doubtId: _b, workItemId: _w, ...r }) => r))).not.toMatch(/50[12]|777|778/);
   });
 
   it("a reminder queued overnight is not sent if the student hands in before morning", async () => {
