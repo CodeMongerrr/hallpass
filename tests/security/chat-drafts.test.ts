@@ -15,17 +15,23 @@ const f = (value: unknown) => ({ value, confidence: value === null ? 0 : 0.9, so
 const read = vi.fn();
 let intent = "create_assignment";
 let classRef: string | undefined;
+let dueAt: string | undefined;
+let assignmentRef: string | undefined;
+const fileText = vi.fn();
 
 beforeEach(() => {
-  h = makeEnv(); seed(h.sql); fakeTelegram(); read.mockReset(); intent = "create_assignment"; classRef = undefined;
+  h = makeEnv(); seed(h.sql); fakeTelegram(); read.mockReset(); fileText.mockReset(); intent = "create_assignment"; classRef = undefined; dueAt = undefined; assignmentRef = undefined;
   h.sql(`INSERT INTO classes (id, school_id, grade_id, name, join_code) VALUES ('clsC', 'schA', 'grA', '7-C', 'JOINC')`); // not tchA's class
-  deps.classify = async () => ({ result: { intent: intent as never, confidence: 0.95, entities: { classRef, assignmentRef: intent === "cancel_assignment" ? "Fractions" : undefined }, missing: [], rationale: "" }, alternatives: [], decision: "act", warnings: [], promptVersion: "t", model: "t" });
+  deps.classify = async () => ({ result: { intent: intent as never, confidence: 0.95, entities: { classRef, dueAt, assignmentRef: assignmentRef ?? (intent === "cancel_assignment" ? "Fractions" : undefined) }, missing: [], rationale: "" }, alternatives: [], decision: "act", warnings: [], promptVersion: "t", model: "t" });
   // The brief's first read: a title and no due date. An answer "Due: ..." reads as Friday, or yesterday for "last week".
-  deps.readBriefText = async (_env, text) => {
-    read(text);
+  deps.fileToText = async (_env, file) => { fileText(file.mime); return "Fractions practice, due Friday"; };
+  const fake = (text: string, mime?: string) => {
+    read(text, mime);
     const due = text.startsWith("Due:") ? (/last week/.test(text) ? new Date(Date.now() - 86_400_000).toISOString() : FRIDAY) : null;
     return { fields: { title: f("Fractions practice"), subject: f("Maths"), dueAt: f(due), instructions: f("Q1 to Q10"), classRef: f(null) }, ambiguities: [], injection: [], promptVersion: "t", model: "t" } as never;
   };
+  deps.readBriefText = async (_env, text) => fake(text); // a date answer
+  deps.readBrief = async (_env, input) => fake(input.text, input.original?.mime); // the brief itself
   deps.handle = async () => {};
 });
 afterEach(() => { Object.assign(deps, original); vi.unstubAllGlobals(); });
@@ -52,7 +58,7 @@ describe("draft, answer, publish", () => {
     expect(button("Publish")).toBeUndefined();
     delivered(900);
     await say("Friday 5 pm", 900);
-    expect(read).toHaveBeenLastCalledWith("Due: Friday 5 pm");
+    expect(read).toHaveBeenLastCalledWith("Due: Friday 5 pm", undefined);
     expect(brief()).toMatchObject({ state: "ready" });
     const publish = button("Publish")!;
     expect(publish).toMatch(/^p:draft:[\w-]+:\d+:publish$/);
@@ -157,5 +163,67 @@ describe("cancel", () => {
     expect(h.sql(`SELECT count(*) AS n FROM submissions WHERE id = 'sub1'`)[0].n).toBe(1);
     expect(JSON.parse(h.sql(`SELECT payload FROM outbox WHERE idem_key = ?`, `cancelled:${a1}:stuA`)[0].payload).text).toMatch(/has been cancelled/);
     expect(h.sql(`SELECT count(*) AS n FROM assignments WHERE state = 'published'`)[0].n).toBe(1); // the other one stands
+  });
+});
+
+describe("follow-ups that close #68", () => {
+  const PDF = new TextEncoder().encode("%PDF-1.4 brief");
+  const publish = async (title: string) => {
+    const r = chatRepo(h.env, makeDb(h.env.DB), { userId: "tchA", schoolId: "schA", role: "teacher", classIds: ["clsA"] }, "web");
+    const a = await r.createAssignment({ classId: "clsA", title, instructions: "", dueAt: new Date(Date.now() + 2 * 86_400_000).toISOString() });
+    await r.transitionAssignment(a.id, "submit"); await r.transitionAssignment(a.id, "approve");
+    return a.id;
+  };
+
+  it("a PDF sent privately becomes a draft read from the file itself, with a link to its review page", async () => {
+    (h.env as any).APP_URL = "https://app.example";
+    fakeTelegram((m) => (m === "getFile" ? { json: { ok: true, result: { file_path: "documents/b", file_size: PDF.byteLength } } } : m === "download" ? { bytes: PDF } : undefined));
+    await deliver(msgUpdate({ from: 502, chat: 502, extra: { document: { file_id: "B1", mime_type: "application/pdf", file_name: "brief.pdf" } } }));
+    const b = h.sql(`SELECT id, document_id AS doc, pasted_text AS t FROM briefs`)[0];
+    expect(b.doc).toBeTruthy();
+    expect(b.t).toBeNull();
+    expect(fileText).toHaveBeenCalledWith("application/pdf");
+    expect(read.mock.calls.at(-1)![1]).toBe("application/pdf"); // the reader got the PDF itself
+    expect(last().buttons.flat().find((x: { label: string }) => x.label === "Review on the web").url).toBe(`https://app.example/teacher/work/review/${b.id}`);
+  });
+
+  it("a new due date: confirm, then the date moves once, is audited, students are told, and an old queued reminder is dropped", async () => {
+    intent = "update_assignment"; assignmentRef = "Fractions";
+    const id = await publish("Fractions practice");
+    const old = h.sql(`SELECT due_at FROM assignments WHERE id = ?`, id)[0].due_at;
+    const wi = h.sql(`SELECT id FROM work_items WHERE assignment_id = ?`, id)[0].id;
+    h.sql(`INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, created_at) VALUES ('ob1', ?, 'schA', 'c', 'telegram', '501', '{"kind":"text","text":"due soon"}', 'pending', 0, 0)`,
+      `remind:${wi}:second_nudge:${new Date(old).toISOString()}:501`);
+    dueAt = new Date(Date.now() + 6 * 86_400_000).toISOString();
+    await say("move the fractions homework to next week");
+    expect(last().text).toMatch(/^Move "Fractions practice" from .* to .*\?\n- 1 student will be told the new date\./);
+    await tap(502, button("Move it")!);
+    await tap(502, h.sql(`SELECT payload FROM outbox WHERE chat_id = '502' AND payload LIKE '%Move it%' ORDER BY rowid DESC LIMIT 1`).map((r) => JSON.parse(r.payload))[0].buttons[0][0].id); // a double tap
+    const now = h.sql(`SELECT due_at FROM assignments WHERE id = ?`, id)[0].due_at;
+    expect(now).toBe(Math.round(Date.parse(dueAt) / 60_000) * 60_000);
+    expect(last().text).toBe("Already moved.");
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'assignment.reschedule'`)[0].n).toBe(1);
+    expect(JSON.parse(h.sql(`SELECT payload FROM outbox WHERE idem_key LIKE 'due-moved:%'`)[0].payload).text).toMatch(/^New date for "Fractions practice": due .* \(was .*\)\.$/);
+    const { deliver: send } = await import("../../apps/app/worker/channels/outbox");
+    const { queueMsg } = await import("./harness");
+    await send(h.env, queueMsg({ outboxId: "ob1" }) as any);
+    expect(h.sql(`SELECT status, error FROM outbox WHERE id = 'ob1'`)[0]).toEqual({ status: "cancelled", error: "suppressed: due_changed" });
+  });
+
+  it("no date given: asks, reads the reply in school time, and refuses a past one; another school can't move it", async () => {
+    intent = "update_assignment"; assignmentRef = "Fractions";
+    const id = await publish("Fractions practice");
+    await say("change the fractions deadline");
+    expect(last().text).toMatch(/^What's the new due date for "Fractions practice"\?/);
+    h.sql(`UPDATE outbox SET provider_message_id = '950' WHERE idem_key LIKE 'move:%'`);
+    await say("last week", 950);
+    expect(last().text).toBe("That date has already passed. Reply with a later one.");
+    await say("Friday 5 pm", 950);
+    expect(read).toHaveBeenLastCalledWith("Due: Friday 5 pm", undefined);
+    const move = button("Move it")!;
+    await tap(602, move); // a teacher at school B
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'assignment.reschedule'`)[0].n).toBe(0);
+    await tap(502, move);
+    expect(h.sql(`SELECT due_at FROM assignments WHERE id = ?`, id)[0].due_at).toBe(Math.round(Date.parse(FRIDAY) / 60_000) * 60_000);
   });
 });

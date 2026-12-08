@@ -3,7 +3,7 @@
 // Wiring: Backend and AI set these from their own modules, imported once in worker/index.ts.
 import type { Actor, Envelope } from "@hallpass/core";
 import type { IntentResult } from "@hallpass/core";
-import { createHarness, d1RunSink, type Classification, type ClassifyContext } from "@hallpass/ai";
+import { createHarness, d1RunSink, toText, type Classification, type ClassifyContext } from "@hallpass/ai";
 import { db } from "@hallpass/db";
 
 // key: a fixed idempotency key for a one-off message (default: one per reply in order).
@@ -45,12 +45,21 @@ export const deps = {
   switchPersona: async (_env: Env, _a: { channel: string; channelUserId: string; persona: string; correlationId: string }):
     Promise<{ ok: true; testingAs: string | null } | { ok: false; reason: string; personas?: string[] }> => ({ ok: false, reason: "persona_switch_not_wired" }),
 
-  // AI seat: a brief's fields from plain text (chat drafts and their answers), in the school's time zone.
-  readBriefText: async (env: Env, text: string, timezone: string, correlationId: string, schoolId: string) => {
-    const meta = { correlationId, schoolId };
-    return createHarness(env, { sink: d1RunSink(db(env.DB)) })
-      .extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, meta);
+  // AI seat: a brief read for a chat draft, the same way the web reads one (api/index.ts briefReader): photos and PDFs
+  // as the file itself, pasted text as text, with the class the teacher picked.
+  readBrief: async (env: Env, r: { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string }, timezone: string, correlationId: string, schoolId: string) => {
+    const source = r.original ? { kind: "file" as const, ...r.original } : r.pasted ? { kind: "text" as const, text: r.text }
+      : { kind: "file" as const, name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(r.text).buffer as ArrayBuffer };
+    return createHarness(env, { sink: d1RunSink(db(env.DB)) }).parseBrief({ source, markdown: r.original?.mime === "application/pdf" ? r.text : undefined,
+      school: { now: new Date(), timezone, knownClasses: [], selectedClassLabel: r.classLabel } }, { correlationId, schoolId });
   },
+  // AI seat: a date in the teacher's words (an answer to "when is it due?"), read in the school's time zone.
+  readBriefText: async (env: Env, text: string, timezone: string, correlationId: string, schoolId: string) =>
+    createHarness(env, { sink: d1RunSink(db(env.DB)) })
+      .extract({ name: "brief.md", mime: "text/markdown", bytes: new TextEncoder().encode(text).buffer as ArrayBuffer }, "brief", { now: new Date(), timezone, knownClasses: [] }, { correlationId, schoolId }),
+  // AI seat: a file's text (Workers AI toMarkdown), for a brief sent as a file.
+  fileToText: (env: Env, file: { name: string; mime: string; bytes: ArrayBuffer }, correlationId: string, schoolId: string): Promise<string> =>
+    toText(env.AI as never, file, { correlationId, schoolId, sink: d1RunSink(db(env.DB)) }),
 
   // AI seat: document -> proposal payload for ParseDocument.
   extract: async (_env: Env, _doc: { schoolId: string; documentId: string }): Promise<{ intent: string; payload: unknown; ambiguities: unknown[]; summary: string }> => {
