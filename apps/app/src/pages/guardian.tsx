@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO, api, mockWrite, useMutation } from "../lib/api";
@@ -7,6 +7,7 @@ import { MISSING } from "../lib/remote";
 
 import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
 import type { WorkState } from "../mocks/types";
+import type { TranslationsRes } from "../../worker/api/types";
 
 
 
@@ -36,6 +37,21 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
     // Remembered per parent in users.locale; until the server accepts it, this device keeps the choice.
     if (!DEMO) setDeviceOnly(!(await api("/api/me", { method: "PATCH", body: { locale: l } }).then(() => true, () => false)));
   };
+  // Assignment titles come from Backend's cached translations, by reference; English shows until they arrive.
+  const ids = view === "children" ? [...new Set(s.workItems.filter((w) => g.childIds.includes(w.studentId)).map((w) => w.assignmentId))] : [];
+  const idKey = ids.join(",");
+  const [titles, setTitles] = useState<TranslationsRes>({});
+  useEffect(() => {
+    setTitles({});
+    if (DEMO || lang === "en" || !ids.length) return;
+    let live = true;
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50)); // the API takes 50 refs a call
+    void Promise.all(chunks.map((c) => api<TranslationsRes>("/api/translations", { method: "POST", body: { locale: lang, refs: c.map((id) => ({ kind: "assignment", id })) } })))
+      .then((rs) => { if (live) setTitles(Object.assign({}, ...rs)); }, () => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang, idKey]);
   const translate = (
     <label className="inline-flex items-center gap-2 text-sm font-semibold">
       Translate
@@ -46,7 +62,7 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
   );
   const note = lang !== "en" && (
     <p className="mb-4 text-sm text-ink-2">
-      Status words and dates are translated. Assignment titles and teacher notes stay in English until translation for them is switched on.
+      Status words, dates and assignment titles are translated. Teacher notes stay in English.
       {deviceOnly && " Your choice is saved on this device for now."}
     </p>
   );
@@ -93,7 +109,7 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
               <ul className="mt-4 divide-y divide-rule">
                 {items.map(({ w, a }) => (
                   <li key={w.id} className="py-2.5">
-                    <p className="font-semibold">{a.subject}: {a.title}</p>
+                    <p className="font-semibold">{a.subject}: <span lang={titles[`assignment:${a.id}`] ? lang : undefined}>{titles[`assignment:${a.id}`] ?? a.title}</span></p>
                     <p className={cx("text-sm", w.state === "blocked" || w.state === "revision_requested" ? "text-pen" : "text-ink-2")}>{t(lang, w.state)} · {dueInWords(lang, a.dueAt, w.state === "completed" || w.state === "submitted")}</p>
                   </li>
                 ))}
