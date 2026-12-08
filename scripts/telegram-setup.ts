@@ -39,6 +39,7 @@ await call("setWebhook", {
 const cmd = (command: string, description: string) => ({ command, description });
 const scopes: [object, ReturnType<typeof cmd>[]][] = [
   [{ type: "all_private_chats" }, [
+    cmd("menu", "Show your Hallpass actions"),
     cmd("mywork", "What's due and what your teacher said"), cmd("stuck", "Tell your teacher you're stuck"), cmd("submit", "Hand in work"),
     cmd("status", "Class progress (teachers)"), cmd("here", "Check in to a room (teachers)"), cmd("cover", "Report an absence (teachers)"),
     cmd("digest", "This week for your child (parents)"), cmd("quiet", "Pause messages for a while (parents)"), cmd("start", "Link your account"),

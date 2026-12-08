@@ -255,3 +255,11 @@ export const lessons = sqliteTable("lessons", {
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("lessons_slot_date").on(t.slotId, t.date), index("lessons_class_date").on(t.schoolId, t.classId, t.date)]);
 
+// A document's text, extracted once (plan decision 7); a school's documents are unique by sha256, so this is once
+// per file. The markdown lives in R2; sections lets callers send only the parts they need to a model.
+export const documentExtracts = sqliteTable("document_extracts", {
+  documentId: text("document_id").primaryKey(), schoolId: schoolId(), sha256: text("sha256").notNull(),
+  markdownKey: text("markdown_key").notNull(), sections: text("sections", { mode: "json" }).$type<{ id: number; heading: string; chars: number }[]>().notNull(),
+  extractorVersion: text("extractor_version").notNull(), createdAt: createdAt(),
+}, (t) => [index("doc_extracts_sha").on(t.schoolId, t.sha256)]);
+

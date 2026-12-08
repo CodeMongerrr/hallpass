@@ -304,6 +304,17 @@ export type AssignmentInsight = {
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
 
+// ---------- documents and extracts ----------
+// POST /api/classes/:id/documents  multipart: file (pdf, image; max 20 MB), type "assignment_brief" -> Document
+//   teacher of the class or admin. The same file twice is one document.
+export type Document = { id: string; sha256: string; mime: string; bytes: number; type: string; createdAt: string };
+// POST /api/documents/:id/extract -> DocumentExtract   extracted once per file, then served from the cache.
+//   Teacher of the owning class, the uploader, or admin.
+export type ExtractSection = { id: number; heading: string; chars: number };
+export type DocumentExtract = { documentId: string; sha256: string; extractorVersion: string; cached: boolean; sections: ExtractSection[] };
+// GET /api/documents/:id/extract?sections=0,2 -> { sections: { id, heading, text }[] }  only the chosen sections
+export type ExtractSectionsRes = { sections: { id: number; heading: string; text: string }[] };
+
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =
   | { type: "work.changed"; workItemId: string; assignmentId: string; classId: string; state: WorkState }

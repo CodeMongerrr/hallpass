@@ -23,7 +23,7 @@ describe("runTick", () => {
   it("runs the reconciler and doubt replies every minute and the rest on quarter hours", async () => {
     const h = makeEnv(); seed(h.sql);
     expect(await tick.runTick(h.env, T(10, 7), false)).toEqual(["reconcile", "doubt_replies"]);
-    expect(await tick.runTick(h.env, T(10, 15), true)).toEqual(["reconcile", "doubt_replies", "reminders", "briefing", "checkins", "discord_roles", "idempotency_purge"]);
+    expect(await tick.runTick(h.env, T(10, 15), true)).toEqual(["reconcile", "doubt_replies", "reminders", "briefing", "checkins", "discord_roles", "idempotency_purge", "insights"]);
   });
   it("one failing job doesn't stop the others or throw", async () => {
     const h = makeEnv(); seed(h.sql);
