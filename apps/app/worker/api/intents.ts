@@ -7,7 +7,8 @@ import { normName, repo, type Repo } from "./repo";
 import type { Whereabouts } from "./types";
 
 type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
-export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply };
+// topicAssignmentId: the assignment whose forum topic or thread the message came from, set by the channel layer.
+export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply; topicAssignmentId?: string };
 type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
 
 const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
@@ -16,7 +17,8 @@ const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", fr
 async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult) {
   const open = await r.myOpenWork();
   const ref = ir.entities.assignmentRef;
-  let hits = ref ? open.filter((w) => w.assignmentId === ref || normName(w.title).includes(normName(ref))) : open;
+  const byRef = ref ?? ctx.topicAssignmentId;
+  let hits = byRef ? open.filter((w) => w.assignmentId === byRef || normName(w.title).includes(normName(byRef))) : open;
   if (!ref && ctx.envelope.chat.topicId) {
     const inTopic = open.filter((w) => w.topic === ctx.envelope.chat.topicId);
     if (inTopic.length) hits = inTopic;
@@ -48,7 +50,8 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
   },
   blocked_help: async (r, ctx, ir) => {
     const w = await pickWork(r, ctx, ir);
-    if (w) { await r.transitionWork(w.id, "stuck", text(ctx, ir)); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
+    // A doubt is the one record of being stuck: the teacher's inbox, the student's home and chat all read it.
+    if (w) { await r.createDoubt({ assignmentId: w.assignmentId, body: text(ctx, ir) || "I'm stuck." }, "chat"); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
   },
   submission: async (r, ctx, ir) => {
     const w = await pickWork(r, ctx, ir);

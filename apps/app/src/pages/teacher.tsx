@@ -5,7 +5,11 @@ import { ApiProblem, DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
 import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
-import { ago } from "../lib/tracker";
+import { ago, schoolDate } from "../lib/tracker";
+import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
+import { DoubtList } from "./doubts";
+import { UnderstandingPanel } from "./understanding";
+import { LessonCompletion } from "./lessons";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -29,7 +33,7 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 }
 
 /** One assignment's board: who is where, live. Reached from Academic work or a class. */
-export function TeacherAssignment() {
+export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" }) {
   const s = useStore();
   const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
@@ -47,7 +51,10 @@ export function TeacherAssignment() {
       <p className="mb-2"><Link to="/teacher/work" className="inline-flex items-center text-sm underline">← Academic work</Link></p>
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
-      {!a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
+      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
+      {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
+      {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);
@@ -418,9 +425,16 @@ export function TeacherOverview() {
         </Link>
       )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile to="/teacher/inbox" label="Students stuck" value={stuck} alert={stuck > 0} hint={stuck ? "they told you what" : "nobody right now"} />
+        {(() => {
+          const open = s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length;
+          return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${open} doubts · ${stuck} stuck`} />;
+        })()}
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
-        <Tile to="/teacher/classes" label="Classes" value={myClasses(s).length} hint={`${list.length} live assignments`} />
+        {(() => {
+          const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
+          const notTaken = myClasses(s).filter((c) => !s.attendance.some((r) => r.classId === c.id && r.date === date));
+          return <Tile to={notTaken[0] ? `/teacher/classes/${notTaken[0].id}` : "/teacher/classes"} label="Attendance not taken" value={notTaken.length} alert={notTaken.length > 0} hint={notTaken.map((c) => c.name).join(", ") || "all classes done today"} />;
+        })()}
         <Tile to="/tracker" label="Where is everyone" value={<span aria-hidden>→</span>} hint="staff map and cover" />
       </div>
       <Card className="mt-6 p-5">
@@ -436,6 +450,7 @@ export function TeacherOverview() {
           </ol>
         )}
       </Card>
+      <div className="mt-6"><LessonCompletion /></div>
       <Drawer open={briefing} onClose={() => setBriefing(false)} title="Morning briefing"><BriefingPreview /></Drawer>
     </>
   );
@@ -469,7 +484,7 @@ export function TeacherClasses() {
 }
 
 /** A class: its roster (attendance lands here next) and its work in progress. */
-export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
+export function TeacherClass({ tab }: { tab: "roster" | "history" | "progress" }) {
   const s = useStore();
   const { classId = "" } = useParams();
   const c = myClasses(s).find((x) => x.id === classId);
@@ -480,25 +495,10 @@ export function TeacherClass({ tab }: { tab: "roster" | "progress" }) {
     <>
       <p className="mb-2"><Link to="/teacher/classes" className="inline-flex items-center text-sm underline">← Classes</Link></p>
       <PageHeader kicker={c.grade} title={c.name} />
-      <Tabs items={[[`/teacher/classes/${classId}`, "Roster"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
-      {tab === "roster" ? (
-        students.length === 0 ? <Empty title="No students on the roster yet" /> : (
-          <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
-            {students.map((st) => {
-              const w = s.workItems.filter((x) => x.studentId === st.id && live.some((a) => a.id === x.assignmentId));
-              const stuck = w.filter((x) => x.state === "blocked").length;
-              return (
-                <li key={st.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                  <span className="font-semibold">{st.name}{!st.linked && <span className="ml-2 text-xs font-normal text-pen">not on Telegram</span>}</span>
-                  <span className="text-sm text-ink-2">{w.filter((x) => x.state === "completed").length}/{w.length} done{stuck ? <> · <span className="font-semibold text-pen">{stuck} stuck</span></> : ""}</span>
-                </li>
-              );
-            })}
-          </ul>
-        )
-      ) : (
-        live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />
-      )}
+      <Tabs items={[[`/teacher/classes/${classId}`, "Roster and attendance"], [`/teacher/classes/${classId}/history`, "Attendance history"], [`/teacher/classes/${classId}/progress`, "Progress"]]} />
+      {tab === "history" ? <ClassAttendanceHistory classId={classId} />
+        : tab === "roster" ? <ClassAttendance classId={classId} />
+        : live.length === 0 ? <Empty title="No live assignments" /> : <AssignmentList s={s} list={live} />}
     </>
   );
 }
@@ -550,11 +550,15 @@ export function TeacherWork() {
 /** Students who said they're stuck, newest first. Doubts join this list when that API lands. */
 export function TeacherInbox() {
   const s = useStore();
+  const classIds = new Set(myClasses(s).map((c) => c.id));
   const workIds = new Set(mine(s).map((a) => a.id));
   const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return (
     <>
       <PageHeader title="Inbox" />
+      <h2 className="mb-3 text-xl font-black">Doubts</h2>
+      <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" />
+      <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">
           {stuck.map((w) => {

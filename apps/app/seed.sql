@@ -161,3 +161,11 @@ INSERT OR IGNORE INTO attendance (id, school_id, subject_kind, subject_id, class
     CASE WHEN s = 'stu_aarav' AND k IN (1, 2, 3, 6, 8) THEN 'absent' WHEN s = 'stu_kabir' AND k = 4 THEN 'late' ELSE 'present' END,
     NULL, t, 'web', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000
   FROM days, kids;
+
+-- One blocked doubt: Aarav is stuck on the fractions worksheet, and his work item waits on it.
+INSERT OR IGNORE INTO doubts (id, school_id, class_id, student_id, assignment_id, question_ref, state, created_at, updated_at) VALUES
+  ('dbt_aarav_fr', 'sch_demo', 'cls_7b', 'stu_aarav', 'asg_fractions', 'Q3', 'open', CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT OR IGNORE INTO doubt_messages (id, school_id, doubt_id, author_id, body, internal, created_at) VALUES
+  ('dm_aarav_fr_1', 'sch_demo', 'dbt_aarav_fr', 'usr_aarav', 'I don''t know how to find a common denominator for Q3.', 0, CAST(strftime('%s','now') AS INTEGER) * 1000);
+UPDATE work_items SET blocked_doubt_id = 'dbt_aarav_fr' WHERE id = 'wi_aarav_fr' AND state = 'blocked';
+

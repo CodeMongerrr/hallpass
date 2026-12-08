@@ -39,6 +39,12 @@ describe("demo story", () => {
     expect(concerns).toEqual([expect.objectContaining({ subjectId: "stu_aarav", reasons: ["low_percent", "absent_streak"], percent: 50, streak: 3 })]);
     expect(await (await as("usr_das")).attendanceConcerns({ kind: "student", classId: "cls_8a" })).toEqual([]);
   });
+
+  it("has one blocked doubt that the teacher sees and the work item waits on", async () => {
+    const inbox = await (await as("usr_rao")).listDoubts({ classId: "cls_7b", state: "open" });
+    expect(inbox).toEqual([expect.objectContaining({ id: "dbt_aarav_fr", studentName: "Aarav Shah", assignmentTitle: "Fractions worksheet", studentUserId: "usr_aarav" })]);
+    expect((await db.query.workItems.findFirst({ where: eq(t.workItems.id, "wi_aarav_fr") }))).toMatchObject({ state: "blocked", blockedDoubtId: "dbt_aarav_fr" });
+  });
 });
 
 describe("demo reset", () => {

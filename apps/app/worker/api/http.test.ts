@@ -96,11 +96,12 @@ describe("Idempotency-Key", SLOW, () => {
       form.set("text", "my answers");
       return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": "sub-key-0001", "content-length": "200" }, body: form });
     };
+    // Bodies go into the failure messages: this test has failed rarely under full-suite load, cause not yet seen.
     const first = await send();
-    expect(first.status).toBe(201);
+    expect(first.status, await first.clone().text()).toBe(201);
     const again = await send();
-    expect(again.status).toBe(201);
-    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    expect(again.status, await again.clone().text()).toBe(201);
+    expect(again.headers.get("idempotent-replayed"), `${again.status} ${await again.clone().text()}`).toBe("true");
     expect(await again.json()).toEqual(await first.json());
     expect(await env.d1.prepare("SELECT count(*) AS n FROM submissions WHERE work_item_id = 'wi_riya_fr'").first()).toEqual({ n: 1 });
   });
