@@ -116,26 +116,29 @@ export function testPapers(db: DB, actor: Actor, ctx: Ctx) {
       const q = res.questions[0];
       if (!q) return { paper: view(p), added: 0, withheld: res.withheld, modelAvailable: res.source === "model" };
       const next = [...have];
-      next[i] = { ...toPaper(q, new Map(sections.map((s) => [s.ref, s.heading]))), id: old.id, marks: old.marks };
+      next[i] = { ...toPaper(q, new Map(sections.map((s) => [s.ref, s.heading]))), id: old.id, marks: old.marks, flags: q.flags.filter((f) => f !== "marks_adjusted") }; // the teacher's marks stand
       return { paper: await save(p, version, { questions: next }, "test_paper.draft", { redraft: 1, source: res.source }), added: 1, withheld: res.withheld, modelAvailable: true };
     },
     // Publish: the teacher's approval. Refused while anything in paperProblems stands; the paper is fixed afterwards.
     async publish(id: string, r: T.PublishTestPaperReq, pub: Publisher): Promise<T.TestPaper> {
       const p = await get(id, "test_paper.publish");
-      if (p.state === "published") return view(p); // the same request again: already done
-      if (r.version !== p.version) throw new ConflictError("the paper changed since you opened it, reload");
-      const problems = paperProblems(p.questions as PaperQuestion[], p.totalMarks);
-      if (problems.length) throw new ValidationError("fix the paper before publishing", { problems: problems.map((x) => x.problem) });
       const asgId = `asg_test_${p.id}`;
+      if (p.state === "draft") {
+        if (r.version !== p.version) throw new ConflictError("the paper changed since you opened it, reload");
+        const problems = paperProblems(p.questions as PaperQuestion[], p.totalMarks);
+        if (problems.length) throw new ValidationError("fix the paper before publishing", { problems: problems.map((x) => x.problem) });
+        // Lock the paper first, as a brief does: no edit can land between what students get and what is recorded.
+        const res = await db.batch([
+          db.update(t.testPapers).set({ state: "published", assignmentId: asgId, updatedAt: now() }).where(and(eq(t.testPapers.id, p.id), eq(t.testPapers.version, p.version), eq(t.testPapers.state, "draft"))),
+          audit("test_paper.publish", p.id, "ok", { version: p.version, questions: (p.questions as unknown[]).length, targets: r.targets?.length ?? 0 }),
+        ] as unknown as Batch);
+        if (!changed(res[0])) throw new ConflictError("the paper changed since you opened it, reload");
+      }
+      // Fixed from here on, so running these again (a retry after a failure) finishes the same publish.
       let a = await pub.createAssignment({ classId: p.classId, title: p.title, subject: p.subject ?? undefined, dueAt: r.dueAt, targets: r.targets, audienceHash: r.audienceHash,
         instructions: studentPaper({ title: p.title, durationMin: p.durationMin, totalMarks: p.totalMarks, questions: p.questions as PaperQuestion[] }) }, asgId);
       if (a.state === "draft") a = await pub.transitionAssignment(asgId, "submit");
       if (a.state === "pending_approval") a = await pub.transitionAssignment(asgId, "approve");
-      const res = await db.batch([
-        db.update(t.testPapers).set({ state: "published", assignmentId: asgId, updatedAt: now() }).where(and(eq(t.testPapers.id, p.id), eq(t.testPapers.version, p.version), eq(t.testPapers.state, "draft"))),
-        audit("test_paper.publish", p.id, "ok", { version: p.version, questions: (p.questions as unknown[]).length, targets: r.targets?.length ?? 0 }),
-      ] as unknown as Batch);
-      if (!changed(res[0])) throw new ConflictError("the paper changed since you opened it, reload");
       return view({ ...p, state: "published", assignmentId: asgId });
     },
   };

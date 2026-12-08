@@ -125,10 +125,18 @@ export function TestEditor() {
   const problems = useMemo(() => (p ? paperProblems(p.questions, p.totalMarks) : []), [p]);
   const adopt = (x: T.TestPaper) => { setSaved(x); setP(x); };
   const save = useMutation(async (key: string) => adopt(await papers.save(key, p!)));
-  const redraft = useMutation(async (key: string, qid: string) => adopt((await papers.redraft(key, saved!, qid)).paper));
+  const [busyDraft, setBusyDraft] = useState(false);
+  const [redraftNote, setRedraftNote] = useState("");
+  const redraft = useMutation(async (key: string, qid: string) => {
+    setRedraftNote("");
+    const r = await papers.redraft(key, saved!, qid);
+    adopt(r.paper);
+    if (!r.added) setRedraftNote(r.modelAvailable ? "No new version came back for that question; it's unchanged. Edit it by hand or try again." : "Drafting isn't available right now; the question is unchanged.");
+  });
   if (err) return <><WorkTabs /><ProblemNotice problem={err} onRetry={() => void load()} /></>;
   if (!p || !saved) return <><WorkTabs /><p role="status" className="text-ink-2">Opening the test…</p></>;
-  const locked = p.state === "published";
+  // while a save or draft is on its way back, the editor waits: its reply replaces the working copy
+  const locked = p.state === "published" || save.pending || redraft.pending || busyDraft;
   const set = (patch: Partial<T.TestPaper>) => setP({ ...p, ...patch });
   const setQ = (i: number, patch: Partial<PaperQuestion>) => set({ questions: p.questions.map((q, k) => (k === i ? { ...q, ...patch } : q)) });
   const move = (i: number, d: -1 | 1) => { const qs = [...p.questions]; const [q] = qs.splice(i, 1); qs.splice(i + d, 0, q!); set({ questions: qs }); };
@@ -164,13 +172,14 @@ export function TestEditor() {
                   onRedraft={q.source && !dirty ? () => void redraft.run(q.id) : undefined} redrafting={redraft.pending && redraft.pendingArgs?.[0] === q.id} /></li>
               ))}</ol>
               {redraft.error && <ProblemNotice compact problem={redraft.error} />}
+              {redraftNote && <p role="status" className="text-sm">{redraftNote}</p>}
               {!locked && (
                 <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold">Add a question:</span>
                   {(Object.keys(TYPES) as PaperQuestionType[]).map((t) => <Button key={t} type="button" tone="ghost" onClick={() => set({ questions: [...p.questions, blank(t)] })}>{TYPES[t]}</Button>)}</div>
               )}
             </>
           )}
-          {!locked && (
+          {saved.state === "draft" && (
             <div className="sticky bottom-20 flex flex-wrap items-center gap-2 rounded-lg border-2 border-ink bg-white p-3 lg:bottom-4">
               <Button tone="bus" disabled={!dirty || save.pending} onClick={() => void save.run()}>{save.pending ? "Saving…" : dirty ? "Save changes" : "Saved"}</Button>
               {dirty && <Button tone="ghost" type="button" onClick={() => setP(saved)}>Undo changes</Button>}
@@ -179,9 +188,9 @@ export function TestEditor() {
           )}
         </div>
         <div className="space-y-4">
-          {!locked && <DraftPanel paper={saved} dirty={dirty} onDrafted={adopt} />}
+          {saved.state === "draft" && <DraftPanel paper={saved} dirty={dirty} onDrafted={adopt} onBusy={setBusyDraft} />}
           <PublishPanel paper={saved} dirty={dirty} problems={problems.map((x) => x.problem)} onPublished={adopt} />
-          {locked && <Card className="p-5"><p>Published. Students see the paper as the assignment; the answers stay with you. <Link className="underline" to={`/teacher/work/${saved.assignmentId}`}>Open the assignment</Link></p></Card>}
+          {saved.state === "published" && <Card className="p-5"><p>Published. Students see the paper as the assignment; the answers stay with you. <Link className="underline" to={`/teacher/work/${saved.assignmentId}`}>Open the assignment</Link></p></Card>}
         </div>
       </div>
     </>
@@ -228,7 +237,7 @@ function QuestionCard({ q, n, last, locked, problems, onChange, onMove, onDelete
   );
 }
 
-function DraftPanel({ paper, dirty, onDrafted }: { paper: T.TestPaper; dirty: boolean; onDrafted: (p: T.TestPaper) => void }) {
+function DraftPanel({ paper, dirty, onDrafted, onBusy }: { paper: T.TestPaper; dirty: boolean; onDrafted: (p: T.TestPaper) => void; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [doc, setDoc] = useState<{ documentId: string; sections: T.ExtractSection[] } | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
@@ -236,7 +245,8 @@ function DraftPanel({ paper, dirty, onDrafted }: { paper: T.TestPaper; dirty: bo
   const [note, setNote] = useState("");
   const read = useMutation(async (key: string) => { const x = await papers.upload(key, paper.classId, file!); setDoc({ documentId: x.documentId, sections: x.sections }); setChosen(x.sections.map((sx) => sx.id).slice(0, 8)); });
   const draft = useMutation(async (key: string) => {
-    const r = await papers.draft(key, paper, { documentId: doc!.documentId, sectionIds: chosen, mix });
+    onBusy(true);
+    const r = await papers.draft(key, paper, { documentId: doc!.documentId, sectionIds: chosen, mix }).finally(() => onBusy(false));
     onDrafted(r.paper);
     setNote(!r.modelAvailable ? "Drafting isn't available right now. Your paper is unchanged; add questions by hand." : `Added ${r.added} question${r.added === 1 ? "" : "s"} at the end.${r.withheld ? ` ${r.withheld} section${r.withheld === 1 ? " was" : "s were"} left out because it reads like an instruction to the system.` : ""}`);
   });

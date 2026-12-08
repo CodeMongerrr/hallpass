@@ -570,7 +570,7 @@ api.post("/tests/:id/questions/:qid/redraft", async (c) => {
 });
 api.post("/tests/:id/publish", async (c) => {
   const target = z.object({ kind: z.enum(["class", "group", "student"]), id });
-  const r = await body(c, z.object({ version: z.number().int(), dueAt: z.string().max(40), targets: z.array(target).max(200).optional(), audienceHash: z.string().max(128).optional() }));
+  const r = await body(c, z.object({ version: z.number().int(), dueAt: z.string().datetime({ offset: true }), targets: z.array(target).max(200).optional(), audienceHash: z.string().max(128).optional() }));
   return c.json(await papers(c).publish(param(c, "id"), r, c.var.repo));
 });
 

@@ -89,5 +89,8 @@ describe("test papers (#82)", () => {
     expect(a!.instructions).toMatch(/1\. What do plants make .* \(2 marks\)\n {3}a\) Glucose/);
     for (const secret of ["Chlorophyll", "Products of photosynthesis", "Plants make glucose from carbon dioxide and water", "Answer"]) expect(a!.instructions).not.toContain(secret);
     await expect(papers(actors.teacher).update(paperId, { version: done.version, title: "x", durationMin: 40, totalMarks: 3, questions: [] })).rejects.toBeInstanceOf(ConflictError);
+    // publishing again (a retry) finishes the same assignment rather than making another
+    expect((await papers(actors.teacher).publish(paperId, { version: 0, dueAt: "2027-01-20T10:00:00+05:30" }, repoOf(actors.teacher))).assignmentId).toBe(done.assignmentId);
+    expect(await db.$count(t.assignments, eq(t.assignments.id, done.assignmentId!))).toBe(1);
   });
 });

@@ -42,7 +42,7 @@ export function studentPaper(p: { title: string; durationMin: number; totalMarks
   const lines = [`${p.title}`, `Time: ${p.durationMin} minutes · Total: ${p.totalMarks} marks`, ""];
   p.questions.forEach((q, i) => {
     lines.push(`${i + 1}. ${q.prompt.trim()} (${q.marks} mark${q.marks === 1 ? "" : "s"})`);
-    if (q.type === "mcq") (q.options ?? []).forEach((o, k) => lines.push(`   ${String.fromCharCode(97 + k)}) ${o.trim()}`));
+    if (q.type === "mcq") (q.options ?? []).map((o) => o.trim()).filter(Boolean).forEach((o, k) => lines.push(`   ${String.fromCharCode(97 + k)}) ${o}`)); // the options paperProblems counted
     if (q.type === "true_false") lines.push("   True / False");
     lines.push("");
   });

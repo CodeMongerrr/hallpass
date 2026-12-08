@@ -105,6 +105,7 @@ export async function draftQuestions(
   for (const q of out.questions) {
     if (left[q.type] <= 0 || avoid.has(squash(q.prompt)) || !q.prompt.trim()) continue; // the mix asked for, no repeats
     left[q.type]--;
+    avoid.add(squash(q.prompt)); // the same prompt twice in one reply is one question
     const marks = input.marksEach?.[q.type] ?? q.marks;
     const { ref, quote, ...rest } = q;
     questions.push(checkQuestion({ ...rest, prompt: q.prompt.trim(), tests: q.tests.trim(), marks }, byLabel.get(ref.trim().toUpperCase()), quote));
