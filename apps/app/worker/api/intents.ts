@@ -62,14 +62,15 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     if (!ref && ctx.envelope.location) {
       const res = await r.checkin({ status: "on_duty" }, "telegram_location");
       if (!("ignored" in res)) return ctx.reply("Checked in on campus.");
+      if (res.ignored === "outside_duty_hours") return ctx.reply("Tracking is off outside duty hours, so I didn't record that.");
       // Told once; later location shares are dropped quietly.
       if (res.firstTime) await ctx.reply("I didn't use your location: location sharing is off for you. Turn it on in Hallpass on the web, or check in by room with /here Lab 2.", { dm: true });
       return;
     }
     const room = ref ? (await r.listRooms()).find((x) => normName(x.name) === normName(ref)) : undefined;
     if (!room) return ctx.reply(ref ? `I don't know a room called "${ref}".` : "Which room? e.g. /here Lab 2");
-    await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");
-    await ctx.reply(`Checked in at ${room.name}.`);
+    const res = await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");
+    await ctx.reply("ignored" in res ? "Tracking is off outside duty hours, so I didn't record that." : `Checked in at ${room.name}.`);
   },
   where_is_teacher: async (r, ctx, ir) => {
     const ref = ir.entities.teacherRef;

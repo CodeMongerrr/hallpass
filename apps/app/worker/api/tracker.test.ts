@@ -201,8 +201,19 @@ describe("tracker through the repo", () => {
   it("tells a teacher about location sharing once even when updates race, and caps history windows", async () => {
     const r = as(db, { ...actors.teacher, userId: "tA3", classIds: ["c8a"] });
     const results = await Promise.all([1, 2, 3].map(() => r.checkin({ status: "on_duty" }, "telegram_location")));
-    expect(results.filter((x) => "ignored" in x && x.firstTime)).toHaveLength(1);
+    expect(results.filter((x) => "firstTime" in x && x.firstTime)).toHaveLength(1);
     expect((await db.select().from(t.auditEvents).where(and(eq(t.auditEvents.action, "tracker.location_ignored"), eq(t.auditEvents.actorId, "tA3")))).length).toBe(1);
     await expect(as(db, actors.admin).checkinHistory("tA", new Date("2026-10-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"))).rejects.toThrow(/31_days/);
+  });
+
+  it("stores no check-in outside duty hours, and a malformed policy falls back to the defaults", async () => {
+    const before = (await db.select().from(t.teacherCheckins)).length;
+    const r = as(db, actors.teacher, { now: () => at("19:00", "2026-12-08") });
+    expect(await r.checkin({ status: "free" })).toEqual({ ignored: "outside_duty_hours" });
+    expect((await db.select().from(t.teacherCheckins)).length).toBe(before);
+    await db.insert(t.policies).values({ id: "pol_A_bad", schoolId: "A", version: 9, ladder: [], channels: [], approvals: [], dutyStart: "9:30", dutyEnd: "25:00" });
+    expect((await as(db, actors.admin).whereabouts(at("10:00")))[0]!.status).not.toBe("tracking_off");
+    expect((await as(db, actors.admin).whereabouts(at("16:00")))[0]!.status).toBe("tracking_off");
+    await db.delete(t.policies).where(eq(t.policies.id, "pol_A_bad"));
   });
 });

@@ -20,7 +20,10 @@ export type RepoCtx = {
 
 export const uid = () => crypto.randomUUID();
 // Same defaults as the policies columns, for a school with no policy row yet.
-const dutyHours = (p?: { dutyStart: string; dutyEnd: string }) => ({ dutyStart: p?.dutyStart ?? "07:30", dutyEnd: p?.dutyEnd ?? "15:30" });
+// A malformed or inverted policy ("9:30", "25:00", start after end) falls back to the defaults instead of failing open.
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const dutyHours = (p?: { dutyStart: string; dutyEnd: string }) =>
+  p && HHMM.test(p.dutyStart) && HHMM.test(p.dutyEnd) && p.dutyStart < p.dutyEnd ? { dutyStart: p.dutyStart, dutyEnd: p.dutyEnd } : { dutyStart: "07:30", dutyEnd: "15:30" };
 export const sha256Hex = async (data: ArrayBuffer | Uint8Array | string) => {
   const buf = typeof data === "string" ? new TextEncoder().encode(data) : data;
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf as BufferSource))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -778,7 +781,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
 
     // ===== check-ins and whereabouts =====
     // Live location counts only for teachers who opted in; otherwise it is dropped and audited as skipped.
-    async checkin(r: T.CheckinReq, source: "telegram_text" | "telegram_location" | "web" = "web"): Promise<{ id: string; at: string; expiresAt: string } | { ignored: "location_not_opted_in"; firstTime: boolean }> {
+    async checkin(r: T.CheckinReq, source: "telegram_text" | "telegram_location" | "web" = "web"): Promise<{ id: string; at: string; expiresAt: string } | { ignored: "location_not_opted_in"; firstTime: boolean } | { ignored: "outside_duty_hours" }> {
       await guard("tracker.checkin", {});
       if (actor.role !== "teacher") throw new ForbiddenError("role_lacks_action");
       if (source === "telegram_location") {
@@ -792,9 +795,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       }
       if (r.roomId) await getRoom(r.roomId, "tracker.checkin");
       const at = now();
+      if (!(await onDuty(at)).on) return { ignored: "outside_duty_hours" }; // nothing is stored outside duty hours
       const c = { id: uid(), schoolId: S, teacherId: actor.userId, roomId: r.roomId ?? null, status: r.status, source, at, expiresAt: new Date(at.getTime() + CHECKIN_TTL_MS) };
       await batch(db, [db.insert(t.teacherCheckins).values(c), audit("tracker.checkin", "room", c.roomId, "ok", { status: r.status, source })]);
-      if ((await onDuty(at)).on) live({ type: "tracker.checkin", teacherId: actor.userId, roomId: c.roomId, status: c.status });
+      live({ type: "tracker.checkin", teacherId: actor.userId, roomId: c.roomId, status: c.status });
       return { id: c.id, at: at.toISOString(), expiresAt: c.expiresAt.toISOString() };
     },
     async setLocationOptIn(optIn: boolean) {
