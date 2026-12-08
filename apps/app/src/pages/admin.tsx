@@ -4,6 +4,7 @@ import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, mockWrite, newKey, useMutation } from "../lib/api";
 import { MISSING, remote } from "../lib/remote";
 import { SettingsTabs } from "./channels";
+import { HealthPanel } from "./ops-health";
 import { ReminderRunPanel } from "./reminders";
 
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
@@ -149,6 +150,8 @@ function FailedDeliveries() {
           <li key={deadKey(d)} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="min-w-0 flex-1">
               <p className="font-semibold">{plainError(d.error)}</p>
+              {d.workflow && <p className="text-sm">{d.workflow} · {d.audience}</p>}
+              {d.retry && <p className={cx("text-sm", d.retry.ok ? "text-ink-2" : "text-pen")}>{d.retry.ok ? "Retry: " : "Can't retry: "}{d.retry.note}</p>}
               <details className="text-sm text-ink-2"><summary className="tight inline-flex min-h-11 cursor-pointer items-center">What the platform said</summary><code className="font-mono break-all">{d.error}</code></details>
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
                 <span>{d.kind === "outbox" ? "Outgoing message" : "Incoming message"} · {d.attempts} tries · {ago(Date.parse(d.at))}</span>
@@ -156,7 +159,7 @@ function FailedDeliveries() {
                 <button type="button" className="min-h-11 px-1 underline" onClick={() => void navigator.clipboard?.writeText(d.correlationId)}>Copy id</button>
               </p>
             </div>
-            <Button tone="ghost" disabled={busy !== null} aria-label={`Retry ${d.kind === "outbox" ? "outgoing" : "incoming"} message ${d.correlationId}`} onClick={() => void retry(d)}>Retry</Button>
+            <Button tone="ghost" disabled={busy !== null || d.retry?.ok === false} aria-label={`Retry ${d.kind === "outbox" ? "outgoing" : "incoming"} message ${d.correlationId}`} onClick={() => void retry(d)}>Retry</Button>
           </li>
         ))}
       </ul>
@@ -181,6 +184,7 @@ export function AdminOperations() {
   return (
     <>
       <OpsHeader />
+      <HealthPanel />
       <FailedDeliveries />
       <ReminderRunPanel />
       <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>

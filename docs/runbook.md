@@ -27,7 +27,13 @@ D1 keeps 30 days of history on the paid plan (7 on free). A restore rewinds the 
 
 ## Messages stuck or failing
 
-- **Dead letters**: admin dashboard, or `GET /ops/dead` (admin session). `POST /ops/dead/<inbound|outbox>/<id>/retry` requeues one; it is audited as `dlq.retry`.
+- **Start at Operations → Service health** (`GET /ops/health`, admin session, one school). It reads:
+  - **What's affected**: school workflows with sends waiting over 10 minutes or failed today.
+  - **Scheduled jobs**: the Ticker's last quarter-hour run and next alarm. Delayed if over 20 minutes old or stopped. Not known if the Ticker can't be reached.
+  - **Outgoing messages**: waiting, oldest waiting, held for quiet hours, and 24 h counts (accepted by the platform, failed, dropped as no longer needed).
+  - **Provider unavailable**: 3 or more retryable provider errors (5xx, 429, network) in the last hour.
+  - **AI use today**: spend by task against its daily limit, with what still works past it. "Budget limit reached" clears at the school's midnight; nothing to do.
+- **Dead letters**: admin dashboard, or `GET /ops/dead` (admin session). Each item says its workflow, who would get it (a role, never an id) and whether a retry can work. A Discord answer older than 15 minutes, and a send the platform already accepted, are refused. `POST /ops/dead/<inbound|outbox>/<id>/retry` requeues one, once; it is audited as `dlq.retry`. A retried reminder is rechecked against current work and consent before it goes out.
 - **Nothing is moving**: the reconciler cron (every minute) re-enqueues `received`/expired `processing` inbound rows and `pending` outbox rows older than a minute. If it is not running, check `triggers.crons` and the Worker's cron logs.
 - **Telegram errors**: `pnpm tsx ../../scripts/telegram-setup.ts --info` shows `last_error_message` and the pending count.
 - **Bot blocked by a user**: outbox rows end `failed` with `403 Forbidden: bot was blocked by the user`. Not retryable; the person has to start the bot again.

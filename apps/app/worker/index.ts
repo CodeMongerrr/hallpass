@@ -12,6 +12,7 @@ import { dropLiveUser, type LiveScope } from "./live/school-live";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
 import { channelStatus, channelTest } from "./channels/status";
+import { health } from "./jobs/health";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import { MINUTE, QUARTER, runTick } from "./jobs/tick";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
@@ -157,6 +158,13 @@ app.post("/ops/channels/:channel/test", async (c) => {
   const { userId, schoolId } = await opsActor(c);
   if (!schoolId) throw new ValidationError("school_required");
   return c.json(await channelTest(c.env, schoolId, userId, c.req.param("channel"), c.get("correlationId")));
+});
+
+// Health for the admin's Operations page (jobs/health.ts): GET /ops/health -> clock, sends, impact, jobs, budgets.
+app.get("/ops/health", async (c) => {
+  const { schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  return c.json(await health(c.env, schoolId));
 });
 
 // Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
