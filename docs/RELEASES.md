@@ -17,13 +17,20 @@ Deploy by hand (until CI does it):
 
 ```bash
 cd apps/app
-pnpm wrangler d1 migrations apply hallpass-staging --remote --env staging   # always before the deploy
-CLOUDFLARE_ENV=staging pnpm vite build && pnpm wrangler deploy
-# Staging only, after a schema reset: load the demo school, then rotate its passwords (see below)
-pnpm wrangler d1 execute hallpass-staging --remote --env staging --file=./seed.sql
+pnpm deploy:staging      # tests, typecheck, remote migrations, build, deploy
+pnpm deploy:production   # same, and refuses unless the tree is clean and HEAD is a v* tag
 ```
 
-Replace `staging` with `production` for a release; production never gets the seed.
+Both scripts apply migrations before the deploy. There is no bare `deploy` script on purpose: the top-level
+Wrangler config is for local dev only.
+
+Rollback: `pnpm wrangler rollback --env <env>` returns the Worker to its previous version. Migrations do not
+roll back, so a release with a schema change must keep the previous code working on the new schema, or ship a
+forward fix. D1 Time Travel can restore the database to a point in time (`wrangler d1 time-travel restore`).
+
+Re-seeding staging (only after a schema reset):
+`pnpm wrangler d1 execute hallpass-staging --remote --env staging --file=./seed.sql`, then immediately
+rotate the demo passwords as described next. Production never gets the seed.
 
 Staging is public, so its demo logins do not use the seed's password. After any re-seed, set every demo
 account's password to `STAGING_DEMO_PASSWORD` from `.env.staging` (hash it with `hashPassword` from
@@ -83,4 +90,5 @@ Merging: the CTO reviews; CodeMongerrr approves and merges (squash). After merge
 
 1. All PRs for the version are merged and staging has run the scenario cleanly.
 2. Update `CHANGELOG.md` in a `cto/release-vX.Y.Z` PR.
-3. After it merges: tag `vX.Y.Z` on `main`, deploy production, apply production migrations.
+3. After it merges: tag `vX.Y.Z` on `main`, check out the tag, run `pnpm deploy:production` (migrations first,
+   then the deploy), and check `/api/health`.

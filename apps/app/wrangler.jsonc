@@ -75,7 +75,9 @@
       "ai": { "binding": "AI" },
       "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-production" }],
       "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } }],
-      "triggers": { "crons": ["* * * * *"] }
+      // No cron until the account moves to Workers Paid (Free allows 5 per account, all in use). Restore
+      // ["* * * * *"] then; an omitted key would inherit the top-level cron.
+      "triggers": { "crons": [] }
     }
   }
 }
