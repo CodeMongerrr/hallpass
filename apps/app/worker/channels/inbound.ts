@@ -64,6 +64,14 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
 // Provider errors know whether they are worth retrying (403 is not); everything else follows core's rule.
 export const retryable = (err: unknown) => (err instanceof ProviderError ? err.retryable : isRetryable(err));
 
+// Quick actions per role: the commands people use most, as one-tap buttons.
+const QUICK: Partial<Record<Role, [cmd: string, label: string][]>> = {
+  student: [["mywork", "My work"], ["stuck", "I'm stuck"], ["submit", "Submit"]],
+  teacher: [["status", "Class status"], ["here", "Check in"]],
+  guardian: [["digest", "This week"], ["quiet", "Pause messages"]],
+  admin: [["status", "School status"]],
+};
+
 type Identity = { userId: string; schoolId: string; role: Role; personaUserId?: string | null };
 type ClassChat = { schoolId: string; classId: string };
 
@@ -107,7 +115,11 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     chatId: opts?.dm ? (e.channel === "discord" ? `dm:${e.from.channelUserId}` : e.from.channelUserId) : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
     payload: ixToken ? { kind: "followup", token: ixToken, text, buttons: opts?.buttons } : { kind: "text", text, buttons: opts?.buttons },
   }).then(() => undefined); };
-  const reply: Reply = testingAs ? (text, o) => plainReply(`Testing as ${testingAs}\n${text}`, o) : plainReply;
+  const labelled: Reply = testingAs ? (text, o) => plainReply(`Testing as ${testingAs}\n${text}`, o) : plainReply;
+  // In a private chat (or a Discord private answer), a reply with no buttons of its own ends with that person's quick
+  // actions, so nobody has to remember a command. A tap is the same as typing it. Class groups stay quiet.
+  const quick = who && (e.chat.type === "private" || ixToken) ? QUICK[who.role] : undefined;
+  const reply: Reply = quick ? (text, o) => labelled(text, o?.buttons?.length ? o : { ...o, buttons: [quick.map(([cmd, label]) => ({ id: `p:menu:${cmd}`, label }))] }) : labelled;
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
   // Each message can cost a reply, a file download or a model call: cap it per person (RATE_LIMIT, 20 a minute),
@@ -130,6 +142,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   // /as and its buttons answer with their own "Testing as" line, so they use the reply without the prefix.
   if (cmd === "/as") { await onAs(env, e, args[0], meta, plainReply); return true; }
   if (e.kind === "button" && e.button?.proposalId === "persona") { await onAs(env, e, e.button.choice, meta, plainReply); return true; }
+  // A quick-action button is the command it names: from here on it is handled exactly as if it had been typed.
+  if (e.kind === "button" && e.button?.proposalId === "menu" && /^[a-z]{2,12}$/.test(e.button.choice)) { e.text = `/${e.button.choice}`; e.kind = "command"; e.button = undefined; }
   if (e.channel === "discord" && cmd === "/hallpass") { await onHallpass(env, e, who, args[0], meta, reply); return true; }
 
   if (!who) {

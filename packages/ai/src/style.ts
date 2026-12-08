@@ -36,15 +36,14 @@ export function style(original: string): Styled {
   return { text: t, changed: t !== original, keptOriginal: false };
 }
 
-// A dash joining two numbers is a range ("5–9", "10:00 - 10:40"), and so is an en dash or hyphen joining two
-// non-Latin words ("सोमवार – शुक्रवार"): kept. An em dash between words is punctuation and becomes a comma.
+// An en dash or a spaced hyphen between two values is a range ("Monday – Friday", "Jan - Mar", "9 Dec – 13 Dec",
+// "Classes I–V", "10:00 - 10:40"): kept as written. Only an em dash (or "--") is punctuation and becomes a comma,
+// unless it joins two numbers ("5—9").
 const DIGIT = /\p{Nd}/u;
-const NON_LATIN = /(?![\p{Script=Latin}])\p{L}|\p{M}/u;
 function dashes(t: string): string {
-  return t.replace(/(\S?)(\s*(?:[\u2014\u2013]|--)\s*|\s+-\s+)(?=(\S?))/gu, (m, before: string, dash: string, _x, offset: number, all: string) => {
+  return t.replace(/(\S?)(\s*(?:\u2014|--)\s*)(?=(\S?))/gu, (m, before: string, dash: string, _x, offset: number, all: string) => {
     const after = all.charAt(offset + m.length);
-    const range = DIGIT.test(before) && DIGIT.test(after) || (!dash.includes("\u2014") && NON_LATIN.test(before) && NON_LATIN.test(after));
-    return before && after && range ? before + dash : `${before}, `;
+    return before && after && DIGIT.test(before) && DIGIT.test(after) ? before + dash : `${before}, `;
   });
 }
 
