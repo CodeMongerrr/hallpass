@@ -1,0 +1,84 @@
+/* Generated from brand/tokens.json by brand/tokens.build.mjs. Edit the JSON, not this file. */
+:root {
+  --hp-yellow: #ffc41f;
+  --hp-yellow-soft: #fff1c2;
+  --hp-on-yellow: #151515;
+  --hp-ink: #151515;
+  --hp-ink-muted: #4f4a40;
+  --hp-paper: #fffdf4;
+  --hp-surface: #ffffff;
+  --hp-rule: #ddd5c2;
+  --hp-pen: #d8261b;
+  --hp-pen-soft: #fff1ee;
+  --hp-success: #17703f;
+  --hp-success-soft: #ddf2e4;
+  --hp-warning: #8a4b00;
+  --hp-warning-soft: #fff0d6;
+  --hp-info: #1d5bb8;
+  --hp-info-soft: #dfe9f8;
+  --hp-plum: #6b3fa0;
+  --hp-plum-soft: #ede4f7;
+  --hp-focus: #1d5bb8;
+  --hp-font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --hp-font-text: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --hp-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --hp-text-display: 3rem;
+  --hp-text-display-line: 1;
+  --hp-text-display-weight: 800;
+  --hp-text-display-tracking: -0.025em;
+  --hp-text-title: 1.75rem;
+  --hp-text-title-line: 1.15;
+  --hp-text-title-weight: 800;
+  --hp-text-title-tracking: -0.015em;
+  --hp-text-body: 1rem;
+  --hp-text-body-line: 1.5;
+  --hp-text-body-weight: 400;
+  --hp-text-body-tracking: 0;
+  --hp-text-small: 0.8125rem;
+  --hp-text-small-line: 1.4;
+  --hp-text-small-weight: 500;
+  --hp-text-small-tracking: 0;
+  --hp-space-1: 4px;
+  --hp-space-2: 8px;
+  --hp-space-3: 12px;
+  --hp-space-4: 16px;
+  --hp-space-6: 24px;
+  --hp-space-8: 32px;
+  --hp-space-12: 48px;
+  --hp-space-16: 64px;
+  --hp-radius-sm: 4px;
+  --hp-radius-md: 8px;
+  --hp-radius-lg: 14px;
+  --hp-radius-pill: 999px;
+  --hp-shadow-slip-sm: 2px 2px 0 0 #151515;
+  --hp-shadow-slip: 3px 3px 0 0 #151515;
+  --hp-shadow-slip-lg: 6px 6px 0 0 #151515;
+  --hp-border: 2px;
+  --hp-target-min: 44px;
+}
+
+/* Dark: opt in with data-theme="dark" (the app follows it; it does not switch on its own yet). */
+[data-theme="dark"] {
+  --hp-yellow: #ffc41f;
+  --hp-yellow-soft: #3a2f0c;
+  --hp-on-yellow: #151515;
+  --hp-ink: #fffdf4;
+  --hp-ink-muted: #c4bdac;
+  --hp-paper: #151515;
+  --hp-surface: #1f1e1b;
+  --hp-rule: #3a3731;
+  --hp-pen: #ff7466;
+  --hp-pen-soft: #3d1714;
+  --hp-success: #5fd394;
+  --hp-success-soft: #12301f;
+  --hp-warning: #ffb84d;
+  --hp-warning-soft: #3a2a0d;
+  --hp-info: #8ab6ff;
+  --hp-info-soft: #15243d;
+  --hp-plum: #c9a6f2;
+  --hp-plum-soft: #2b1f3a;
+  --hp-focus: #8ab6ff;
+  --hp-shadow-slip-sm: 2px 2px 0 0 #000;
+  --hp-shadow-slip: 3px 3px 0 0 #000;
+  --hp-shadow-slip-lg: 6px 6px 0 0 #000;
+}

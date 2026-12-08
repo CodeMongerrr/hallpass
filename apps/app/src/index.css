@@ -1,34 +1,51 @@
 @import "tailwindcss";
 
-/* Hallpass: school-bus yellow, ink, red pen for anything that needs a human. */
-@theme {
-  --color-bus: #ffc41f;
-  --color-bus-soft: #fff3c9;
-  --color-ink: #151515;
-  --color-ink-2: #4a4740;
-  --color-paper: #fbf8f1;
-  --color-rule: #d9d3c4;
-  --color-pen: #c8201a;
-  --color-pen-soft: #fde4e1;
-  --color-go: #1d7a46;
-  --color-go-soft: #dcf1e3;
-  --color-sky: #1f5fbf;
-  --color-sky-soft: #dde8f8;
-  --color-plum: #6b3fa0;
-  --color-plum-soft: #ece3f6;
+@import "../../../brand/tokens.css";
 
-  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+/* Tokens live in brand/tokens.json; `inline` makes every utility read the --hp-* variable directly.
+   Dark mode is defined in the tokens but not wired here yet: yellow surfaces still pair with text-ink. */
+@theme inline {
+  --color-bus: var(--hp-yellow);
+  --color-bus-soft: var(--hp-yellow-soft);
+  --color-on-bus: var(--hp-on-yellow);
+  --color-ink: var(--hp-ink);
+  --color-ink-2: var(--hp-ink-muted);
+  --color-paper: var(--hp-paper);
+  --color-surface: var(--hp-surface);
+  --color-rule: var(--hp-rule);
+  --color-pen: var(--hp-pen);
+  --color-pen-soft: var(--hp-pen-soft);
+  --color-go: var(--hp-success);
+  --color-go-soft: var(--hp-success-soft);
+  --color-warn: var(--hp-warning);
+  --color-warn-soft: var(--hp-warning-soft);
+  --color-sky: var(--hp-info);
+  --color-sky-soft: var(--hp-info-soft);
+  --color-plum: var(--hp-plum);
+  --color-plum-soft: var(--hp-plum-soft);
 
-  --shadow-slip: 3px 3px 0 0 #151515;
-  --shadow-slip-sm: 2px 2px 0 0 #151515;
+  --font-display: var(--hp-font-display);
+  --font-sans: var(--hp-font-text);
+  --font-mono: var(--hp-font-mono);
+
+  --text-display: var(--hp-text-display);
+  --text-display--line-height: var(--hp-text-display-line);
+  --text-title: var(--hp-text-title);
+  --text-title--line-height: var(--hp-text-title-line);
+  --text-body: var(--hp-text-body);
+  --text-body--line-height: var(--hp-text-body-line);
+  --text-small: var(--hp-text-small);
+  --text-small--line-height: var(--hp-text-small-line);
+
+  --shadow-slip-sm: var(--hp-shadow-slip-sm);
+  --shadow-slip: var(--hp-shadow-slip);
+  --shadow-slip-lg: var(--hp-shadow-slip-lg);
 }
 
 @layer base {
   html { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
   h1, h2, h3, h4 { font-family: var(--font-display); letter-spacing: -0.01em; }
-  :focus-visible { outline: 3px solid var(--color-sky); outline-offset: 2px; border-radius: 4px; }
+  :focus-visible { outline: 3px solid var(--hp-focus); outline-offset: 2px; border-radius: 4px; }
   ::selection { background: var(--color-bus); color: var(--color-ink); }
   button, [role="button"], a, input, select, textarea { min-height: 44px; }
   .tight { min-height: 0; }
@@ -42,7 +59,7 @@
 .live-ring { transform-box: fill-box; transform-origin: center; animation: pulse-ring 1.8s ease-out infinite; }
 
 /* Red-pen underline for text that needs action. */
-.pen-mark { background-image: linear-gradient(transparent 62%, #fde4e1 62%); text-decoration: underline wavy var(--color-pen) 1.5px; text-underline-offset: 4px; }
+.pen-mark { background-image: linear-gradient(transparent 62%, var(--hp-pen-soft) 62%); text-decoration: underline wavy var(--color-pen) 1.5px; text-underline-offset: 4px; }
 /* Highlighted source quote in the document review screen. */
 mark.quote { background: var(--color-bus-soft); box-shadow: inset 0 -2px 0 var(--color-bus); color: inherit; padding: 0 2px; }
 mark.quote[data-active="true"] { background: var(--color-bus); }
