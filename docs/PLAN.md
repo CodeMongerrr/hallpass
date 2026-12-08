@@ -136,6 +136,66 @@ them. Until an endpoint exists, UI mocks against those types in `apps/app/src/mo
 `apps/app/worker/api/repo.ts`, which injects `school_id` and calls `can()`. Red Team writes tests that
 try to break this.
 
+## 7a. Gateway, TLS and durability
+
+### Gateway and TLS
+- **Edge and TLS**: Cloudflare's edge terminates TLS 1.3 with managed certificates (on `*.workers.dev` now, a custom
+  domain later). HTTP is redirected to HTTPS; HSTS on the custom domain. Nothing else terminates TLS.
+- **API gateway is the Worker itself**: one Hono app with middleware in this order: correlation id -> security
+  headers -> rate limit (`RATE_LIMIT` binding) -> session auth -> zod validation -> handler -> `onError`.
+  No separate gateway product; adding one would be a second place to get auth wrong.
+- **Inbound webhooks**: Telegram only calls HTTPS URLs and sends `X-Telegram-Bot-Api-Secret-Token`; we compare it
+  in constant time and reject before parsing. Same pattern for WhatsApp (`X-Hub-Signature-256`) later.
+- **Outbound**: Telegram Bot API and OpenRouter over HTTPS from the Worker. Model traffic goes through
+  **Cloudflare AI Gateway** (logs, caching, retries, model fallback, spend limits).
+- **Internal**: D1, R2, Queues, Durable Objects, Workflows and Workers AI are bindings. Those calls never cross the
+  public internet and need no TLS, keys or CORS of ours. Secrets live in Worker secrets (`wrangler secret put`),
+  `.dev.vars` locally.
+- **Browser**: same origin as the API, so no CORS. Session cookie `HttpOnly; Secure; SameSite=Lax`; CSRF check on
+  state-changing requests (Origin header).
+
+### No lost data: the write path
+1. **Persist before acknowledging.** The webhook writes `inbound_messages` to D1 first. Only then does it return
+   200. If D1 fails, return 5xx: Telegram keeps the update and retries. A 200 always means "stored".
+2. **Enqueue after persist.** If the queue send fails after the row is written, the row stays `received`.
+   The **reconciler** cron (every minute) re-enqueues rows stuck in `received` or `processing` past a timeout,
+   and `outbox` rows stuck in `pending`. Nothing depends on a queue message alone.
+3. **Idempotent consumers.** Queues deliver at least once. Every consumer step is keyed (provider message id,
+   outbox `idem_key`, reminder `(work_item, rule, slot)`, proposal state guard), so a redelivery is a no-op.
+4. **One state change = one D1 batch.** Domain update + `audit_events` row + `outbox` row go in a single
+   `db.batch()` (atomic). Never send a message, then write state; write state with an outbox row, then send.
+5. **Retries and dead letters.** Queue retries with backoff (`max_retries` 5 inbound, 8 outbox), then the DLQ.
+   DLQ items show on the admin dashboard with a "retry" button; nothing fails silently.
+6. **Long flows** (parse -> approve -> commit) run as Workflows: each step's result is persisted and retried;
+   a crash resumes at the last finished step.
+7. **Files** go to R2 (11 nines durability) under their sha256 before any row references them.
+8. **Backups**: D1 Time Travel gives point-in-time restore (30 days on the paid plan). Restore steps go in
+   `docs/runbook.md`.
+
+### Error handling rules (every seat)
+- Never swallow an error. Catch only to add context, convert to a typed error, or decide a retry.
+- Typed errors from `packages/core`: `ValidationError` (400), `AuthError` (401), `ForbiddenError` (403),
+  `NotFoundError` (404), `ConflictError` (409), `RateLimited` (429), `UpstreamError` (502, retryable).
+- Hono `onError` returns `application/problem+json` with `correlationId`, never a stack trace or PII.
+- Queue consumers: on a retryable error `msg.retry()`, on a permanent one mark the row `failed` with the reason
+  and `msg.ack()`. Never let a poison message loop forever.
+- Every external call (Telegram, OpenRouter, Workers AI) has a timeout, bounded retries with jitter, and a
+  fallback or a clean `failed` state with an audit event (`model_failure`, `send_failure`).
+- Structured JSON logs with `correlationId`, `schoolId`, `action`, `outcome`; no names, phone numbers or
+  message bodies in logs.
+- Every failure the user would care about produces a visible state: a dashboard flag, a reply in chat
+  ("I couldn't read that file, could you send it as PDF?"), or an audit event.
+
+## 7b. Code review
+
+- Every seat reviews its own work with a **review subagent** before each push of non-trivial code (new logic,
+  money/auth/security, data writes, queues), and runs a deeper review (correctness, error paths, idempotency,
+  performance, dead code) at the end of each milestone. Use `/code-review` or a fresh subagent given only the
+  diff and this plan, not your own conclusions.
+- Fix what the review finds before pushing. Note anything deliberately left in the commit body.
+- Red Team reviews other seats' pushes for security and data-loss paths and sends findings to the CTO session.
+- The CTO session reviews `main` at each milestone and sends fixes to the owning seat.
+
 ## 7. Git rules
 
 - Push straight to `main` on `origin`, small commits, often (at least every working unit).
