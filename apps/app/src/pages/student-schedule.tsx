@@ -66,7 +66,7 @@ function Schedule() {
     <section aria-label={teacher ? `${teacher.name}'s schedule` : "My schedule"} className="overflow-hidden rounded-xl border border-rule bg-white">
       <div className="flex flex-wrap items-end justify-between gap-2 border-b border-rule px-4 py-3">
         <div><h2 className="text-lg font-bold">{teacher ? `${teacher.name}'s schedule` : "My schedule"}</h2>
-          {teacher && <button type="button" className="text-sm font-semibold underline underline-offset-4" onClick={() => setTeacher(undefined)}>Back to my schedule</button>}
+          {teacher && <button type="button" className="min-h-11 text-sm font-semibold underline underline-offset-4" onClick={() => setTeacher(undefined)}>Back to my schedule</button>}
         </div>
         <Field label="Day"><Select value={day} onChange={(event) => setDay(Number(event.target.value))}>{DAYS.map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></Field>
       </div>

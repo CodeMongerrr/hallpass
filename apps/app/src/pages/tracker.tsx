@@ -100,7 +100,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
       {list?.length === 0 && <p className="mt-2 text-ink-2">Nobody is away today.</p>}
       {[...byTeacher].map(([tid, reqs]) => (
         <div key={tid} className="mt-3">
-          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} periods covered</span></p>
+          <p className="font-semibold">{name(tid)} is away · <span className="font-normal text-ink-2">{reqs.filter((r) => r.state === "assigned").length}/{reqs.length} {reqs.length === 1 ? "period" : "periods"} covered</span></p>
           <ol className="mt-3 space-y-3">
             {reqs.sort((a, b) => a.slot.start.localeCompare(b.slot.start)).map((r) => (
               <li key={r.id} className={cx("rounded-md border-2 p-3", r.coverTeacherId ? "border-go bg-go-soft" : "border-pen bg-white")}>
@@ -157,7 +157,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
         const covered = slots.filter((x) => s.coverApprovals[x.id]).length;
         return (
           <div key={c.teacherId} className="mt-3">
-            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} periods covered</span></p>
+            <p className="font-semibold">{name(c.teacherId)} reported sick at {new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} <span className="text-sm font-normal text-ink-2">· {covered}/{slots.length} {slots.length === 1 ? "period" : "periods"} covered</span></p>
             <ol className="mt-3 space-y-3">
               {slots.map((slot) => {
                 const chosen = s.coverApprovals[slot.id];
