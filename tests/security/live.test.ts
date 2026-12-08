@@ -81,3 +81,33 @@ describe("/live upgrade", () => {
     expect(await scopeFor({ userId: "usrA", schoolId: "schA", role: "student" }, { "X-Hallpass-Scope": forged })).toMatchObject({ role: "student" });
   });
 });
+
+describe("review fixes", () => {
+  it("a work event without a studentId still reaches that student and their guardian, and nobody else's", async () => {
+    const h = makeEnv(); seed(h.sql);
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('as', 'schA', 'clsA', 'tchA', 't', 'x', 0, 'published', 0)`);
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiA', 'schA', 'as', 'stuA', 'blocked')`);
+    const got: string[] = [];
+    const sock = (name: string, scope: unknown) => ({ deserializeAttachment: () => scope, send: () => got.push(name) });
+    const live = new (SchoolLive as any)({ getWebSockets: () => [
+      sock("riya", { userId: "u", role: "student", classIds: [], studentIds: ["stuA"] }),
+      sock("parent", { userId: "g", role: "guardian", classIds: [], studentIds: ["stuA"] }),
+      sock("classmate", { userId: "c", role: "student", classIds: [], studentIds: ["stuX"] }),
+    ] }, h.env);
+    // the shape Backend sends today: no studentId
+    await live.broadcast({ type: "work.changed", workItemId: "wiA", assignmentId: "as", classId: "clsA", state: "blocked" });
+    expect(got.sort()).toEqual(["parent", "riya"]);
+  });
+
+  it("a scope too large to attach closes the socket instead of leaving it without one", async () => {
+    const closed = vi.fn();
+    const pair = { 0: { }, 1: { serializeAttachment: () => { throw new Error("too large"); }, close: closed } };
+    vi.stubGlobal("WebSocketPair", function () { return pair; });
+    const live = new (SchoolLive as any)({ acceptWebSocket: () => {} }, {});
+    const scope = { userId: "t", role: "teacher", classIds: Array.from({ length: 80 }, (_, i) => crypto.randomUUID() + i), studentIds: [] };
+    const res = await live.fetch(new Request("https://x", { headers: { Upgrade: "websocket", "X-Hallpass-Scope": JSON.stringify(scope) } }));
+    expect(res.status).toBe(500);
+    expect(closed).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
