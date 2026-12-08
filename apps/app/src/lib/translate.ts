@@ -7,6 +7,8 @@ import type { WorkState } from "@hallpass/core";
 export const LANGS = [["en", "English"], ["hi", "हिन्दी Hindi"], ["kn", "ಕನ್ನಡ Kannada"], ["ta", "தமிழ் Tamil"], ["mr", "मराठी Marathi"], ["bn", "বাংলা Bengali"]] as const;
 export type Lang = (typeof LANGS)[number][0];
 export const isLang = (x: string | undefined): x is Lang => LANGS.some(([k]) => k === x);
+// shortcut: the 9 Dec demo offers English and Hindi only; show all LANGS once each language has had a native check.
+export const OFFERED = LANGS.filter(([k]) => k === "en" || k === "hi");
 
 type Phrase = WorkState | "due" | "late" | "onTrack" | "behind" | "handedIn" | "homeOnTrack" | "homeBehind" | "done" | "waiting" | "todo" | "present" | "absent" | "lateMark" | "leave";
 type Dict = Record<Phrase, string>;
