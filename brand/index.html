@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hallpass brand</title>
+<link rel="icon" href="logo/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html { background: var(--hp-paper); color: var(--hp-ink); font: var(--hp-text-body)/var(--hp-text-body-line) var(--hp-font-text); -webkit-font-smoothing: antialiased; }
+  body { margin: 0; }
+  ::selection { background: var(--hp-yellow); color: #151515; }
+  :focus-visible { outline: 3px solid var(--hp-focus); outline-offset: 2px; }
+  a { color: inherit; text-underline-offset: 3px; }
+  h1, h2, h3 { font-family: var(--hp-font-display); font-weight: 800; margin: 0; }
+  h1 { font-size: clamp(2.5rem, 7vw, 4.5rem); line-height: .95; letter-spacing: -0.03em; }
+  h2 { font-size: var(--hp-text-title); line-height: var(--hp-text-title-line); letter-spacing: var(--hp-text-title-tracking); margin-bottom: var(--hp-space-4); }
+  h3 { font-size: 1.125rem; margin-bottom: var(--hp-space-2); }
+  p { max-width: 68ch; }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 var(--hp-space-6); }
+  header.top { background: var(--hp-yellow); color: #151515; border-bottom: var(--hp-border) solid #151515; padding: var(--hp-space-12) 0 var(--hp-space-8); }
+  header.top p { font-size: 1.125rem; margin: var(--hp-space-4) 0 0; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: var(--hp-space-2); margin-top: var(--hp-space-6); }
+  nav.toc a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--hp-space-3); border: var(--hp-border) solid #151515; border-radius: var(--hp-radius-sm); background: #fff; font-weight: 600; text-decoration: none; box-shadow: var(--hp-shadow-slip-sm); }
+  section { padding: var(--hp-space-12) 0; border-bottom: 1px solid var(--hp-rule); }
+  .grid { display: grid; gap: var(--hp-space-4); }
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .g2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .card { background: var(--hp-surface); border: var(--hp-border) solid var(--hp-ink); border-radius: var(--hp-radius-md); padding: var(--hp-space-6); box-shadow: var(--hp-shadow-slip); }
+  .note { font-size: var(--hp-text-small); color: var(--hp-ink-muted); }
+  .mono { font-family: var(--hp-font-mono); }
+  /* logo rules */
+  .clearspace { position: relative; display: inline-block; padding: 16px; outline: 1.5px dashed var(--hp-pen); outline-offset: 0; background: repeating-linear-gradient(45deg, var(--hp-pen-soft) 0 4px, transparent 4px 9px); }
+  .clearspace img { display: block; background: var(--hp-paper); }
+  .minsize { display: flex; align-items: flex-end; gap: var(--hp-space-6); }
+  /* colours */
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--hp-space-3); }
+  .sw { border: var(--hp-border) solid var(--hp-ink); border-radius: var(--hp-radius-md); overflow: hidden; background: var(--hp-surface); }
+  .sw .chip { height: 72px; border-bottom: var(--hp-border) solid var(--hp-ink); display: flex; align-items: flex-end; padding: var(--hp-space-2); font: 600 14px var(--hp-font-text); }
+  .sw dl { margin: 0; padding: var(--hp-space-2) var(--hp-space-3); font-size: 13px; display: grid; grid-template-columns: auto 1fr; gap: 2px var(--hp-space-2); }
+  .sw dt { color: var(--hp-ink-muted); } .sw dd { margin: 0; font-family: var(--hp-font-mono); }
+  .fail { color: var(--hp-pen); font-weight: 600; }
+  .theme-row { display: flex; gap: var(--hp-space-2); margin-bottom: var(--hp-space-4); }
+  .theme-row button { min-height: 44px; padding: 0 var(--hp-space-4); border: var(--hp-border) solid var(--hp-ink); border-radius: var(--hp-radius-sm); background: var(--hp-surface); color: var(--hp-ink); font: 600 15px var(--hp-font-text); cursor: pointer; }
+  .theme-row button[aria-pressed="true"] { background: var(--hp-ink); color: var(--hp-paper); }
+  /* type */
+  .scale > div { display: grid; grid-template-columns: 140px 1fr; gap: var(--hp-space-4); align-items: baseline; padding: var(--hp-space-4) 0; border-top: 1px solid var(--hp-rule); }
+  .t-display { font: var(--hp-text-display-weight) var(--hp-text-display)/var(--hp-text-display-line) var(--hp-font-display); letter-spacing: var(--hp-text-display-tracking); }
+  .t-title { font: var(--hp-text-title-weight) var(--hp-text-title)/var(--hp-text-title-line) var(--hp-font-display); letter-spacing: var(--hp-text-title-tracking); }
+  .t-body { font: var(--hp-text-body-weight) var(--hp-text-body)/var(--hp-text-body-line) var(--hp-font-text); }
+  .t-small { font: var(--hp-text-small-weight) var(--hp-text-small)/var(--hp-text-small-line) var(--hp-font-text); }
+  /* pass slip */
+  .slip { --notch: 12px; position: relative; max-width: 380px; background: var(--hp-yellow); color: #151515; border: var(--hp-border) solid #151515; border-radius: var(--hp-radius-md); box-shadow: var(--hp-shadow-slip-lg); font-family: var(--hp-font-mono); }
+  .slip-top { padding: var(--hp-space-4) var(--hp-space-6) var(--hp-space-3); }
+  .slip-top b { display: block; font: 800 28px/1 var(--hp-font-display); letter-spacing: -0.02em; margin-bottom: var(--hp-space-3); }
+  .slip dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px var(--hp-space-3); font-size: 14px; }
+  .slip dt { text-transform: uppercase; letter-spacing: .08em; font-size: 11px; padding-top: 3px; opacity: .75; }
+  .slip dd { margin: 0; font-weight: 500; }
+  .slip-tear { position: relative; border-top: 2.5px dashed #151515; margin: 0 var(--notch); }
+  .slip-tear::before, .slip-tear::after { content: ""; position: absolute; top: calc(var(--notch) * -1 - 1px); width: calc(var(--notch) * 2); height: calc(var(--notch) * 2); border-radius: 50%; background: var(--hp-paper); border: var(--hp-border) solid #151515; }
+  .slip-tear::before { left: calc(var(--notch) * -2 - 2px); clip-path: inset(0 0 0 50%); }
+  .slip-tear::after { right: calc(var(--notch) * -2 - 2px); clip-path: inset(0 50% 0 0); }
+  .slip-stub { padding: var(--hp-space-3) var(--hp-space-6) var(--hp-space-4); display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+  .stamp { display: inline-grid; place-items: center; padding: 6px 14px; border: 3px solid currentColor; border-radius: 6px; font: 800 18px/1 var(--hp-font-display); letter-spacing: .08em; text-transform: uppercase; transform: rotate(-6deg); mix-blend-mode: multiply; }
+  .stamp.pen { color: var(--hp-pen); } .stamp.go { color: var(--hp-success); } .stamp.ink { color: var(--hp-ink); }
+  .stamps { display: flex; flex-wrap: wrap; gap: var(--hp-space-6); align-items: center; padding: var(--hp-space-6); background: var(--hp-surface); border: var(--hp-border) solid var(--hp-ink); border-radius: var(--hp-radius-md); }
+  /* do / don't */
+  .dd { border: var(--hp-border) solid var(--hp-ink); border-radius: var(--hp-radius-md); background: var(--hp-surface); overflow: hidden; }
+  .dd > p:first-child { margin: 0; padding: var(--hp-space-2) var(--hp-space-4); font: 600 13px var(--hp-font-mono); text-transform: uppercase; letter-spacing: .08em; border-bottom: var(--hp-border) solid var(--hp-ink); }
+  .dd.do > p:first-child { background: var(--hp-success-soft); color: var(--hp-success); }
+  .dd.dont > p:first-child { background: var(--hp-pen-soft); color: var(--hp-pen); }
+  .dd .body { padding: var(--hp-space-4); }
+  .dd .body p { margin: 0; }
+  .demo { height: 120px; display: grid; place-items: center; border-radius: var(--hp-radius-sm); }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  th, td { text-align: left; padding: var(--hp-space-2) var(--hp-space-3); border-top: 1px solid var(--hp-rule); vertical-align: top; }
+  th { font: 600 13px var(--hp-font-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--hp-ink-muted); }
+  footer { padding: var(--hp-space-8) 0 var(--hp-space-16); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>Hallpass<br>brand kit</h1>
+    <p>How Hallpass looks and sounds: in the app, in Telegram and Discord, and on anything we send home to families.</p>
+    <nav class="toc" aria-label="Sections">
+      <a href="#logo">Logo</a><a href="#colour">Colour</a><a href="#type">Type</a><a href="#slip">Slip and stamp</a><a href="#voice">Voice</a><a href="#dos">Do and don't</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="logo" aria-labelledby="logo-h">
+    <h2 id="logo-h">Logo</h2>
+    <p>The mark is <strong>the slip</strong>: a hall pass with the punched notches and tear line of a ticket stub, and a bold H. It reads as a permission you carry. The wordmark is "Hallpass" in Archivo 800, tracked in by 2.5%, outlined. Files: <code class="mono">brand/logo/</code> (mark, lockup, wordmark, each also on ink). The other two directions are kept in <a href="logo/options/compare.html">logo/options/compare.html</a>.</p>
+    <div class="grid g3" style="margin-top: var(--hp-space-6)">
+      <div class="demo" style="background:var(--hp-yellow); height:160px; border:2px solid #151515"><img src="logo/lockup.svg" alt="Hallpass lockup on yellow" height="56"></div>
+      <div class="demo" style="background:#fff; height:160px; border:2px solid #151515"><img src="logo/lockup.svg" alt="Hallpass lockup on white" height="56"></div>
+      <div class="demo" style="background:#151515; height:160px; border:2px solid #151515"><img src="logo/lockup-on-ink.svg" alt="Hallpass lockup on ink" height="56"></div>
+    </div>
+    <h3 style="margin-top: var(--hp-space-8)">Where it goes</h3>
+    <table>
+      <thead><tr><th scope="col">Place</th><th scope="col">File</th></tr></thead>
+      <tbody>
+        <tr><td>Browser tab, home screen, app install</td><td class="mono">apps/app/public/favicon.svg · favicon.ico · apple-touch-icon.png · icon-192/512.png · icon-maskable-512.png</td></tr>
+        <tr><td>Discord bot avatar, server icon, banner</td><td class="mono">brand/social/discord-bot-avatar-1024.png · discord-server-icon-1024.png · discord-banner-960x540.png</td></tr>
+        <tr><td>Telegram bot photo (@hallpass_aibot)</td><td class="mono">brand/social/telegram-bot-photo-640.jpg</td></tr>
+        <tr><td>Telegram class groups</td><td class="mono">brand/social/telegram-group-7-B-640.jpg · telegram-group-8-A-640.jpg</td></tr>
+        <tr><td>Link previews</td><td class="mono">apps/app/public/og/*.png (1200x630), twitter.png (1200x600), square.png (1080, WhatsApp)</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g3" style="margin-top: var(--hp-space-6)">
+      <div class="card">
+        <h3>Clear space</h3>
+        <span class="clearspace"><img src="logo/lockup.svg" alt="Hallpass lockup with its clear space marked" height="48"></span>
+        <p class="note">Keep a quarter of the mark's height clear on every side (16 units on the 64 grid). Nothing else goes in the hatched area.</p>
+      </div>
+      <div class="card">
+        <h3>Minimum size</h3>
+        <div class="minsize">
+          <figure style="margin:0"><img src="logo/mark.svg" alt="" width="16" height="16"><figcaption class="note">mark 16px</figcaption></figure>
+          <figure style="margin:0"><img src="logo/lockup.svg" alt="" height="24"><figcaption class="note">lockup 24px tall</figcaption></figure>
+        </div>
+        <p class="note">Below 24px tall use the mark alone. Every detail of the mark is at least 4 units, so it still reads at 16px.</p>
+      </div>
+      <div class="card">
+        <h3>Colour</h3>
+        <p class="note" style="margin-top:0">Ink on yellow, ink on paper or white, yellow on ink. Red pen is never used for the logo on yellow: it falls under 3:1 there.</p>
+        <div style="display:flex; gap:8px">
+          <span class="demo" style="background:var(--hp-yellow); width:64px; height:64px"><img src="logo/mark.svg" alt="" width="40"></span>
+          <span class="demo" style="background:#fff; width:64px; height:64px; outline:1px solid var(--hp-rule)"><img src="logo/mark.svg" alt="" width="40"></span>
+          <span class="demo" style="background:#151515; width:64px; height:64px"><img src="logo/mark-on-ink.svg" alt="" width="40"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="colour" aria-labelledby="colour-h">
+    <h2 id="colour-h">Colour</h2>
+    <p>School-bus yellow is the brand. Ink carries the text. Red pen marks only what needs a person: something stuck, overdue or waiting for approval. If everything is red, nothing is. Every text colour below passes WCAG AA (4.5:1) on paper and on its own soft tint. Text on yellow is always dark ink (<code class="mono">on-yellow</code>), in both themes; the numbers are worked out live from <code class="mono">tokens.json</code>.</p>
+    <div class="theme-row" role="group" aria-label="Theme">
+      <button type="button" aria-pressed="true" data-theme-btn="light">Light</button>
+      <button type="button" aria-pressed="false" data-theme-btn="dark">Dark</button>
+    </div>
+    <div class="swatches" id="swatches"></div>
+    <p class="note">Brand: yellow, ink, paper, red pen. Status: success, warning, info, plum (revision). Each status colour has a soft tint for backgrounds; text on a tint uses the full colour.</p>
+  </section>
+
+  <section id="type" aria-labelledby="type-h">
+    <h2 id="type-h">Type</h2>
+    <p><strong>Archivo</strong> (800) for headings: wide, sturdy, a little like the lettering on a school bus. <strong>IBM Plex Sans</strong> for everything people read. <strong>IBM Plex Mono</strong> only where something is printed on a slip: codes, times, ids. Four sizes, no more.</p>
+    <div class="scale">
+      <div><span class="note mono">display · 48/48</span><span class="t-display">Nobody slips through</span></div>
+      <div><span class="note mono">title · 28/32</span><span class="t-title">Photosynthesis lab report</span></div>
+      <div><span class="note mono">body · 16/24</span><span class="t-body">Diya is stuck on Q9: finding a common denominator. I've told Ms. Reddy, and you won't get reminders while she looks at it.</span></div>
+      <div><span class="note mono">small · 13/18</span><span class="t-small">Checked in 4 min ago · per timetable until 10:25</span></div>
+    </div>
+    <h3 style="margin-top: var(--hp-space-8)">Space, radius, shadow</h3>
+    <p class="note">Space steps in 4px: 4, 8, 12, 16, 24, 32, 48, 64. Radius: 4 for controls, 8 for cards, 14 for avatars and phone frames. The shadow is a flat ink offset, like a slip printed slightly off-register, never blurred: 2px for buttons, 3px for cards, 6px for the pass slip. Borders are 2px ink. Touch targets are at least 44px.</p>
+  </section>
+
+  <section id="slip" aria-labelledby="slip-h">
+    <h2 id="slip-h">The pass slip and the stamp</h2>
+    <p>Two pieces carry the idea of a hall pass into the product. The slip holds a fact someone can act on: who, what, until when. The stamp records a human decision.</p>
+    <div class="grid g2" style="align-items:start; margin-top: var(--hp-space-6)">
+      <div>
+        <article class="slip" aria-label="Example pass slip">
+          <div class="slip-top">
+            <b>Hall pass</b>
+            <dl>
+              <dt>Student</dt><dd>Aarav Sharma, 7-B</dd>
+              <dt>To</dt><dd>Library</dd>
+              <dt>Out</dt><dd>10:42</dd>
+              <dt>Back by</dt><dd>10:55</dd>
+            </dl>
+          </div>
+          <div class="slip-tear" aria-hidden="true"></div>
+          <div class="slip-stub"><span>Signed: A. Rao</span><span>#cor_8f2c1a</span></div>
+        </article>
+        <p class="note" style="margin-top: var(--hp-space-4)">Use for receipts, invite codes and anything a person may show to someone else. Mono for the fields, the tear line above the stub. Never more than six fields.</p>
+      </div>
+      <div>
+        <div class="stamps">
+          <span class="stamp go">Approved</span>
+          <span class="stamp pen">Late</span>
+          <span class="stamp ink">Seen</span>
+          <span class="stamp pen">Needs you</span>
+        </div>
+        <p class="note" style="margin-top: var(--hp-space-4)">One word, set at an angle, only for something a person decided or must decide. The agent never stamps; a stamp always has a name behind it in the audit trail.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="voice" aria-labelledby="voice-h">
+    <h2 id="voice-h">Voice</h2>
+    <p>Hallpass talks like a good school office: plain, warm, short. It says what happened, what happens next, and who knows. It writes for a tired parent reading on a phone at 9 pm, and for a 12-year-old who is stuck.</p>
+    <table>
+      <thead><tr><th scope="col">We say</th><th scope="col">Not</th><th scope="col">Why</th></tr></thead>
+      <tbody>
+        <tr><td>Got it. I've told Ms. Reddy you're stuck on Q9.</td><td>Your request has been successfully submitted to the relevant stakeholder.</td><td>Name the person and the thing.</td></tr>
+        <tr><td>Aarav has one piece of work past the due date. His teacher already knows.</td><td>Alert: 1 overdue deliverable detected.</td><td>Parents need the fact and that someone is on it.</td></tr>
+        <tr><td>I couldn't read that photo. Could you send it again in better light?</td><td>Error 422: unprocessable entity.</td><td>Say the problem and the fix.</td></tr>
+        <tr><td>7-B already has three things due Thursday. Move it to Friday?</td><td>Leverage our AI-powered workload optimisation!</td><td>No buzzwords, no exclamation marks, no "AI".</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Words we don't use: seamless, leverage, empower, robust, revolutionary, AI-powered, stakeholders, deliverables. No emoji in product copy.</p>
+  </section>
+
+  <section id="dos" aria-labelledby="dos-h">
+    <h2 id="dos-h">Do and don't</h2>
+    <div class="grid g3">
+      <div class="dd do"><p>Do</p><div class="body"><div class="demo" style="background:var(--hp-yellow)"><img src="logo/lockup.svg" alt="Lockup in ink on yellow" height="40"></div><p class="note">Ink lockup on yellow, with its clear space.</p></div></div>
+      <div class="dd dont"><p>Don't</p><div class="body"><div class="demo" style="background:var(--hp-yellow)"><img src="logo/lockup.svg" alt="Lockup stretched horizontally" height="40" style="width:260px; height:30px"></div><p class="note">Stretch, squash or re-space the wordmark.</p></div></div>
+      <div class="dd dont"><p>Don't</p><div class="body"><div class="demo" style="background:var(--hp-yellow)"><img src="logo/options/b-stamp/mark.svg" alt="Red mark on yellow" height="56"></div><p class="note">Use red pen on yellow. Red is for marking work, and it's under 3:1 there.</p></div></div>
+      <div class="dd do"><p>Do</p><div class="body"><div class="demo" style="background:#fff"><span class="stamp pen">Late</span></div><p class="note">Keep red for one thing on screen that needs a person.</p></div></div>
+      <div class="dd dont"><p>Don't</p><div class="body"><div class="demo" style="background:#fff"><img src="logo/mark.svg" alt="Mark with a soft drop shadow" height="56" style="filter: drop-shadow(0 8px 10px rgba(0,0,0,.35))"></div><p class="note">Add soft shadows, glows or gradients. Our only shadow is the flat ink offset.</p></div></div>
+      <div class="dd dont"><p>Don't</p><div class="body"><div class="demo" style="background:#fff"><span style="font: italic 700 22px Georgia, serif">Hall Pass</span></div><p class="note">Retype the name in another font, split it in two or add a tagline to the lockup.</p></div></div>
+    </div>
+  </section>
+</main>
+<footer class="wrap note">Source: <code class="mono">brand/tokens.json</code> → <code class="mono">node brand/tokens.build.mjs</code> → <code class="mono">brand/tokens.css</code>, which the app imports.</footer>
+
+<script type="module">
+  // Contrast ratios are computed from tokens.json so this page can't drift from the tokens.
+  let tokens;
+  try { tokens = await (await fetch("tokens.json")).json(); }
+  catch { document.getElementById("swatches").innerHTML = '<p class="fail">Colours load from tokens.json, which browsers block on file://. Serve this folder instead: <code>python3 -m http.server -d brand</code>.</p>'; throw new Error("tokens.json unavailable"); }
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const SHOW = ["yellow", "ink", "paper", "pen", "ink-muted", "success", "warning", "info", "plum", "yellow-soft", "pen-soft", "success-soft"];
+  const TEXT = new Set(["ink", "ink-muted", "pen", "success", "warning", "info", "plum"]);
+  const render = (mode) => {
+    const c = tokens.color[mode];
+    // Text colours are checked as text on paper and surface; surfaces are checked with ink text on them.
+    const cell = (label, r) => `<dt>${label}</dt><dd class="${r < 4.5 ? "fail" : ""}">${r.toFixed(2)}:1${r < 4.5 ? " (not for text)" : ""}</dd>`;
+    document.getElementById("swatches").innerHTML = SHOW.map((k) => {
+      const fg = ratio(c[k], "#151515") >= ratio(c[k], "#fffdf4") ? "#151515" : "#fffdf4";
+      const checks = TEXT.has(k)
+        ? cell("on paper", ratio(c[k], c.paper)) + cell("on surface", ratio(c[k], c.surface))
+        : cell(k === "yellow" ? "on-yellow text" : "ink text on it", ratio(k === "yellow" ? c["on-yellow"] : c.ink, c[k]));
+      return `<div class="sw"><div class="chip" style="background:${c[k]};color:${fg}">${k}</div><dl><dt>hex</dt><dd>${c[k]}</dd>${checks}</dl></div>`;
+    }).join("");
+    document.documentElement.dataset.theme = mode;
+    document.querySelectorAll("[data-theme-btn]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeBtn === mode)));
+  };
+  document.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => render(b.dataset.themeBtn)));
+  render("light");
+</script>
+</body>
+</html>

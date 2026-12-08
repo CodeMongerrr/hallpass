@@ -18,7 +18,12 @@ const NAV: Record<Role, [string, string][]> = {
 export function Logo({ className }: { className?: string }) {
   return (
     <span className={cx("inline-flex items-center gap-2 font-display text-xl font-black tracking-tight", className)}>
-      <svg viewBox="0 0 32 32" className="size-7" aria-hidden><rect width="32" height="32" rx="6" fill="#ffc41f" stroke="#151515" strokeWidth="2" /><path d="M10 8v16M22 8v16M10 16h12" stroke="#151515" strokeWidth="4" /></svg>
+      {/* The slip mark, brand/logo/mark.svg. */}
+      <svg viewBox="0 0 64 64" className="size-8" aria-hidden>
+        <path fill="var(--hp-on-yellow)" d="M17 4H47A5 5 0 0 1 52 9V42A4 4 0 0 0 52 50V55A5 5 0 0 1 47 60H17A5 5 0 0 1 12 55V50A4 4 0 0 0 12 42V9A5 5 0 0 1 17 4Z" />
+        <path fill="var(--hp-yellow)" d="M20 12h8v10h8V12h8v26h-8V29h-8v9h-8z" />
+        <path stroke="var(--hp-yellow)" strokeWidth="2.5" strokeDasharray="4 3.333" d="M19 46H45" />
+      </svg>
       Hallpass
     </span>
   );
