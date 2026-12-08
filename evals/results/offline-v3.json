@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T07:44:01.478Z",
+  "at": "2026-12-08T07:47:29.676Z",
   "mode": "offline",
   "promptVersion": "v3",
   "models": [
@@ -395,7 +395,7 @@
       "id": "t-long",
       "source": "model",
       "caught": [],
-      "text": "From 10:00 to 10:57 and 11:30 to 11:42 the reminder sweep ran and skipped each reminder because of quiet hours."
+      "text": "From 09:30 to 11:12 the reminder sweep ran and skipped each reminder because of quiet hours."
     }
   ],
   "inventedDrafts": [
@@ -611,7 +611,8 @@
       "id": "t-reminder-skipped",
       "source": "template",
       "caught": [
-        "Monday"
+        "Monday",
+        "deciding step 20:30 reminder sweep not named"
       ]
     },
     {
@@ -620,7 +621,8 @@
       "caught": [
         "11",
         "Mrs",
-        "Sharma"
+        "Sharma",
+        "deciding step 10:30 assignment create not named"
       ]
     },
     {
@@ -641,7 +643,8 @@
       "id": "t-long",
       "source": "template",
       "caught": [
-        "35"
+        "35",
+        "deciding step 11:12 reminder sweep not named"
       ]
     }
   ],

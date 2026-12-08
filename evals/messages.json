@@ -1098,7 +1098,7 @@
           }
         }
       ],
-      "good": "From 10:00 to 10:57 and 11:30 to 11:42 the reminder sweep ran and skipped each reminder because of quiet hours.",
+      "good": "From 09:30 to 11:12 the reminder sweep ran and skipped each reminder because of quiet hours.",
       "invented": "The sweep ran 35 times.",
       "inventedTerms": [
         "35"

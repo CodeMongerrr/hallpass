@@ -200,8 +200,10 @@ export type TraceEvent = {
 export const TRACE_MAX_EVENTS = 30;
 const ROLES = new Set(["admin", "teacher", "student", "guardian", "agent", "system", "coordinator"]);
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.
-const DETAIL_KEYS = new Set(["reason", "rule", "state", "status", "intent", "count", "attempts", "channel", "kind", "policy", "slot", "from", "to"]);
-const CODE_VALUE = /^[A-Za-z][A-Za-z0-9_ :.-]{0,59}$/;
+const DETAIL_KEYS = new Set(["reason", "rule", "state", "status", "intent", "count", "attempts", "channel", "kind", "policy", "slot"]);
+// a code: no spaces, and no Title-case word in it ("Ravi_Kumar" is a name, "T-24h" and "role_lacks_action" are codes)
+const CODE_VALUE = /^[A-Za-z][A-Za-z0-9_:.-]{0,59}$/;
+const looksLikeName = (v: string) => /(^|[_.-])\p{Lu}\p{Ll}+/u.test(v);
 
 function timeFormat(timezone: string) {
   const opts = { hour: "2-digit", minute: "2-digit", hour12: false } as const;
@@ -212,10 +214,11 @@ function timeFormat(timezone: string) {
   }
 }
 
-// The cut keeps what decides the outcome: the first event, every event that is not "ok", then the latest.
+// The cut keeps what decides the outcome: the first event, the latest events that were not "ok", then the latest.
 function keepDeciding(events: TraceEvent[], max: number): TraceEvent[] {
   if (events.length <= max) return events;
-  const keep = new Set<TraceEvent>([events[0]!, ...events.filter((e) => e.outcome !== "ok")].slice(0, max));
+  const notOk = events.filter((e) => e.outcome !== "ok").slice(-(max - 1));
+  const keep = new Set<TraceEvent>([events[0]!, ...notOk]);
   for (let k = events.length - 1; k >= 0 && keep.size < max; k--) keep.add(events[k]!);
   return events.filter((e) => keep.has(e));
 }
@@ -237,8 +240,11 @@ export function traceFacts(events: TraceEvent[], timezone = "Asia/Kolkata") {
       ...(Object.keys(detail).length ? { detail } : {}),
     };
   });
-  // decided in code, not guessed by the model: the last step that was not "ok", else the last step
-  const decided = [...steps].reverse().find((x) => x.outcome !== "ok") ?? steps.at(-1);
+  // decided in code, not guessed by the model: the last step of the most serious outcome present
+  // (denied, then failed, then skipped), else the last step
+  const rank = { denied: 3, failed: 2, skipped: 1, ok: 0 } as const;
+  const top = Math.max(0, ...steps.map((x) => rank[x.outcome]));
+  const decided = [...steps].reverse().find((x) => rank[x.outcome] === top) ?? steps.at(-1);
   return { steps, decidingStep: decided ? `${decided.time} ${decided.action}` : undefined, omitted: sorted.length - kept.length };
 }
 
@@ -253,14 +259,18 @@ function plainDetail(detail: unknown): Record<string, string | number | boolean>
     if (!DETAIL_KEYS.has(k)) continue;
     if (typeof v === "boolean") out[k] = v;
     else if (typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 1000) out[k] = v;
-    else if (typeof v === "string" && CODE_VALUE.test(v) && !LOOKS_LIKE_ID.test(v) && !/\p{Nd}{5,}/u.test(v)) out[k] = detectInjection(v).length ? HIDDEN : v;
+    else if (typeof v === "string" && CODE_VALUE.test(v) && !looksLikeName(v) && !LOOKS_LIKE_ID.test(v) && !/\p{Nd}{5,}/u.test(v)) out[k] = detectInjection(v).length ? HIDDEN : v;
   }
   return out;
 }
 
 export const traceTemplate = (f: ReturnType<typeof traceFacts>) =>
   [...(f.omitted ? [`(${f.omitted} routine steps not shown)`] : []),
-    ...f.steps.map((x) => `${x.time} ${x.who}: ${x.action}${x.on ? ` (${x.on})` : ""}, ${x.outcome}${x.detail?.reason ? `, ${x.detail.reason}` : ""}`)].join("\n");
+    ...f.steps.map((x) => {
+      const detail = x.detail ? Object.entries(x.detail).map(([k, v]) => `${k}: ${v}`).join(", ") : "";
+      const line = `${x.time} ${x.who}: ${x.action}${x.on ? ` (${x.on})` : ""}, ${x.outcome}${detail ? `, ${detail}` : ""}`;
+      return `${x.time} ${x.action}` === f.decidingStep && f.steps.length > 1 ? `${line}  <- deciding step` : line;
+    })].join("\n");
 
 // For the admin trace view: what happened for one correlation id, and which step decided it.
 export async function explainTrace(client: ModelClient, events: TraceEvent[], meta: Meta & { timezone?: string; deadlineMs?: number }): Promise<Generated> {
@@ -270,5 +280,8 @@ export async function explainTrace(client: ModelClient, events: TraceEvent[], me
   // audit detail can carry text people wrote; anything instruction-like gets the plain timeline, no model call
   // checked on the raw events too: text dropped from the facts was still written by someone into the audit log
   if (JSON.stringify(facts).includes(HIDDEN) || detectInjection(JSON.stringify(events)).length) return template("instruction_like_text");
-  return generate(client, "why_summary", facts, meta, { verify: true, template: () => traceTemplate(facts), deadlineMs: meta.deadlineMs ?? 20_000 });
+  // the summary must name the step code picked, by its time
+  const decidedTime = facts.decidingStep?.split(" ")[0];
+  const check = (text: string) => (decidedTime && !text.includes(decidedTime) ? [`deciding step ${facts.decidingStep} not named`] : []);
+  return generate(client, "why_summary", facts, meta, { verify: true, check, template: () => traceTemplate(facts), deadlineMs: meta.deadlineMs ?? 20_000 });
 }

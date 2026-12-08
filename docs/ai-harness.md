@@ -109,18 +109,19 @@ this admin) and passes them in:
 
 ```ts
 const why = await h.explainTrace(events.map((e) => ({
-  at: e.at, actorKind: e.actorKind, actorLabel: roleOf(e.actorId), // a role, or a name this admin may see
+  at: e.at, id: e.id, actorKind: e.actorKind, actorLabel: roleOf(e.actorId), // a role, or a name this admin may see
   action: e.action, resourceKind: e.resourceKind, outcome: e.outcome, detail: e.detail,
 })), { correlationId, schoolId, timezone: school.timezone });
 // why.text: a few plain sentences, or the plain timeline when source is "template"
 ```
 
 - Code builds the facts: up to 30 steps by time (ties broken by `id`), always keeping the first step and every
-  step that was not "ok", plus how many routine steps were left out. Code also names the deciding step (the
-  last one that was not "ok"), so the model doesn't guess it.
+  step that was not "ok" (the latest 29 if there are more), plus how many steps were left out. Code also names
+  the deciding step (the last step of the most serious outcome: denied, then failed, then skipped), so the model
+  doesn't guess it; a summary that doesn't name that step's time gets the plain timeline, which marks it.
 - `actorLabel` shows only if it is a known role; actions and resource kinds only in their plain code form.
-  From `detail`, only short code values under allow-listed keys (reason, rule, state, status, intent, count...)
-  are kept. Free text, names, ids, contact details and long numbers never reach the prompt or the timeline.
+  From `detail`, only short code values (no spaces, no Title-case words) under allow-listed keys (reason, rule,
+  state, status, intent, count, attempts, channel, kind, policy, slot) are kept. Free text, names, ids, contact details and long numbers never reach the prompt or the timeline.
 - If any event carries instruction-like text, the plain timeline is returned without a model call.
 - Drafts go through the same checks as digests (numbers, unknown names, second-pass check); any finding means
   the plain timeline. 20 s deadline. No spend ceiling: an admin asks for one trace at a time.
