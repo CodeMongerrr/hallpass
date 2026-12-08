@@ -26,8 +26,12 @@ describe("/ops/run", () => {
 
   it("outside dev, an admin session cannot run jobs or Discord setup; only the ops token can", async () => {
     deps.session = async () => ({ userId: "admA", schoolId: "schA", role: "admin" });
-    expect((await call("/ops/run?job=sweep", { method: "POST" })).status).toBe(401);
-    expect((await call("/ops/discord/setup?guild=12345678", { method: "POST" })).status).toBe(401);
+    for (const value of [undefined, "staging", "production"]) {
+      (h.env as any).ENVIRONMENT = value; // staging allows test personas, but never ops by session
+      expect((await call("/ops/run?job=sweep", { method: "POST" })).status).toBe(401);
+      expect((await call("/ops/discord/setup?guild=12345678", { method: "POST" })).status).toBe(401);
+    }
+    (h.env as any).ENVIRONMENT = undefined;
     expect((await call("/ops/run?job=sweep", { method: "POST", headers: { Authorization: "Bearer ops-token" } })).status).toBe(200);
     expect((await call("/ops/dead", {})).status).toBe(200); // read-only dead letters stay open to the admin
     expect((await call("/ops/dead/outbox/none/retry", { method: "POST" })).status).toBe(404); // retry too: reaches the lookup, not 401

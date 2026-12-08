@@ -5,6 +5,7 @@ import { schema as t, type DB } from "@hallpass/db";
 import { loadSeed, testDb } from "./test-db";
 import { channelUser, loadActor, repo, switchPersona } from "./repo";
 import { deps } from "../channels/deps";
+import { personaOn } from "../channels/persona";
 import "./wire";
 
 let env: Awaited<ReturnType<typeof testDb>>;
@@ -25,12 +26,12 @@ const audits = () => db.select().from(t.auditEvents).where(eq(t.auditEvents.acti
 
 describe("persona switch", () => {
   it("does not exist outside dev: unknown command, denied in the audit log, link unchanged", async () => {
-    for (const e of [{}, { ENVIRONMENT: "prod" }, { ENVIRONMENT: "Dev" }]) {
+    for (const e of [{}, { ENVIRONMENT: "production" }, { ENVIRONMENT: "prod" }, { ENVIRONMENT: "Dev" }, { ENVIRONMENT: "staging " }]) {
       expect(await switchPersona(db, e, { ...tester, persona: "riya" })).toEqual({ ok: false, reason: "unknown_command" });
     }
     expect(await identity()).toMatchObject({ userId: "usr_rao", personaUserId: null });
     const a = await audits();
-    expect(a).toHaveLength(3);
+    expect(a).toHaveLength(5);
     expect(a.every((x) => x.outcome === "denied" && (x.detail as { reason: string }).reason === "unknown_command" && x.actorId === "usr_rao")).toBe(true);
   });
 
@@ -40,6 +41,15 @@ describe("persona switch", () => {
     expect(await channelUser(db, DEV, "telegram", "tg_tester")).toMatchObject({ userId: "usr_riya", realUserId: "usr_rao", testingAs: "Student Riya (7-B)" });
     expect(await identity()).toMatchObject({ userId: "usr_rao", personaUserId: "usr_riya" });
     expect((await audits()).at(-1)).toMatchObject({ outcome: "ok", actorId: "usr_rao", detail: { persona: "riya", to: "usr_riya", channel: "telegram" } });
+  });
+
+  it("works on staging with the label and an audit row", async () => {
+    const before = (await audits()).length;
+    expect(await switchPersona(db, { ENVIRONMENT: "staging" }, { ...tester, persona: "meera" })).toMatchObject({ ok: true, testingAs: "Student Meera (8-A)" });
+    expect(await channelUser(db, { ENVIRONMENT: "staging" }, "telegram", "tg_tester")).toMatchObject({ userId: "usr_meera", testingAs: "Student Meera (8-A)" });
+    expect(await channelUser(db, { ENVIRONMENT: "production" }, "telegram", "tg_tester")).toMatchObject({ userId: "usr_rao", testingAs: null });
+    expect((await audits()).length).toBe(before + 1);
+    await switchPersona(db, { ENVIRONMENT: "staging" }, { ...tester, persona: "riya" }); // back to the state later tests expect
   });
 
   it("ignores a leftover persona once ENVIRONMENT is not dev", async () => {
@@ -96,3 +106,12 @@ describe("persona switch", () => {
     expect((await loadActor(db, "usr_das"))!.classIds).toEqual(["cls_8a"]);
   });
 });
+
+describe("channel persona gate", () => {
+  it("matches the API: on for dev and staging only", () => {
+    for (const [v, on] of [["dev", true], ["staging", true], ["production", false], [undefined, false], ["Dev", false], ["staging ", false]] as const) {
+      expect(personaOn({ ENVIRONMENT: v } as unknown as Env)).toBe(on);
+    }
+  });
+});
+
