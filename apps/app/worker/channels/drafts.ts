@@ -171,7 +171,7 @@ export async function onDraftButton(ctx: IntentCtx, proposalId: string, choice: 
     if (act === "discard") { await r.rejectBrief(b.id); return ctx.reply("Draft discarded. Nothing was sent.", { dm: true }); }
     try {
       const { assignment } = await r.approveBrief(b.id, { version: b.version });
-      await announceAssignment(ctx.env, ctx.actor.schoolId, assignment.id); // idempotent with the Ticker's catch-up
+      await announceAssignment(ctx.env, ctx.actor.schoolId, assignment.id, Date.now(), ctx.envelope.correlationId); // idempotent with the Ticker's catch-up
       return ctx.reply(`Published "${assignment.title}". The class and each student get it now.`, { dm: true });
     } catch (err) {
       if (err instanceof ValidationError && /future/.test(err.message)) return ctx.reply("The due date has passed. Reply to the draft with a new one, e.g. \"due Monday 9 am\".", { dm: true });

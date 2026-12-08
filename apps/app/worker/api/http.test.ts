@@ -586,3 +586,29 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
     expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
   });
 });
+
+describe("Activity sources", { timeout: 45_000 }, () => {
+  const rows = (where: string) => env.d1.prepare(`SELECT action, outcome, correlation_id AS cid, school_id AS school, detail FROM audit_events WHERE ${where} ORDER BY created_at`).all<{ action: string; outcome: string; cid: string; school: string; detail: string }>().then((r) => r.results);
+  const signInRaw = (email: string, password: string) => call("/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+
+  it("records a sign-in and a wrong password in the account's school, and nothing for an unknown address", async () => {
+    expect((await signInRaw("rao@hallpass.test", "hallpass-demo")).status).toBe(200);
+    expect((await signInRaw("rao@hallpass.test", "wrong-password")).status).toBe(401);
+    expect((await signInRaw("nobody@nowhere.test", "whatever1")).status).toBe(401);
+    const got = await rows("action = 'auth.sign_in'");
+    expect(got.map((r) => [r.outcome, r.school])).toEqual([["ok", "sch_demo"], ["denied", "sch_demo"]]);
+    expect(JSON.stringify(got)).not.toMatch(/@|password"/); // no address, no password
+  });
+
+  it("keeps one brief's steps under the reference it was created with", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const created = await call("/briefs", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ classId: "cls_7b", text: "Fractions worksheet, due Friday" }) });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    await call(`/briefs/${id}/read`, { method: "POST", headers: { cookie } }); // a second request, a second read
+    await call(`/briefs/${id}/reject`, { method: "POST", headers: { cookie } });
+    const got = await rows(`resource_kind = 'brief' AND resource_id = '${id}'`);
+    expect(got.map((r) => r.action)).toEqual(expect.arrayContaining(["brief.create", "brief.read", "brief.reject"]));
+    expect(new Set(got.map((r) => r.cid)).size).toBe(1);
+  });
+});
