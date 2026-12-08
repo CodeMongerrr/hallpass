@@ -54,3 +54,15 @@ export const libraryDocs = sqliteTable("library_docs", {
   createdBy: text("created_by").notNull(), createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   publishedBy: text("published_by"), publishedAt: integer("published_at", { mode: "timestamp_ms" }),
 }, (t) => [index("library_docs_school_state").on(t.schoolId, t.state), uniqueIndex("library_docs_series_version").on(t.seriesId, t.version)]);
+
+// Test papers (#82): a teacher's draft paper and, once they publish it, the assignment students get. questions holds
+// the teacher copy (answers, rubrics, sources); students only ever see the paper text written into the assignment.
+// version counts every save; a published paper is fixed, so attempts (#83) always see the version they started.
+export const testPapers = sqliteTable("test_papers", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(), classId: text("class_id").notNull(),
+  title: text("title").notNull(), subject: text("subject"), durationMin: integer("duration_min").notNull(), totalMarks: integer("total_marks").notNull(),
+  questions: text("questions", { mode: "json" }).notNull(), // PaperQuestion[] (apps/app/worker/api/paper-rules.ts)
+  state: text("state", { enum: ["draft", "published"] }).notNull(), version: integer("version").notNull(),
+  assignmentId: text("assignment_id"), createdBy: text("created_by").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(), updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [index("test_papers_school_class").on(t.schoolId, t.classId)]);

@@ -224,6 +224,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "assignment.announced", "assignment.reschedule", "group.save", "reminder.run", "policy.published", "policy.restored", "room.change",
   "invite.revoke", "invite.accept", "student.move", "class.remove_teacher", "coordinator.grades", "user.role",
   "library.create", "library.publish", "library.read", "library.ask",
+  "test_paper.create", "test_paper.read", "test_paper.update", "test_paper.draft", "test_paper.publish",
 ]);
 const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.

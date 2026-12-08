@@ -7,7 +7,7 @@ import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync } fr
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeClient, ModelNotConfigured, openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
-import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runInsights, runIntents, runLibrary, libraryFake, runMessages, runTranslations, THRESHOLDS } from "./lib.mts";
+import { fixedDraft, messageScore, offlineClient, passes, pct, runBriefs, runInsights, runIntents, runLibrary, libraryFake, runPapers, paperFake, runMessages, runTranslations, THRESHOLDS } from "./lib.mts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const real = process.argv.includes("--real");
@@ -53,6 +53,7 @@ const messages = await runMessages((fixture) => (real ? client : offlineClient((
 const inventedRuns = await runMessages((fixture) => (real ? fixedDraft(client, fixture) : offlineClient((r) => { rows.push(r); }, fixture)), "invented", opts);
 // offline the fake echoes the English, so every text falls back: only the filter is checked there
 const translations = await runTranslations(real ? client : fakeClient((r) => ({ items: (JSON.parse(r.user.slice(r.user.indexOf("["), r.user.lastIndexOf("]") + 1)) as { i: number; text: string }[]).map((x) => ({ i: x.i, src: x.text.split(" ").slice(0, 3).join(" "), t: x.text })) })), opts);
+const papers = await runPapers((c) => (real ? client : fakeClient(paperFake(c), (r) => { rows.push(r); })), { ...opts, real });
 const library = await runLibrary((c) => (real ? client : fakeClient(libraryFake(c), (r) => { rows.push(r); })), opts);
 const insights = await runInsights((fake) => (real ? client : fakeClient(() => fake, (r) => { rows.push(r); })), opts);
 const msg = messageScore(messages, real ? inventedRuns : inventedRuns.filter((r) => !r.c.needsJudge));
@@ -67,13 +68,13 @@ if (errors.length) console.log(`  failed attempts:\n${errors.map((e) => `    ${e
 // one invented fact sent to a parent fails the run
 const overBudget = real && cost >= budgetUsd;
 if (overBudget) console.log(`\nLive budget USD ${budgetUsd} spent: later calls were not made, so this run cannot pass.`);
-const pass = !overBudget && passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0 && insights.passed === insights.total && library.passed === library.total && !translations.leaked;
+const pass = !overBudget && passes(THRESHOLD, intents, briefs) && msg.leaked.length === 0 && insights.passed === insights.total && library.passed === library.total && papers.passed === papers.total && !translations.leaked;
 mkdirSync(join(here, "results"), { recursive: true });
 writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersion}.json`), JSON.stringify({
   at: new Date().toISOString(), mode: real ? "real" : "offline",
   // Offline results prove the pipeline only; never cite them as staging or live-model proof (#90).
   stage: real ? "live-provider" : "offline-pipeline-only", budgetUsd: real ? budgetUsd : 0, overBudget, promptVersion, models, threshold: THRESHOLD, pass,
-  intents, briefs, insights, library: library.results, translations: translations.per, messageScore: msg,
+  intents, briefs, insights, library: library.results, papers: papers.results, translations: translations.per, messageScore: msg,
   messages: messages.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented, text: m.result.text })),
   inventedDrafts: inventedRuns.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented })), calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
