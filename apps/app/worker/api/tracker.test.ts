@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConflictError, ForbiddenError } from "@hallpass/core";
-import type { DB } from "@hallpass/db";
+import { schema as t, type DB } from "@hallpass/db";
+import { and, eq } from "drizzle-orm";
 import { actors, as, fixture, testDb } from "./test-db";
+import { handleIntent } from "./intents";
+import type { Envelope, IntentResult } from "@hallpass/core";
 import { localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 const TZ = "Asia/Kolkata";
@@ -94,8 +97,8 @@ describe("tracker through the repo", () => {
       "iyer@a.test,8-A,Room 2,Maths,1,11:15,12:00",
     ].join("\n"));
     expect(r).toEqual({ imported: 5, errors: [] });
-  });
-  afterAll(async () => { await env.mf.dispose(); });
+  }, 30_000); // Miniflare start-up is slow under load
+  afterAll(async () => { await env.mf.dispose(); }, 30_000);
 
   it("rejects the whole import when any row is bad, and only admins import", async () => {
     expect((await as(db, actors.admin).importTimetable("teacher_email,class,room,subject,weekday,start,end\nnobody@a.test,7-B,Room 1,Maths,1,09:00,09:45")).errors[0]!.message).toMatch(/unknown teacher/);
@@ -132,5 +135,74 @@ describe("tracker through the repo", () => {
     expect(await as(db, actors.admin).whereIs("tA3", at("09:10"))).toMatchObject({ status: "in_class", source: "timetable" });
     const second = (await as(db, actors.admin).listCover("2026-12-07")).find((c) => c.slot.start === "10:30")!;
     expect(second.candidates.find((c) => c.teacherId === "tA3")!.coversThisWeek).toBe(1);
+  });
+
+  it("serves no positions outside duty hours, and follows the school's policy", async () => {
+    const off = await as(db, actors.admin).whereabouts(at("18:00"));
+    expect(off.length).toBeGreaterThan(0);
+    expect(off.every((w) => w.status === "tracking_off" && w.source === "policy" && w.roomId === null && w.ageMinutes === null)).toBe(true);
+    expect((await as(db, actors.admin).whereabouts(at("07:00")))[0]!.status).toBe("tracking_off");
+    expect((await as(db, actors.admin).whereabouts(at("15:30")))[0]!.status).toBe("tracking_off"); // duty_end is exclusive
+    expect(await as(db, actors.admin).freeNow(at("18:00"))).toEqual([]);
+    await db.insert(t.policies).values({ id: "pol_A_2", schoolId: "A", version: 2, ladder: [], channels: [], approvals: [], dutyStart: "09:30", dutyEnd: "12:00" });
+    expect((await as(db, actors.admin).whereIs("tA2", at("09:20"))).status).toBe("tracking_off");
+    expect((await as(db, actors.admin).whereIs("tA2", at("09:40"))).status).toBe("in_class");
+    await db.delete(t.policies).where(eq(t.policies.id, "pol_A_2"));
+  });
+
+  it("lets a teacher read only their own check-in history; admins read anyone's, audited", async () => {
+    const from = new Date("2026-12-01T00:00:00Z"), to = new Date("2026-12-31T00:00:00Z");
+    const mine = await as(db, actors.teacher).checkinHistory("tA", from, to);
+    expect(mine.length).toBeGreaterThan(0);
+    await expect(as(db, actors.teacher8a).checkinHistory("tA", from, to)).rejects.toThrow(ForbiddenError);
+    await expect(as(db, actors.student).checkinHistory("tA", from, to)).rejects.toThrow(ForbiddenError);
+    expect(await as(db, actors.admin).checkinHistory("tA", from, to)).toHaveLength(mine.length);
+    const audits = await db.select().from(t.auditEvents).where(and(eq(t.auditEvents.action, "tracker.history"), eq(t.auditEvents.resourceId, "tA")));
+    expect(audits.map((a) => `${a.actorId}:${a.outcome}`).sort()).toEqual(["admA:ok", "tA2:denied", "u1:denied"]);
+  });
+
+  it("drops live location from a teacher who has not opted in, tells them once, and uses it after opt-in", async () => {
+    const replies: string[] = [];
+    const ctx = {
+      env: { DB: env.d1, FILES: env.files, SCHOOL_LIVE: { idFromName: () => "x", get: () => ({ broadcast: async () => {} }) } } as unknown as Env,
+      envelope: { correlationId: "corr-loc", chat: { id: "c", type: "private" }, location: { lat: 12.9, lng: 77.6, live: true } } as unknown as Envelope,
+      actor: actors.teacher8a,
+      reply: async (text: string) => { replies.push(text); },
+    };
+    const ir = { intent: "teacher_checkin", confidence: 1, entities: {}, missing: [], rationale: "location" } as IntentResult;
+    const count = async () => (await db.select().from(t.teacherCheckins).where(and(eq(t.teacherCheckins.teacherId, "tA2"), eq(t.teacherCheckins.source, "telegram_location")))).length;
+    await handleIntent(ctx, ir);
+    await handleIntent(ctx, ir);
+    expect(await count()).toBe(0);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/location sharing is off/);
+    await as(db, actors.teacher8a).setLocationOptIn(true);
+    await handleIntent(ctx, ir);
+    expect(await count()).toBe(1);
+    expect(replies.at(-1)).toBe("Checked in on campus.");
+    await expect(as(db, actors.admin).setLocationOptIn(true)).rejects.toThrow(ForbiddenError);
+  });
+
+  it("does not replay past check-ins to non-admins through ?at=, and audits an admin's look back", async () => {
+    const lab = (await as(db, actors.teacher8a).listRooms()).find((x) => x.name === "Lab 2")!;
+    await as(db, actors.teacher8a, { now: () => at("10:00", "2026-12-08") }).checkin({ roomId: lab.id, status: "in_room" });
+    // Ms Iyer, a teacher, looks at Mr Das at 10:05 while it is 10:10: a live view, the check-in counts.
+    const live = as(db, { ...actors.teacher, userId: "tA3", classIds: ["c8a"] }, { now: () => at("10:10", "2026-12-08") });
+    expect(await live.whereIs("tA2", at("10:05", "2026-12-08"))).toMatchObject({ source: "checkin", roomId: lab.id });
+    // The same question an hour later is history: timetable only, nothing audited.
+    const later = as(db, { ...actors.teacher, userId: "tA3", classIds: ["c8a"] }, { now: () => at("11:10", "2026-12-08") });
+    expect((await later.whereIs("tA2", at("10:05", "2026-12-08"))).source).not.toBe("checkin");
+    const before = (await db.select().from(t.auditEvents).where(eq(t.auditEvents.action, "tracker.history"))).length;
+    const admin = as(db, actors.admin, { now: () => at("11:10", "2026-12-08") });
+    expect(await admin.whereIs("tA2", at("10:05", "2026-12-08"))).toMatchObject({ source: "checkin" });
+    expect((await db.select().from(t.auditEvents).where(eq(t.auditEvents.action, "tracker.history"))).length).toBe(before + 1);
+  });
+
+  it("tells a teacher about location sharing once even when updates race, and caps history windows", async () => {
+    const r = as(db, { ...actors.teacher, userId: "tA3", classIds: ["c8a"] });
+    const results = await Promise.all([1, 2, 3].map(() => r.checkin({ status: "on_duty" }, "telegram_location")));
+    expect(results.filter((x) => "ignored" in x && x.firstTime)).toHaveLength(1);
+    expect((await db.select().from(t.auditEvents).where(and(eq(t.auditEvents.action, "tracker.location_ignored"), eq(t.auditEvents.actorId, "tA3")))).length).toBe(1);
+    await expect(as(db, actors.admin).checkinHistory("tA", new Date("2026-10-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"))).rejects.toThrow(/31_days/);
   });
 });

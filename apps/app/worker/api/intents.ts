@@ -10,7 +10,7 @@ type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
 export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply };
 type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
 
-const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
+const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now", tracking_off: "not tracked outside duty hours" };
 
 // Which of the student's open items "it" means: explicit ref, then the forum topic, then the only one.
 async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult) {
@@ -59,7 +59,13 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
   },
   teacher_checkin: async (r, ctx, ir) => {
     const ref = ir.entities.roomRef;
-    if (!ref && ctx.envelope.location) { await r.checkin({ status: "on_duty" }, "telegram_location"); return ctx.reply("Checked in on campus."); }
+    if (!ref && ctx.envelope.location) {
+      const res = await r.checkin({ status: "on_duty" }, "telegram_location");
+      if (!("ignored" in res)) return ctx.reply("Checked in on campus.");
+      // Told once; later location shares are dropped quietly.
+      if (res.firstTime) await ctx.reply("I didn't use your location: location sharing is off for you. Turn it on in Hallpass on the web, or check in by room with /here Lab 2.", { dm: true });
+      return;
+    }
     const room = ref ? (await r.listRooms()).find((x) => normName(x.name) === normName(ref)) : undefined;
     if (!room) return ctx.reply(ref ? `I don't know a room called "${ref}".` : "Which room? e.g. /here Lab 2");
     await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");

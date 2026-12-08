@@ -19,6 +19,8 @@ export type RepoCtx = {
 };
 
 export const uid = () => crypto.randomUUID();
+// Same defaults as the policies columns, for a school with no policy row yet.
+const dutyHours = (p?: { dutyStart: string; dutyEnd: string }) => ({ dutyStart: p?.dutyStart ?? "07:30", dutyEnd: p?.dutyEnd ?? "15:30" });
 export const sha256Hex = async (data: ArrayBuffer | Uint8Array | string) => {
   const buf = typeof data === "string" ? new TextEncoder().encode(data) : data;
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf as BufferSource))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -302,6 +304,13 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
   const getTeacher = async (id: string, action: string) => found(await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, id), eq(t.users.role, "teacher")) }), "teacher", id, action);
   const getRoom = async (id: string, action: string) => found(await db.query.rooms.findFirst({ where: and(eq(t.rooms.schoolId, S), eq(t.rooms.id, id)) }), "room", id, action);
   const school = async () => (await db.query.schools.findFirst({ where: eq(t.schools.id, S) }))!;
+  // Duty hours from the newest policy version; tracking is served only inside them.
+  async function onDuty(at: Date) {
+    const [s, p] = await Promise.all([school(), db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) })]);
+    const { hhmm } = localParts(at, s.timezone);
+    const duty = dutyHours(p);
+    return { s, on: hhmm >= duty.dutyStart && hhmm < duty.dutyEnd };
+  }
 
   const toWorkItem = (r: Awaited<ReturnType<typeof getWork>>): T.WorkItem => ({
     view: "full", id: r.w.id, assignmentId: r.w.assignmentId, studentId: r.w.studentId, studentName: r.studentName, state: r.w.state,
@@ -353,8 +362,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     // ===== identity and structure =====
     async me(): Promise<T.Me> {
       const u = (await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) }))!;
-      const s = await school();
-      return { user: { id: u.id, name: u.name, email: u.email, role: u.role, locale: u.locale }, school: { id: s.id, name: s.name, timezone: s.timezone }, classIds: actor.classIds ?? [], studentId: actor.studentId, childIds: actor.childIds ?? [] };
+      const [s, p] = await Promise.all([school(), db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) })]);
+      return { user: { id: u.id, name: u.name, email: u.email, role: u.role, locale: u.locale, locationOptIn: u.locationOptIn }, school: { id: s.id, name: s.name, timezone: s.timezone, ...dutyHours(p) }, classIds: actor.classIds ?? [], studentId: actor.studentId, childIds: actor.childIds ?? [] };
     },
 
     async listGrades(): Promise<T.Grade[]> {
@@ -768,23 +777,60 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== check-ins and whereabouts =====
-    async checkin(r: T.CheckinReq, source: "telegram_text" | "telegram_location" | "web" = "web") {
+    // Live location counts only for teachers who opted in; otherwise it is dropped and audited as skipped.
+    async checkin(r: T.CheckinReq, source: "telegram_text" | "telegram_location" | "web" = "web"): Promise<{ id: string; at: string; expiresAt: string } | { ignored: "location_not_opted_in"; firstTime: boolean }> {
       await guard("tracker.checkin", {});
       if (actor.role !== "teacher") throw new ForbiddenError("role_lacks_action");
+      if (source === "telegram_location") {
+        const u = await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) });
+        if (!u?.locationOptIn) {
+          // One audit row per teacher, with a fixed id: its insert is the race-safe "told once" marker, and the
+          // stream of live-location updates Telegram sends adds nothing more.
+          const r = await db.insert(t.auditEvents).values({ ...auditRow("tracker.location_ignored", "teacher", actor.userId, "skipped", { reason: "not_opted_in" }), id: `loc-ignored:${S}:${actor.userId}` }).onConflictDoNothing().run();
+          return { ignored: "location_not_opted_in", firstTime: changed(r) };
+        }
+      }
       if (r.roomId) await getRoom(r.roomId, "tracker.checkin");
       const at = now();
       const c = { id: uid(), schoolId: S, teacherId: actor.userId, roomId: r.roomId ?? null, status: r.status, source, at, expiresAt: new Date(at.getTime() + CHECKIN_TTL_MS) };
       await batch(db, [db.insert(t.teacherCheckins).values(c), audit("tracker.checkin", "room", c.roomId, "ok", { status: r.status, source })]);
-      live({ type: "tracker.checkin", teacherId: actor.userId, roomId: c.roomId, status: c.status });
+      if ((await onDuty(at)).on) live({ type: "tracker.checkin", teacherId: actor.userId, roomId: c.roomId, status: c.status });
       return { id: c.id, at: at.toISOString(), expiresAt: c.expiresAt.toISOString() };
+    },
+    async setLocationOptIn(optIn: boolean) {
+      await guard("tracker.checkin", {});
+      if (actor.role !== "teacher") throw new ForbiddenError("role_lacks_action");
+      await batch(db, [
+        db.update(t.users).set({ locationOptIn: optIn }).where(and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId))),
+        audit("tracker.location_opt_in", "teacher", actor.userId, "ok", { optIn }),
+      ]);
+    },
+    // Own history for a teacher; any teacher's for an admin (audited, for cover planning); nobody else.
+    async checkinHistory(teacherId: string, from: Date, to: Date): Promise<T.CheckinRecord[]> {
+      if (to.getTime() - from.getTime() > 31 * 86_400_000 || to < from) throw new ValidationError("window_max_31_days");
+      const own = actor.role === "teacher" && teacherId === actor.userId;
+      if (!own) {
+        if (actor.role !== "admin") { await audit("tracker.history", "teacher", teacherId, "denied", { reason: "not_self" }); throw new ForbiddenError("not_self"); }
+        await getTeacher(teacherId, "tracker.history");
+        await audit("tracker.history", "teacher", teacherId, "ok", { from: from.toISOString(), to: to.toISOString() });
+      }
+      const rows = await db.select().from(t.teacherCheckins).where(and(eq(t.teacherCheckins.schoolId, S), eq(t.teacherCheckins.teacherId, teacherId), gte(t.teacherCheckins.at, from), lte(t.teacherCheckins.at, to)))
+        .orderBy(desc(t.teacherCheckins.at)).limit(500);
+      return rows.map((c) => ({ id: c.id, roomId: c.roomId, status: c.status, source: c.source, at: c.at.toISOString(), expiresAt: c.expiresAt.toISOString() }));
     },
     async whereabouts(at: Date, teacherIds?: string[]): Promise<T.Whereabouts[]> {
       await guard("tracker.view", {});
-      const s = await school();
+      const { s, on } = await onDuty(at);
       const { date } = localParts(at, s.timezone);
       const teachers = await db.select({ id: t.users.id, name: t.users.name }).from(t.users)
         .where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher"), teacherIds ? inArray(t.users.id, teacherIds) : undefined)).orderBy(asc(t.users.name));
       if (!teachers.length) return [];
+      if (!on) return teachers.map((x) => ({ teacherId: x.id, name: x.name, status: "tracking_off", roomId: null, buildingId: null, source: "policy", ageMinutes: null, until: null, subject: null, classId: null }));
+      // A past `at` would replay check-in history. Only admins get that (audited, like checkinHistory);
+      // everyone else gets the timetable alone for any time more than a few minutes back.
+      const past = at.getTime() < now().getTime() - 5 * 60_000;
+      if (past && actor.role === "admin") await audit("tracker.history", "school", S, "ok", { at: at.toISOString(), teachers: teacherIds?.length ?? "all" });
+      const useCheckins = !past || actor.role === "admin";
       const ids = teachers.map((x) => x.id);
       const slots = await slotsFor();
       const checkins = await db.select().from(t.teacherCheckins).where(and(eq(t.teacherCheckins.schoolId, S), inArray(t.teacherCheckins.teacherId, ids), lte(t.teacherCheckins.at, at), gte(t.teacherCheckins.expiresAt, new Date(at.getTime() - CHECKIN_TTL_MS))))
@@ -793,7 +839,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const bOf = await roomBuildings();
       return teachers.map((tch) => whereIs({
         teacher: tch, at, tz: s.timezone,
-        checkin: checkins.find((c) => c.teacherId === tch.id) ?? null,
+        checkin: useCheckins ? (checkins.find((c) => c.teacherId === tch.id) ?? null) : null,
         slots: slots.filter((x) => x.teacherId === tch.id),
         coverSlots: covers.filter((c) => c.coverTeacherId === tch.id && c.state === "assigned").flatMap((c) => slots.filter((x) => x.id === c.slotId)),
         onLeave: covers.some((c) => c.absentTeacherId === tch.id),
@@ -822,8 +868,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           audit("cover.request", "teacher", teacherId, "ok", { date: r.date, slots: slots.length }),
         ]);
       } else await audit("cover.request", "teacher", teacherId, "skipped", { date: r.date, reason: "no_slots" });
-      live({ type: "cover.changed", coverRequestId: teacherId, state: "open" });
-      return (await self.listCover(r.date)).filter((c) => c.absentTeacherId === teacherId);
+      const mine = (await self.listCover(r.date)).filter((c) => c.absentTeacherId === teacherId);
+      for (const c of mine) live({ type: "cover.changed", coverRequestId: c.id, state: c.state });
+      return mine;
     },
     async listCover(date: string): Promise<T.CoverRequest[]> {
       await guard("tracker.view", {});
