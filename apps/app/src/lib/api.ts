@@ -1,0 +1,93 @@
+// API client. Errors arrive as application/problem+json (packages/core/src/errors.ts toProblem):
+// { title, status, code, correlationId }. Writes carry an Idempotency-Key so a retry can't apply twice.
+import { useCallback, useRef, useState } from "react";
+
+// shortcut: true until Backend ships the /api endpoints; flip per call by passing a real path with mock=false.
+export const MOCK = true;
+
+export class ApiProblem extends Error {
+  constructor(readonly title: string, readonly status: number, readonly code: string, readonly correlationId?: string) {
+    super(title);
+  }
+}
+
+/** Turn any failure into something a person can read; unknown errors keep a generic title. */
+export async function toApiProblem(res: Response): Promise<ApiProblem> {
+  const cid = res.headers.get("X-Correlation-Id") ?? undefined;
+  if (res.headers.get("Content-Type")?.includes("json")) {
+    try {
+      const b = (await res.json()) as { title?: string; code?: string; correlationId?: string; error?: string; reason?: string };
+      return new ApiProblem(b.title ?? friendly(res.status), res.status, b.code ?? b.error ?? "internal", b.correlationId ?? cid);
+    } catch { /* fall through to the generic message */ }
+  }
+  return new ApiProblem(friendly(res.status), res.status, "internal", cid);
+}
+
+const friendly = (status: number) =>
+  status === 401 ? "Your session ended. Sign in again." :
+  status === 403 ? "You don't have access to this." :
+  status === 404 ? "We couldn't find that." :
+  status === 409 ? "Someone changed this at the same time. Reload and try again." :
+  status === 429 ? "Too many requests. Wait a moment and try again." :
+  "Something went wrong on our side.";
+
+export async function api<T>(path: string, init: { method?: string; body?: unknown; idemKey?: string } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (init.body !== undefined && !(init.body instanceof FormData)) headers["Content-Type"] = "application/json";
+  if (init.idemKey) headers["Idempotency-Key"] = init.idemKey;
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: init.method ?? "GET", headers, credentials: "same-origin",
+      body: init.body === undefined ? undefined : init.body instanceof FormData ? init.body : JSON.stringify(init.body),
+    });
+  } catch {
+    throw new ApiProblem("Can't reach the school server. Check your connection and try again.", 0, "network");
+  }
+  if (!res.ok) throw await toApiProblem(res);
+  return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Mock request: same timing and failure shape as a real one. `?fail=1` in the URL forces an error to show the error states. */
+export async function mockRequest<T>(fn: () => T, ms = 350): Promise<T> {
+  await wait(ms);
+  if (new URLSearchParams(location.search).has("fail"))
+    throw new ApiProblem("The school server didn't answer in time.", 502, "upstream", `cor_${Math.random().toString(16).slice(2, 8)}`);
+  return fn();
+}
+
+// randomUUID needs a secure context; phones testing over a LAN IP on http don't have one.
+const newKey = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * A write from a form. One Idempotency-Key per submit: retrying the same payload after a failure reuses it,
+ * so the server applies it at most once; a different payload (another row, edited fields) gets a new key.
+ * `pending` disables the button while in flight; `pendingArgs` says which row is busy.
+ */
+export function useMutation<A extends unknown[]>(send: (idemKey: string, ...args: A) => Promise<unknown>) {
+  const [pendingArgs, setPendingArgs] = useState<A | null>(null);
+  const [error, setError] = useState<ApiProblem | null>(null);
+  const last = useRef<{ key: string; args: string } | null>(null);
+  const busy = useRef(false);
+  const run = useCallback(async (...args: A) => {
+    if (busy.current) return false;
+    busy.current = true;
+    setPendingArgs(args); setError(null);
+    try {
+      const sig = JSON.stringify(args);
+      if (last.current?.args !== sig) last.current = { key: newKey(), args: sig };
+      await send(last.current.key, ...args);
+      last.current = null;
+      return true;
+    } catch (e) {
+      setError(e instanceof ApiProblem ? e : new ApiProblem("Something went wrong.", 0, "internal"));
+      return false;
+    } finally { busy.current = false; setPendingArgs(null); }
+  }, [send]);
+  return { run, pending: pendingArgs !== null, pendingArgs, error, reset: () => { setError(null); last.current = null; } };
+}
+
+/** Mock write that applies a store action once the "request" succeeds. Path documents the real endpoint. */
+export const mockWrite = <A extends unknown[]>(_path: string, apply: (...args: A) => unknown) =>
+  (_idemKey: string, ...args: A) => mockRequest(() => apply(...args));

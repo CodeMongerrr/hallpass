@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { actions, useStore } from "../lib/store";
-import { Card, Field, PageHeader, Select, Input, cx, fmtDue } from "../ui/kit";
+import { mockWrite, useMutation } from "../lib/api";
+
+import { Button, Card, Empty, Field, PageHeader, ProblemNotice, Select, Input, cx, fmtDue } from "../ui/kit";
 import type { WorkState } from "../mocks/types";
 
 const LANGS: [string, string][] = [["en", "English"], ["hi", "हिन्दी Hindi"], ["kn", "ಕನ್ನಡ Kannada"], ["ta", "தமிழ் Tamil"], ["mr", "मराठी Marathi"], ["bn", "বাংলা Bengali"]];
@@ -19,9 +22,15 @@ export function GuardianHome() {
   const s = useStore();
   const g = s.guardians.find((x) => x.id === s.me?.userId) ?? s.guardians[0]!;
   const kids = s.students.filter((st) => g.childIds.includes(st.id));
+  const [draft, setDraft] = useState({ locale: g.locale, digestTime: g.digestTime, quiet: g.quiet });
+  const [saved, setSaved] = useState(false);
+  const m = useMutation(mockWrite("PATCH /api/me/digest", actions.updateGuardian));
+  const dirty = draft.locale !== g.locale || draft.digestTime !== g.digestTime || draft.quiet !== g.quiet;
+  const edit = (patch: Partial<typeof draft>) => { setDraft({ ...draft, ...patch }); setSaved(false); };
   return (
     <>
       <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />
+      {kids.length === 0 && <Empty title="No child linked yet">Enter the code from your child's school on the <a className="underline" href="/join">join page</a>, or send it to @hallpass_aibot in Telegram.</Empty>}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {kids.map((k) => {
           const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! })).sort((x, y) => x.a.dueAt - y.a.dueAt);
@@ -54,22 +63,27 @@ export function GuardianHome() {
 
       <h2 className="mt-10 mb-3 text-2xl font-black">Weekly note</h2>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card className="space-y-4 p-5">
-          <Field label="Language"><Select value={g.locale} onChange={(e) => actions.updateGuardian(g.id, { locale: e.target.value })}>{LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
-          <Field label="Send it on Sundays at" hint="Sent to your Telegram. Urgent notes from a teacher can still come during the week."><Input type="time" value={g.digestTime} onChange={(e) => actions.updateGuardian(g.id, { digestTime: e.target.value })} /></Field>
+        <form className="space-y-4 rounded-lg border-2 border-ink bg-white p-5 shadow-slip" onSubmit={async (e) => { e.preventDefault(); if (await m.run(g.id, draft)) setSaved(true); }}>
+          <Field label="Language"><Select value={draft.locale} onChange={(e) => edit({ locale: e.target.value })}>{LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
+          <Field label="Send it on Sundays at" hint="Sent to your Telegram. Urgent notes from a teacher can still come during the week."><Input type="time" required value={draft.digestTime} onChange={(e) => edit({ digestTime: e.target.value })} /></Field>
           <label className="flex items-start gap-3 rounded-md border-2 border-ink p-3">
-            <input type="checkbox" className="mt-1 size-5 accent-ink" checked={g.quiet} onChange={(e) => actions.updateGuardian(g.id, { quiet: e.target.checked })} />
+            <input type="checkbox" className="mt-1 size-5 accent-ink" checked={draft.quiet} onChange={(e) => edit({ quiet: e.target.checked })} />
             <span><span className="block font-semibold">Quiet mode</span><span className="text-sm text-ink-2">For exam weeks or travel. We hold everything except messages the school marks urgent. Same as sending /quiet to the bot.</span></span>
           </label>
-        </Card>
+          {m.error && <ProblemNotice compact problem={m.error} />}
+          <div className="flex items-center gap-3">
+            <Button disabled={!dirty || m.pending}>{m.pending ? "Saving…" : "Save"}</Button>
+            {saved && !dirty && <p role="status" className="text-sm font-semibold text-go">Saved</p>}
+          </div>
+        </form>
         <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip" aria-label="Preview of the weekly note">
           <div className="rounded-xl border-2 border-ink bg-white p-4">
-            <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · Sunday {g.digestTime}{g.quiet && " · held (quiet mode)"}</p>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · Sunday {draft.digestTime}{draft.quiet && " · held (quiet mode)"}</p>
             {kids.map((k) => {
               const items = s.workItems.filter((w) => w.studentId === k.id);
               return (
                 <div key={k.id} className="mt-2">
-                  <p className="font-bold">{(HEADING[g.locale] ?? HEADING.en!)(k.name.split(" ")[0]!)}</p>
+                  <p className="font-bold">{(HEADING[draft.locale] ?? HEADING.en!)(k.name.split(" ")[0]!)}</p>
                   <p className="text-[15px]">Done: {items.filter((w) => w.state === "completed").length} · Waiting on teacher: {items.filter((w) => w.state === "submitted").length} · Still to do: {items.filter((w) => !["completed", "submitted"].includes(w.state)).length}</p>
                 </div>
               );

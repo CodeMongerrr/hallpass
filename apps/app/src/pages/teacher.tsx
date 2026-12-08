@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { actions, getState, useStore, type State } from "../lib/store";
+import { mockWrite, useMutation } from "../lib/api";
+
 import { SUBJECTS } from "../mocks/data";
 import type { Proposal, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
-import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, Select, StatePill, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
 const meId = (s: State) => s.me?.userId ?? "t_rao";
@@ -154,6 +156,7 @@ export function TeacherReview() {
   const s = useStore(), nav = useNavigate();
   const p = s.proposals.find((x) => x.id === id);
   const [active, setActive] = useState<string>();
+  const m = useMutation(mockWrite("POST /api/proposals/:id/decision", actions.decideProposal));
   if (!p) return <Empty title="Not found" />;
   const open = p.questions.filter((q) => !q.answer).length;
   const done = p.state === "committed" || p.state === "rejected";
@@ -165,10 +168,11 @@ export function TeacherReview() {
       <p className="mb-2"><Link to="/teacher/review" className="inline-flex items-center text-sm underline">← Review</Link></p>
       <PageHeader kicker={`${p.documentName} · trace ${p.correlationId}`} title="Check what I read">
         {!done && <>
-          <Button tone="ghost" onClick={() => { actions.decideProposal(p.id, false); nav("/teacher/review"); }}>Discard</Button>
-          <Button tone="go" disabled={open > 0} onClick={() => actions.decideProposal(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : "Approve and publish"}</Button>
+          <Button tone="ghost" disabled={m.pending} onClick={async () => { if (await m.run(p.id, false)) nav("/teacher/review"); }}>Discard</Button>
+          <Button tone="go" disabled={open > 0 || m.pending} onClick={() => void m.run(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : m.pending ? "Publishing…" : "Approve and publish"}</Button>
         </>}
       </PageHeader>
+      {m.error && <div className="mb-4"><ProblemNotice compact problem={m.error} /></div>}
       {done && <p role="status" className={cx("mb-4 rounded-md border-2 p-3 font-semibold", p.state === "committed" ? "border-go bg-go-soft text-go" : "border-ink bg-paper")}>{p.state === "committed" ? "Published. The class group gets a new topic and students are told in DM." : "Discarded. Nothing was sent."}</p>}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="p-5 lg:sticky lg:top-16 lg:max-h-[80vh] lg:overflow-auto">
@@ -231,10 +235,11 @@ export function TeacherNew() {
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState<string>("Science");
   const [instructions, setInstructions] = useState("");
+  const m = useMutation(mockWrite("POST /api/assignments", actions.createAssignment));
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
-      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={(e) => { e.preventDefault(); actions.createAssignment({ classId, subject, title, instructions, dueAt: due }); nav("/teacher"); }}>
+      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={async (e) => { e.preventDefault(); if (await m.run({ classId, subject, title, instructions, dueAt: due })) nav("/teacher"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
@@ -254,7 +259,8 @@ export function TeacherNew() {
               <li>Reminders follow the school ladder (policy v{s.policies[0]!.version}), never in quiet hours.</li>
             </ul>
           </Card>
-          <Button className="w-full" tone="bus">Publish</Button>
+          {m.error && <ProblemNotice compact problem={m.error} />}
+          <Button className="w-full" tone="bus" disabled={m.pending}>{m.pending ? "Publishing…" : "Publish"}</Button>
         </div>
       </form>
     </>
@@ -266,6 +272,7 @@ export function TeacherSubmission() {
   const s = useStore();
   const w = s.workItems.find((x) => x.id === id);
   const [body, setBody] = useState("");
+  const m = useMutation(mockWrite("POST /api/submissions/:id/feedback", actions.giveFeedback));
   if (!w) return <Empty title="Not found" />;
   const st = s.students.find((x) => x.id === w.studentId)!, a = s.assignments.find((x) => x.id === w.assignmentId)!;
   const subs = s.submissions.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
@@ -298,9 +305,10 @@ export function TeacherSubmission() {
             <p className="text-sm text-ink-2">{st.name.split(" ")[0]} gets this in a Telegram DM. {st.linked ? "" : "They haven't linked Telegram, so it waits on the web."}</p>
             <Textarea className="mt-3" rows={5} value={body} onChange={(e) => setBody(e.target.value)} aria-label="Feedback" placeholder="What's good, and the one thing to fix" />
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button tone="ghost" disabled={!body.trim()} onClick={() => actions.giveFeedback(latest.id, "revision", body)}>Ask for revision</Button>
-              <Button tone="go" onClick={() => actions.giveFeedback(latest.id, "complete", body || "Done. Well done.")}>Mark complete</Button>
+              <Button tone="ghost" disabled={!body.trim() || m.pending} onClick={() => void m.run(latest.id, "revision", body)}>Ask for revision</Button>
+              <Button tone="go" disabled={m.pending} onClick={() => void m.run(latest.id, "complete", body || "Done. Well done.")}>Mark complete</Button>
             </div>
+            {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
           </Card>
         ) : latest && <Card className="h-fit p-5" as="div"><p>{w.state === "completed" ? "Marked complete." : "Waiting for the next attempt."}</p></Card>}
       </div>

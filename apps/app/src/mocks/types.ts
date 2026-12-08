@@ -72,3 +72,9 @@ export type StoreEvent =
   | { type: "checkin"; checkin: Checkin }
   | { type: "proposal.updated"; proposal: Pick<Proposal, "id" | "state"> }
   | { type: "audit"; event: AuditEvent };
+
+// Outbox / inbound messages that exhausted their retries and sit in the dead-letter queue.
+export type DeadLetter = {
+  id: string; queue: "outbox" | "inbound"; channel: "telegram"; kind: string; recipient: string;
+  error: string; attempts: number; failedAt: number; correlationId: string;
+};

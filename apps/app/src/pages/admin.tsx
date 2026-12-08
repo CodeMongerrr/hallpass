@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
+import { mockWrite, useMutation } from "../lib/api";
+
 import { SUBJECTS, dailyBudgetUsd } from "../mocks/data";
 import type { AuditEvent, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, PageHeader, Select, Stat, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Avatar, Button, Card, Empty, Field, Input, PageHeader, ProblemNotice, Select, Stat, Tag, Textarea, cx } from "../ui/kit";
 
 // shortcut: other classes have no seeded work items, so their heat comes from this table. Real data replaces it.
 const EXTRA_OVERDUE: Record<string, Partial<Record<string, number>>> = {
@@ -32,6 +34,7 @@ function heat(n: number) {
 
 function PauseSwitch() {
   const paused = useStore().school.agentPaused;
+  const m = useMutation(mockWrite("POST /api/school/pause", actions.togglePause));
   return (
     <Card className={cx("flex items-center gap-4 p-3", paused && "bg-pen-soft")} as="div">
       <div>
@@ -39,12 +42,13 @@ function PauseSwitch() {
         <p className="text-sm text-ink-2">{paused ? "Messages wait in the outbox." : "Replies, reminders and digests go out."}</p>
       </div>
       <button
-        role="switch" aria-checked={!paused} aria-label="Agent running"
-        onClick={() => { if (paused || confirm("Pause the agent for the whole school? Nothing will be sent until you resume.")) actions.togglePause(); }}
+        role="switch" aria-checked={!paused} aria-label="Agent running" disabled={m.pending} aria-busy={m.pending}
+        onClick={() => { if (paused || confirm("Pause the agent for the whole school? Nothing will be sent until you resume.")) void m.run(); }}
         className={cx("relative h-11 w-20 shrink-0 rounded-full border-2 border-ink transition-colors", paused ? "bg-pen" : "bg-go")}
       >
         <span className={cx("absolute top-1 size-8 rounded-full border-2 border-ink bg-white transition-[left]", paused ? "left-1" : "left-[38px]")} />
       </button>
+      {m.error && <p role="alert" className="max-w-48 text-sm text-pen">{m.error.title}</p>}
     </Card>
   );
 }
@@ -66,6 +70,33 @@ function CostMeter({ s }: { s: State }) {
         ))}
       </div>
       <p className="mt-2 text-xs text-ink-2">Red line: daily budget. Calls stop at the gateway's hard cap.</p>
+    </Card>
+  );
+}
+
+/** Messages that used up their retries (the DLQ). Retry puts one back on its queue under the same idempotency key. */
+function FailedDeliveries({ s }: { s: State }) {
+  const m = useMutation(mockWrite("POST /api/ops/dlq/:id/retry", actions.retryDelivery));
+  return (
+    <Card className={cx("mt-6 p-5", s.deadLetters.length > 0 && "border-pen")}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-lg font-extrabold">Failed deliveries <span className="text-pen tabular-nums">{s.deadLetters.length}</span></h2>
+        <p className="text-sm text-ink-2">Gave up after their retries. Fix the cause, then retry.</p>
+      </div>
+      {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
+      {s.deadLetters.length === 0 && <p className="mt-2 text-ink-2">All messages delivered. Nothing is waiting on a retry.</p>}
+      <ul className="mt-3 divide-y divide-rule">
+        {s.deadLetters.map((d) => (
+          <li key={d.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="min-w-0">
+              <p className="font-semibold">{d.kind} <span className="font-normal text-ink-2">· {d.recipient}</span></p>
+              <p className="text-sm text-pen">{d.error}</p>
+              <p className="text-xs text-ink-2">{d.queue} · {d.attempts} tries · {ago(d.failedAt)} · <Link className="underline" to={`/admin/audit/${d.correlationId}`}>{d.correlationId}</Link></p>
+            </div>
+            <Button tone="ghost" disabled={m.pending} aria-label={`Retry ${d.kind} to ${d.recipient}`} onClick={() => void m.run(d.id)}>{m.pendingArgs?.[0] === d.id ? "Retrying…" : "Retry"}</Button>
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }
@@ -155,6 +186,8 @@ export function AdminPulse() {
         </Card>
       </div>
 
+      <FailedDeliveries s={s} />
+
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
         <Card className="p-5">
           <h2 className="text-lg font-extrabold">Who's stuck</h2>
@@ -198,9 +231,11 @@ export function AdminPulse() {
 export function AdminClasses() {
   const s = useStore();
   const [invite, setInvite] = useState<{ cls: string; role: string; code: string } | null>(null);
+  const m = useMutation(mockWrite("POST /api/invites", (classId: string, cls: string, role: "student" | "guardian") => setInvite({ cls, role, code: actions.createInvite(classId, role) })));
   return (
     <>
       <PageHeader kicker={s.school.name} title="Classes and invites"><Link to="/admin/roster" className="inline-flex items-center rounded-md border-2 border-ink bg-white px-4 font-semibold shadow-slip-sm">Import roster</Link></PageHeader>
+      {m.error && <div className="mb-6"><ProblemNotice compact problem={m.error} /></div>}
       {invite && (
         <Card className="mb-6 bg-bus-soft p-5" as="div">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -217,6 +252,7 @@ export function AdminClasses() {
           </div>
         </Card>
       )}
+      {s.classes.length === 0 && <Empty title="No classes yet">Import a roster or add a class to get join codes for Telegram groups.</Empty>}
       <div className="grid gap-4 md:grid-cols-2">
         {s.classes.map((c) => {
           const pct = Math.round((c.linkedCount / c.studentCount) * 100);
@@ -233,8 +269,8 @@ export function AdminClasses() {
               </div>
               <p className="mt-3 flex -space-x-2">{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id)!; return <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button tone="bus" onClick={() => setInvite({ cls: c.name, role: "student", code: actions.createInvite(c.id, "student") })}>Invite students</Button>
-                <Button tone="ghost" onClick={() => setInvite({ cls: c.name, role: "guardian", code: actions.createInvite(c.id, "guardian") })}>Invite parents</Button>
+                <Button tone="bus" disabled={m.pending} onClick={() => void m.run(c.id, c.name, "student")}>Invite students</Button>
+                <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(c.id, c.name, "guardian")}>Invite parents</Button>
               </div>
             </Card>
           );
@@ -247,6 +283,7 @@ export function AdminClasses() {
 export function AdminRoster() {
   const s = useStore(), ri = s.rosterImport;
   const [done, setDone] = useState(false);
+  const m = useMutation(mockWrite("POST /api/classes/:id/roster/commit", () => setDone(true)));
   const open = ri.conflicts.filter((c) => !c.resolution).length;
   const keys = ["name", "className", "guardianName", "guardianPhone"] as const;
   const labels = { name: "Name", className: "Class", guardianName: "Guardian", guardianPhone: "Guardian phone" };
@@ -259,8 +296,9 @@ export function AdminRoster() {
   return (
     <>
       <PageHeader kicker={`Import · ${ri.fileName}`} title="Check possible duplicates">
-        <Button disabled={open > 0} onClick={() => setDone(true)}>{open > 0 ? `${open} left to decide` : `Import ${ri.total} rows`}</Button>
+        <Button disabled={open > 0 || m.pending} onClick={() => void m.run()}>{open > 0 ? `${open} left to decide` : m.pending ? "Importing…" : `Import ${ri.total} rows`}</Button>
       </PageHeader>
+      {m.error && <div className="mb-4"><ProblemNotice compact problem={m.error} /></div>}
       <p className="mb-6 max-w-2xl text-ink-2"><strong className="text-ink">{ri.clean} rows are ready.</strong> {ri.conflicts.length} look like someone already on the roster. Nothing is saved until you decide each one.</p>
       <ol className="space-y-4">
         {ri.conflicts.map((c, i) => (
@@ -307,6 +345,7 @@ export function AdminPolicy() {
   const [viewing, setViewing] = useState(current.version);
   const [draft, setDraft] = useState<Policy>(current);
   const [note, setNote] = useState("");
+  const m = useMutation(mockWrite("POST /api/policies", actions.savePolicy));
   const shown = s.policies.find((p) => p.version === viewing)!;
   const editing = viewing === current.version;
   const p = editing ? draft : shown;
@@ -381,12 +420,13 @@ export function AdminPolicy() {
             </section>
           </fieldset>
           {editing && (
-            <form className="mt-6 border-t-2 border-ink pt-4" onSubmit={(e) => { e.preventDefault(); actions.savePolicy({ ...draft, note }); setNote(""); }}>
+            <form className="mt-6 border-t-2 border-ink pt-4" onSubmit={async (e) => { e.preventDefault(); if (await m.run({ ...draft, note })) setNote(""); }}>
               <p className="text-sm font-semibold">{changes.length ? `Changes: ${changes.join("; ")}` : "No changes yet."}</p>
               <div className="mt-3 flex flex-wrap items-end gap-3">
                 <div className="min-w-60 flex-1"><Field label="What changed and why"><Textarea rows={1} required value={note} onChange={(e) => setNote(e.target.value)} placeholder="Shorter quiet hours after exams" /></Field></div>
-                <Button disabled={!changes.length || !note.trim()}>Publish v{current.version + 1}</Button>
+                <Button disabled={!changes.length || !note.trim() || m.pending}>{m.pending ? "Publishing…" : `Publish v${current.version + 1}`}</Button>
               </div>
+              {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
             </form>
           )}
         </Card>

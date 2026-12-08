@@ -19,12 +19,15 @@ export function applyLiveEvent(e: LiveEvent) {
 export function useLive(schoolId: string | undefined) {
   useEffect(() => {
     if (!schoolId) return;
-    let ws: WebSocket | null = null, attempt = 0, stopped = false;
+    let ws: WebSocket | null = null, attempt = 0, stopped = false, opened = false;
     let retry: ReturnType<typeof setTimeout> | undefined, ping: ReturnType<typeof setInterval> | undefined;
     const connect = () => {
-      if (attempt < 2) actions.setLive("connecting");
+      if (!opened && attempt < 2) actions.setLive("connecting");
       ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live`);
-      ws.onopen = () => { attempt = 0; actions.setLive("open"); ping = setInterval(() => ws?.send("ping"), 25_000); };
+      ws.onopen = () => {
+        // Events sent while we were away are lost, so a reconnect refetches instead of trusting the board.
+        if (opened) void actions.load();
+        opened = true; attempt = 0; actions.setLive("open"); ping = setInterval(() => ws?.send("ping"), 25_000); };
       ws.onmessage = (m) => {
         if (m.data === "pong") return;
         try { applyLiveEvent(JSON.parse(String(m.data)) as LiveEvent); } catch { /* ignore malformed frames */ }
@@ -33,7 +36,8 @@ export function useLive(schoolId: string | undefined) {
         clearInterval(ping);
         if (stopped) return;
         // No session or no live route yet (mock mode): say so, keep retrying quietly.
-        actions.setLive(attempt >= 2 ? "mock" : "closed");
+        // A socket that was live and dropped stays "reconnecting"; "demo" only means it never connected.
+        actions.setLive(opened || attempt < 2 ? "closed" : "mock");
         retry = setTimeout(connect, backoff(attempt++));
       };
     };

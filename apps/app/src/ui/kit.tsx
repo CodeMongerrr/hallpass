@@ -1,5 +1,5 @@
 // House components. Hard ink borders and an offset "slip" shadow, like a paper hall pass.
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { Link } from "react-router";
 import type { WorkState } from "../mocks/types";
 
@@ -106,3 +106,34 @@ export const fmtDue = (t: number, now = Date.now()) => {
   if (day(t) === day(now + 86_400_000)) return `tomorrow ${time}`;
   return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
 };
+
+/** Plain-words error with the trace id kept copyable for support. Never leaves a blank screen. */
+export function ProblemNotice({ problem, onRetry, compact }: { problem: { title: string; correlationId?: string }; onRetry?: () => void; compact?: boolean }) {
+  const [copied, setCopied] = useState<"" | "Copied" | "Select and copy it">("");
+  const copy = () => navigator.clipboard?.writeText(problem.correlationId!).then(() => setCopied("Copied"), () => setCopied("Select and copy it")) ?? setCopied("Select and copy it");
+  return (
+    <div role="alert" className={cx("rounded-md border-2 border-pen bg-pen-soft text-ink", compact ? "p-3 text-sm" : "p-5")}>
+      <p className={cx("font-semibold text-pen", !compact && "text-lg")}>{problem.title}</p>
+      {problem.correlationId && (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-ink-2">If it keeps happening, give support this code:</span>
+          <code className="rounded bg-white px-1.5 font-mono select-all">{problem.correlationId}</code>
+          <button type="button" className="min-h-11 px-2 underline" onClick={copy}>Copy</button>
+          <span role="status" className="text-xs text-ink-2">{copied}</span>
+        </p>
+      )}
+      {onRetry && <Button tone="ghost" className="mt-3" type="button" onClick={onRetry}>Try again</Button>}
+    </div>
+  );
+}
+
+export function Skeleton() {
+  return (
+    <div aria-busy="true" aria-live="polite" className="animate-pulse space-y-4">
+      <span className="sr-only">Loading</span>
+      <div className="h-10 w-2/3 max-w-md rounded bg-rule/60" />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="h-28 rounded-lg bg-rule/50" />)}</div>
+      <div className="h-64 rounded-lg bg-rule/40" />
+    </div>
+  );
+}

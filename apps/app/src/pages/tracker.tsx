@@ -1,10 +1,12 @@
 // Teacher tracker (PLAN section 5): the school's own floor plan, drawn from rooms (x, y, w, h, floor).
 import { useEffect, useState } from "react";
 import { actions, useStore, type State } from "../lib/store";
+import { mockWrite, useMutation } from "../lib/api";
+
 import { PERIODS } from "../mocks/data";
 import type { Room, TeacherStatus } from "../mocks/types";
 import { DAY_END, DAY_START, ago, fromMin, minuteOf, positionAt, rankCovers, toMin, type Position } from "../lib/tracker";
-import { Button, Card, Field, PageHeader, Select, cx } from "../ui/kit";
+import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../ui/kit";
 
 type Status = TeacherStatus | "unknown";
 const STATUS: Record<Status, { label: string; fill: string; text: string }> = {
@@ -49,6 +51,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
   // Covers approved today count toward load, so one free teacher isn't handed every slot.
   const teachers = s.teachers.map((t) => ({ ...t, coverThisWeek: t.coverThisWeek + approved.filter(([, id]) => id === t.id).length }));
   // A teacher covering a period is busy then too.
+  const m = useMutation(mockWrite("POST /api/cover/:id/assign", actions.approveCover));
   const withCovers = [...s.timetable, ...approved.map(([sid, tid]) => ({ ...s.timetable.find((x) => x.id === sid)!, id: `${sid}_cover`, teacherId: tid }))];
   return (
     <Card className="p-5" as="section">
@@ -75,7 +78,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
                         {ranked.map((r, i) => (
                           <li key={r.teacherId} className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-sm"><strong>{i + 1}. {name(r.teacherId)}</strong> <span className="text-ink-2">· {r.reasons.join(", ")}</span></span>
-                            {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" onClick={() => actions.approveCover(slot.id, r.teacherId)}>Approve</Button>}
+                            {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" disabled={m.pending} aria-label={`Approve ${name(r.teacherId)} to cover ${slot.start}`} onClick={() => void m.run(slot.id, r.teacherId)}>{m.pendingArgs?.[0] === slot.id && m.pendingArgs[1] === r.teacherId ? "Approving…" : "Approve"}</Button>}
                           </li>
                         ))}
                       </ul>
@@ -87,6 +90,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
           </div>
         );
       })}
+      {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
       {!canApprove && <p className="mt-3 text-sm text-ink-2">A coordinator approves cover plans.</p>}
     </Card>
   );
@@ -230,14 +234,16 @@ function CheckIn({ s }: { s: State }) {
   const me = s.me!.userId;
   const [roomId, setRoomId] = useState("r_staff");
   const [status, setStatus] = useState<TeacherStatus>("free");
+  const m = useMutation(mockWrite("POST /api/checkins", actions.checkin));
   return (
     <Card className="p-4" as="div">
       <h2 className="font-extrabold">I'm here</h2>
       <p className="text-sm text-ink-2">Same as /here in Telegram. Only staff see this, and only during school hours.</p>
-      <form className="mt-2 grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); actions.checkin({ teacherId: me, roomId: status === "off_campus" || status === "on_leave" ? undefined : roomId, status, via: "web" }); }}>
+      <form className="mt-2 grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); void m.run({ teacherId: me, roomId: status === "off_campus" || status === "on_leave" ? undefined : roomId, status, via: "web" }); }}>
         <Field label="Room"><Select value={roomId} onChange={(e) => setRoomId(e.target.value)}>{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
         <Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value as TeacherStatus)}>{(["in_room", "free", "on_duty", "off_campus"] as const).map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}</Select></Field>
-        <Button tone="bus" className="col-span-2">Check in</Button>
+        {m.error && <div className="col-span-2"><ProblemNotice compact problem={m.error} /></div>}
+        <Button tone="bus" className="col-span-2" disabled={m.pending}>{m.pending ? "Checking in…" : "Check in"}</Button>
       </form>
     </Card>
   );

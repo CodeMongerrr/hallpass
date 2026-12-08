@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
+import { mockWrite, useMutation } from "../lib/api";
+
 import { ago } from "../lib/tracker";
-import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 
 const SUBJECT_COLOR: Record<string, string> = { Maths: "bg-sky", Science: "bg-go", English: "bg-plum", Hindi: "bg-[#f08a4b]", Social: "bg-ink-2", Computer: "bg-bus" };
 const myWork = (s: State) => s.workItems.filter((w) => w.studentId === (s.me?.userId ?? "s_0")).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
@@ -37,11 +39,23 @@ function WeekStrip({ items }: { items: ReturnType<typeof myWork> }) {
 
 function StuckForm({ workId, onDone }: { workId: string; onDone: () => void }) {
   const [reason, setReason] = useState("");
+  const m = useMutation(mockWrite("POST /api/work/:id/transition {stuck}", actions.moveWork));
   return (
-    <form className="mt-3 space-y-2 rounded-md border-2 border-pen bg-pen-soft p-3" onSubmit={(e) => { e.preventDefault(); actions.moveWork(workId, "blocked", reason); onDone(); }}>
+    <form className="mt-3 space-y-2 rounded-md border-2 border-pen bg-pen-soft p-3" onSubmit={async (e) => { e.preventDefault(); if (await m.run(workId, "blocked", reason)) onDone(); }}>
       <Field label="What are you stuck on?" hint="Your teacher sees exactly this. Reminders pause while they look."><Input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Q9, I don't know how to find a common denominator" /></Field>
-      <div className="flex gap-2"><Button tone="pen">Tell my teacher</Button><Button tone="ghost" type="button" onClick={onDone}>Cancel</Button></div>
+      {m.error && <ProblemNotice compact problem={m.error} />}
+      <div className="flex gap-2"><Button tone="pen" disabled={m.pending}>{m.pending ? "Sending…" : "Tell my teacher"}</Button><Button tone="ghost" type="button" onClick={onDone}>Cancel</Button></div>
     </form>
+  );
+}
+
+function OnIt({ workId }: { workId: string }) {
+  const m = useMutation(mockWrite("POST /api/work/:id/transition {progress}", actions.moveWork));
+  return (
+    <>
+      <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(workId, "in_progress")}>I'm on it</Button>
+      {m.error && <div className="w-full"><ProblemNotice compact problem={m.error} /></div>}
+    </>
   );
 }
 
@@ -65,6 +79,7 @@ export function StudentHome() {
       <h2 className="mb-2 text-xl font-black">This week</h2>
       <WeekStrip items={items} />
       <h2 className="mt-8 mb-3 text-xl font-black">My work</h2>
+      {items.length === 0 && <Empty title="Nothing assigned yet">When a teacher sets work for your class it shows up here and in Telegram.</Empty>}
       <ul className="grid gap-3 md:grid-cols-2">
         {items.map(({ w, a }) => {
           const late = a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted";
@@ -81,7 +96,7 @@ export function StudentHome() {
               {w.state !== "completed" && w.state !== "submitted" && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   <LinkButton to={`/student/submit/${w.id}`} tone="bus">{w.state === "revision_requested" ? "Hand in again" : "Hand in"}</LinkButton>
-                  {w.state === "assigned" && <Button tone="ghost" onClick={() => actions.moveWork(w.id, "in_progress")}>I'm on it</Button>}
+                  {w.state === "assigned" && <OnIt workId={w.id} />}
                   {w.state !== "blocked" && <Button tone="ghost" onClick={() => setStuck(w.id)}>I'm stuck</Button>}
                 </div>
               )}
@@ -111,6 +126,7 @@ export function StudentSubmit() {
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [sent, setSent] = useState(false);
+  const m = useMutation(mockWrite("POST /api/work/:id/submissions", actions.submitWork));
   const w = s.workItems.find((x) => x.id === workId);
   if (!w) return <Empty title="Not found" />;
   const a = s.assignments.find((x) => x.id === w.assignmentId)!;
@@ -138,7 +154,7 @@ export function StudentSubmit() {
               </button>
             ))}
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); actions.submitWork(w.id, kind === "text" ? { kind, text } : { kind, fileName: file?.name }); setSent(true); }} className="space-y-4">
+          <form onSubmit={async (e) => { e.preventDefault(); if (await m.run(w.id, kind === "text" ? { kind, text } : { kind, fileName: file?.name })) setSent(true); }} className="space-y-4">
             {kind === "text" ? (
               <Field label="Your answer"><Textarea required rows={8} value={text} onChange={(e) => setText(e.target.value)} /></Field>
             ) : (
@@ -148,7 +164,8 @@ export function StudentSubmit() {
                 <input type="file" required className="sr-only" accept={kind === "photo" ? "image/*" : ".pdf,.doc,.docx,image/*"} {...(kind === "photo" ? { capture: "environment" as const } : {})} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
               </label>
             )}
-            <Button tone="bus" className="w-full" disabled={kind === "text" ? !text.trim() : !file}>Hand in</Button>
+            {m.error && <ProblemNotice compact problem={m.error} />}
+            <Button tone="bus" className="w-full" disabled={m.pending || (kind === "text" ? !text.trim() : !file)}>{m.pending ? "Sending…" : m.error ? "Try again" : "Hand in"}</Button>
             <p className="text-center text-sm text-ink-2">You can also send it to @hallpass_aibot in Telegram, including as a voice note.</p>
           </form>
         </Card>

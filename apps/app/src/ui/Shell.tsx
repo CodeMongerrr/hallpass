@@ -1,9 +1,10 @@
+import { useEffect } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { useLive } from "../lib/live";
 import { demoAccounts } from "../mocks/data";
 import type { Role } from "../mocks/types";
-import { cx } from "./kit";
+import { ProblemNotice, Skeleton, cx } from "./kit";
 
 export const HOME: Record<Role, string> = { admin: "/admin", teacher: "/teacher", student: "/student", guardian: "/guardian" };
 
@@ -25,10 +26,11 @@ export function Logo({ className }: { className?: string }) {
 
 function LiveDot() {
   const live = useStore().liveStatus;
-  const label = { open: "Live", connecting: "Connecting", closed: "Reconnecting", mock: "Demo data" }[live];
+  const label = { open: "Live", connecting: "Connecting", closed: "Reconnecting…", mock: "Demo data" }[live];
+  // Quiet on purpose: a dropped socket is routine; the data refetches when it comes back.
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-semibold" role="status" aria-live="polite">
-      <span className={cx("size-2.5 rounded-full border border-ink", live === "open" ? "bg-go" : live === "mock" ? "bg-bus" : "bg-pen animate-pulse")} />
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-2" role="status" aria-live="polite">
+      <span className={cx("size-2.5 rounded-full border border-ink", live === "open" ? "bg-go" : live === "mock" ? "bg-bus" : "bg-white")} />
       {label}
     </span>
   );
@@ -58,6 +60,7 @@ function RoleSwitch() {
 export function Shell({ allow }: { allow: Role[] }) {
   const s = useStore(), me = s.me;
   useLive(me?.schoolId);
+  useEffect(() => { if (me?.schoolId) void actions.load(); }, [me?.schoolId]);
   if (!me) return <Navigate to="/login" replace />;
   if (!allow.includes(me.role)) return <Navigate to={HOME[me.role]} replace />;
   const nav = NAV[me.role];
@@ -100,7 +103,14 @@ export function Shell({ allow }: { allow: Role[] }) {
           </div>
         </div>
         <main id="main" className="mx-auto max-w-7xl px-4 py-6 sm:px-8 sm:py-8">
-          <Outlet />
+          {s.sync.at === null
+            ? s.sync.status === "error" ? <ProblemNotice problem={s.sync.error!} onRetry={() => void actions.load()} /> : <Skeleton />
+            : <>
+                {s.sync.status === "error" && (
+                  <div className="mb-4"><ProblemNotice compact problem={{ ...s.sync.error!, title: `Couldn't refresh. Showing data from ${new Date(s.sync.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. ${s.sync.error!.title}` }} onRetry={() => void actions.load()} /></div>
+                )}
+                <Outlet />
+              </>}
         </main>
       </div>
     </div>

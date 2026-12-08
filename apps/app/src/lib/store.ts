@@ -3,6 +3,7 @@
 // shortcut: all state is mock and resets on reload; replace action bodies with fetch() calls as Backend endpoints land.
 import { useSyncExternalStore } from "react";
 import * as seed from "../mocks/data";
+import { ApiProblem, mockRequest } from "./api";
 import type { Assignment, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 
 const initial = {
@@ -13,6 +14,9 @@ const initial = {
   checkins: seed.checkins, coverApprovals: {} as Record<string, string>,
   me: loadMe(),
   liveStatus: "connecting" as "connecting" | "open" | "closed" | "mock",
+  deadLetters: seed.deadLetters,
+  // School data load. `at` is when the shown data was last fetched; null until the first load.
+  sync: { status: "loading" as "loading" | "ready" | "error", error: null as ApiProblem | null, at: null as number | null },
 };
 export type State = typeof initial;
 
@@ -33,7 +37,7 @@ function loadMe(): Me | null {
   try { const raw = localStorage.getItem("hallpass.me"); return raw ? (JSON.parse(raw) as Me) : null; } catch { return null; }
 }
 
-let n = 0;
+let n = 0, loadSeq = 0;
 const uid = (p: string) => `${p}_${Date.now().toString(36)}${(n++).toString(36)}`;
 const cor = () => `cor_${Math.random().toString(16).slice(2, 8)}`;
 function log(e: Omit<AuditEvent, "id" | "at">) {
@@ -44,6 +48,30 @@ const myName = (s: State) => s.me?.name ?? "Someone";
 export const actions = {
   signIn(me: Me) { localStorage.setItem("hallpass.me", JSON.stringify(me)); set(() => ({ me })); },
   signOut() { localStorage.removeItem("hallpass.me"); set(() => ({ me: null })); },
+  /** (Re)fetch school data. Runs on sign-in and on every live reconnect so nothing stays silently stale. */
+  async load() {
+    const seq = ++loadSeq; // a reconnect refetch can overlap the mount load; only the newest result lands
+    set((s) => ({ sync: { ...s.sync, status: "loading", error: null } }));
+    try {
+      // shortcut: mock fetch keeps the seeded data; replace with GET /api/... calls that fill these slices.
+      await mockRequest(() => undefined, state.sync.at ? 250 : 500);
+      if (seq !== loadSeq) return;
+      set(() => ({ sync: { status: "ready", error: null, at: Date.now() } }));
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      set((s) => ({ sync: { ...s.sync, status: "error", error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the school.", 0, "internal") } }));
+    }
+  },
+  retryDelivery(id: string) {
+    set((s) => {
+      const d = s.deadLetters.find((x) => x.id === id);
+      if (!d) return {}; // already retried
+      return {
+        deadLetters: s.deadLetters.filter((x) => x.id !== id),
+        audit: [log({ correlationId: d.correlationId, actorKind: "user", actorName: myName(s), action: "outbox.redrive", outcome: "ok", channel: "web", detail: `${d.kind} to ${d.recipient}` }), ...s.audit],
+      };
+    });
+  },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 
   applyLive(e: StoreEvent) {
