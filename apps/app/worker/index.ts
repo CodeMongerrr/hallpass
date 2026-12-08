@@ -3,8 +3,9 @@ import { AppError, AuthError, ForbiddenError, RateLimited, ValidationError, isRe
 import { api } from "./api";
 import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
-import { telegramWebhook, type InboundMsg } from "./channels/gateway";
-import { processInbound } from "./channels/inbound";
+import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
+import { syncAllGuilds } from "./channels/discord-guild";
+import { processInbound, retryable } from "./channels/inbound";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
 import { reconcile } from "./jobs/reconcile";
@@ -36,6 +37,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 app.route("/api", api);
 
 app.post("/webhooks/telegram", (c) => telegramWebhook(c.req.raw, c.env));
+app.post("/webhooks/discord", (c) => discordWebhook(c.req.raw, c.env));
 
 // Live dashboard socket. The school comes from the session, never from the URL.
 app.get("/live", async (c) => {
@@ -106,7 +108,7 @@ export default {
         try { await processInbound(env, m.body.inboundId); m.ack(); } // done, skipped or dead (permanent): all final
         catch (err) {
           console.error(JSON.stringify({ at: "inbound", inboundId: m.body.inboundId, attempt: m.attempts, error: String((err as Error)?.message ?? err).slice(0, 200) }));
-          if (!isRetryable(err)) m.ack(); // processInbound already parked it as dead
+          if (!retryable(err)) m.ack(); // processInbound already parked it as dead
           else m.retry({ delaySeconds: jitter(Math.min(300, 5 * 2 ** m.attempts)) });
         }
       }
@@ -114,7 +116,7 @@ export default {
   },
   async scheduled(ctrl: ScheduledController, env: Env, ctx: ExecutionContext) {
     const now = ctrl.scheduledTime;
-    const jobs = ctrl.cron === "* * * * *" ? [reconcile(env, now)] : [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now)];
+    const jobs = ctrl.cron === "* * * * *" ? [reconcile(env, now)] : [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env)];
     ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
       for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
     }));

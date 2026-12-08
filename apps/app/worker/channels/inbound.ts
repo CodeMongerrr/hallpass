@@ -1,9 +1,10 @@
 // Inbound consumer: claim -> resolve who and where (links only, never message text) -> link commands ->
 // files to R2 -> classify -> handler. Unlinked people get onboarding only; their messages are redacted.
-import { can, isRetryable, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
-import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, type Inbound } from "@hallpass/channels";
+import { AppError, can, isRetryable, UpstreamError, ValidationError, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
+import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, ProviderError, type Inbound } from "@hallpass/channels";
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
+import { setupGuild, syncRoles } from "./discord-guild";
 
 type Meta = Omit<Inbound, "envelope">;
 // Longer than the worst route: a 30 s download plus model calls with fallback. Finishing writes check the lease is still ours.
@@ -28,47 +29,72 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
   if (!row) return "skipped"; // done, dead, or another delivery holds it
 
   const e = JSON.parse(row.envelope) as Envelope;
+  const meta = JSON.parse(row.meta ?? "{}") as Meta;
   try {
-    const kept = await route(env, e, JSON.parse(row.meta ?? "{}") as Meta);
+    const kept = await route(env, e, meta, row.attempts >= MAX_INBOUND_ATTEMPTS);
     // Messages from people we do not know are not kept: drop text and name, keep ids for dedupe.
-    await env.DB.prepare(`UPDATE inbound_messages SET status = 'done', school_id = ?, envelope = ?, error = NULL, locked_until = NULL WHERE id = ? AND locked_until = ?`)
+    // The Discord interaction token (a 15-minute credential) is not kept once the message is handled.
+    await env.DB.prepare(`UPDATE inbound_messages SET status = 'done', school_id = ?, envelope = ?, error = NULL, locked_until = NULL,
+        meta = json_remove(meta, '$.discord.token') WHERE id = ? AND locked_until = ?`)
       .bind(e.schoolId ?? null, JSON.stringify(scrub(e, kept)), inboundId, lease).run();
     return "done";
   } catch (err) {
     // A 4xx-type error will fail the same way again: park it as dead instead of looping.
-    const permanent = !isRetryable(err);
+    const permanent = !retryable(err);
     const status = permanent || row.attempts >= MAX_INBOUND_ATTEMPTS ? "dead" : "failed";
     // Dead rows of linked people keep their content so an admin can retry them from the dashboard (GET /ops/dead);
     // strangers' rows keep ids only. school_id makes them visible to that school. A twin that lost the lease writes nothing.
     await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL, envelope = ?, school_id = ? WHERE id = ? AND locked_until = ?`)
       .bind(status, (err as Error)?.name ?? "Error", JSON.stringify(status === "dead" ? scrub(e, !!e.from.userId) : e), e.schoolId ?? null, inboundId, lease).run();
+    // Discord shows "thinking..." until we answer; a dead row must not leave it spinning.
+    if (status === "dead" && meta.discord?.token && !(err instanceof ModelGaveUp)) {
+      await enqueue(env, { idemKey: `failed:${e.id}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: "discord", chatId: e.chat.id,
+        payload: { kind: "followup", token: meta.discord.token, text: "Something went wrong on our side. It's logged; please try again in a while." } }).catch(() => undefined);
+    }
     throw err; // the queue handler acks non-retryable errors and retries the rest
   }
 }
+
+// Provider errors know whether they are worth retrying (403 is not); everything else follows core's rule.
+export const retryable = (err: unknown) => (err instanceof ProviderError ? err.retryable : isRetryable(err));
 
 type Identity = { userId: string; schoolId: string; role: Role };
 type ClassChat = { schoolId: string; classId: string };
 
 // Returns false when the message was ignored (unknown sender), so the caller redacts it.
-async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
+// The model gave up for good (unreadable input, or still failing on the last attempt). The person has been told;
+// the row goes dead so it is on the dashboard with a retry button, and the queue stops.
+class ModelGaveUp extends AppError { readonly status = 503; readonly code = "model_failure"; }
+export const MODEL_BUSY_REPLY = "I couldn't process that just now. Your message is saved and a teacher will see it.";
+export const MODEL_UNREADABLE_REPLY = "I couldn't read that. Please send it again as plain text, a PDF or a clear photo.";
+
+async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promise<boolean> {
   const api = tg(env);
   let who = await env.DB.prepare(
     `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role FROM channel_identities ci JOIN users u ON u.id = ci.user_id
-     WHERE ci.channel = 'telegram' AND ci.channel_user_id = ?`,
-  ).bind(e.from.channelUserId).first<Identity>();
+     WHERE ci.channel = ? AND ci.channel_user_id = ?`,
+  ).bind(e.channel, e.from.channelUserId).first<Identity>();
   const cc = e.chat.type === "group"
-    ? await env.DB.prepare(`SELECT school_id AS schoolId, class_id AS classId FROM class_chats WHERE channel = 'telegram' AND chat_id = ?`).bind(e.chat.id).first<ClassChat>()
+    ? await env.DB.prepare(`SELECT school_id AS schoolId, class_id AS classId FROM class_chats WHERE channel = ? AND chat_id = ?`).bind(e.channel, e.chat.id).first<ClassChat>()
     : null;
+  // A Discord server belongs to one school once /hallpass setup has run; its non-class channels (staff room) count too.
+  const dg = meta.discord?.guildId
+    ? await env.DB.prepare(`SELECT school_id AS schoolId FROM discord_guilds WHERE guild_id = ?`).bind(meta.discord.guildId).first<{ schoolId: string }>()
+    : null;
+  const placeSchool = cc?.schoolId ?? dg?.schoolId;
   // A person linked at school A is a stranger in school B's group.
-  if (who && cc && who.schoolId !== cc.schoolId) who = null;
-  if (cc) { e.chat.classId = cc.classId; e.schoolId = cc.schoolId; }
+  if (who && placeSchool && who.schoolId !== placeSchool) who = null;
+  if (placeSchool) e.schoolId = placeSchool;
+  if (cc) e.chat.classId = cc.classId;
   if (who) { e.from.userId = who.userId; e.schoolId = who.schoolId; }
 
   let n = 0;
+  // Discord: every answer is an ephemeral follow-up to the interaction, so it is private wherever it was asked.
+  const ixToken = meta.discord?.token;
   const reply: Reply = (text, opts) => enqueue(env, {
-    idemKey: `reply:${e.id}:${n++}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId,
+    idemKey: opts?.key ? `${opts.key}:${e.id}` : `reply:${e.id}:${n++}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: e.channel,
     chatId: opts?.dm ? e.from.channelUserId : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
-    payload: { kind: "text", text, buttons: opts?.buttons },
+    payload: ixToken ? { kind: "followup", token: ixToken, text, buttons: opts?.buttons } : { kind: "text", text, buttons: opts?.buttons },
   }).then(() => undefined);
 
   if (meta.member) { await onMember(env, e, meta.member, cc, reply); return false; } // nothing to keep but the event
@@ -76,20 +102,25 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
   if (cmd === "/start" && e.chat.type === "private") { await onStart(env, e, who, args[0], reply); return true; }
+  if (e.channel === "discord" && cmd === "/link") { await onStart(env, e, who, args[0], reply); return true; } // Discord /link = invite code
   if (cmd === "/link" && e.chat.type === "group") { await onLink(env, e, who, args[0], cc, reply); return true; }
+  if (e.channel === "discord" && cmd === "/hallpass") { await onHallpass(env, e, who, args[0], meta, reply); return true; }
 
   if (!who) {
-    if (e.chat.type === "private") await reply(`Hi! I'm the Hallpass school assistant. Open the invite link your teacher or school sent you to get started.`);
+    if (e.chat.type === "private" || ixToken) await reply(`Hi! I'm the Hallpass school assistant. Open the invite link your teacher or school sent you to get started${ixToken ? ", or use /link <code>" : ""}.`);
     return false;
   }
-  if (e.chat.type === "group" && !cc) return false; // group not linked to a class yet
+  if (e.chat.type === "group" && !placeSchool) { // group or server not linked to the school yet
+    if (ixToken) await reply("This server isn't set up for Hallpass yet. A school admin runs /hallpass setup.");
+    return false;
+  }
 
   const actor = await loadActor(env, who);
   const ctx: IntentCtx = { env, envelope: e, actor, reply };
   if (e.kind === "button") { await onButton(env, ctx); return true; }
 
   // Private work does not belong in the class group: take it out, receipt in DM, then handle it there.
-  const movedToDm = e.chat.type === "group" && who.role === "student" && !!meta.media;
+  const movedToDm = e.channel === "telegram" && e.chat.type === "group" && who.role === "student" && !!meta.media;
   if (movedToDm) {
     const [, messageId] = e.providerMessageId.split(":");
     await enqueue(env, { idemKey: `del:${e.id}`, schoolId: e.schoolId!, correlationId: e.correlationId, chatId: e.chat.id, payload: { kind: "delete", messageId: messageId! } });
@@ -106,9 +137,19 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
   const school = await env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(who.schoolId).first<{ timezone: string }>();
   const classLabel = cc ? (await env.DB.prepare(`SELECT name FROM classes WHERE id = ?`).bind(cc.classId).first<{ name: string }>())?.name : undefined;
   // Live location sends an update every few seconds: it is a check-in, no model needed.
-  const c = e.kind === "location"
-    ? { result: { intent: "teacher_checkin" as const, confidence: 1, entities: {}, missing: [], rationale: "location" }, alternatives: [], decision: "act" as const, warnings: [], promptVersion: "rule", model: "none" }
-    : await deps.classify(env, e, { role: who.role, openAssignments: open, classLabel, timezone: school?.timezone });
+  let c: Awaited<ReturnType<typeof deps.classify>>;
+  try {
+    c = e.kind === "location"
+      ? { result: { intent: "teacher_checkin" as const, confidence: 1, entities: {}, missing: [], rationale: "location" }, alternatives: [], decision: "act" as const, warnings: [], promptVersion: "rule", model: "none" }
+      : await deps.classify(env, e, { role: who.role, openAssignments: open, classLabel, timezone: school?.timezone });
+  } catch (err) {
+    // UpstreamError: the queue retries; only the last attempt gives up. ValidationError: no retry.
+    const upstream = err instanceof UpstreamError, unreadable = err instanceof ValidationError;
+    if (!(upstream || unreadable) || (upstream && !lastTry)) throw err;
+    await audit(env, e, who.userId, "model_failure", "failed", { code: (err as AppError).code, retryable: upstream });
+    await reply(upstream ? MODEL_BUSY_REPLY : MODEL_UNREADABLE_REPLY, { dm: movedToDm, key: "model_failure" });
+    throw new ModelGaveUp((err as Error).message);
+  }
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   await deps.handle(dmCtx, c.result, c);
   return true;
@@ -116,7 +157,11 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
 
 async function storeMedia(env: Env, e: Envelope, m: NonNullable<Meta["media"]>) {
   if (m.bytes && m.bytes > MAX_UPLOAD_BYTES) return { ok: false as const, reason: "too_large" };
-  const bytes = await tg(env).download(m.fileId, MAX_UPLOAD_BYTES).catch((err) => {
+  if (e.channel === "discord" && !discordCdn(m.fileId)) {
+    await audit(env, e, e.from.userId ?? null, "upload.rejected", "denied", { reason: "host_not_allowed" });
+    return { ok: false as const, reason: "type_not_allowed" };
+  }
+  const bytes = await (e.channel === "discord" ? downloadDiscord(m.fileId, MAX_UPLOAD_BYTES) : tg(env).download(m.fileId, MAX_UPLOAD_BYTES)).catch((err) => {
     if (err?.status === 413) return null;
     throw err;
   });
@@ -163,10 +208,10 @@ async function openAssignments(env: Env, a: Actor, e: Envelope) {
 // /start and /link are where codes get guessed. Count attempts from this Telegram user in the last hour.
 async function tooManyAttempts(env: Env, e: Envelope) {
   const r = await env.DB.prepare(
-    `SELECT count(*) AS n FROM inbound_messages WHERE channel = 'telegram' AND received_at > ?
+    `SELECT count(*) AS n FROM inbound_messages WHERE channel = ? AND received_at > ?
      AND json_extract(envelope, '$.from.channelUserId') = ? AND json_extract(envelope, '$.kind') = 'command'
      AND (json_extract(envelope, '$.text') LIKE '/start %' OR json_extract(envelope, '$.text') LIKE '/link %')`,
-  ).bind(Date.now() - 3_600_000, e.from.channelUserId).first<{ n: number }>();
+  ).bind(e.channel, Date.now() - 3_600_000, e.from.channelUserId).first<{ n: number }>();
   return (r?.n ?? 0) > LINK_ATTEMPTS_PER_HOUR;
 }
 
@@ -182,6 +227,9 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
     WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`).bind(await hashCode(code), now)
     .first<{ id: string; schoolId: string; role: Role; studentId: string | null; classId: string | null }>();
   if (!inv || inv.role === "admin") return reply("That code doesn't work. It may be used or expired; ask for a new one.");
+  // Linked at another school (who was cleared for this place): one account, one school per chat app.
+  if (!who && (await env.DB.prepare(`SELECT 1 AS x FROM channel_identities WHERE channel = ? AND channel_user_id = ?`).bind(e.channel, e.from.channelUserId).first()))
+    return reply("This account is already linked to another school. Ask that school to unlink it first.");
 
   const student = inv.studentId
     ? await env.DB.prepare(`SELECT id, user_id AS userId, name FROM students WHERE id = ? AND school_id = ?`).bind(inv.studentId, inv.schoolId).first<{ id: string; userId: string | null; name: string }>()
@@ -196,7 +244,7 @@ async function onStart(env: Env, e: Envelope, who: Identity | null, code: string
   const chained = "changes() = 1";
   const stmts = [env.DB.prepare(`UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL`).bind(now, inv.id)];
   if (newUser) stmts.push(env.DB.prepare(`INSERT INTO users (id, school_id, role, name, locale, created_at) SELECT ?, ?, ?, ?, 'en', ? WHERE ${chained}`).bind(userId, inv.schoolId, inv.role, name, now));
-  if (!who) stmts.push(env.DB.prepare(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) SELECT 'telegram', ?, ?, ?, ? WHERE ${chained}`).bind(e.from.channelUserId, userId, inv.schoolId, now));
+  if (!who) stmts.push(env.DB.prepare(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) SELECT ?, ?, ?, ?, ? WHERE ${chained}`).bind(e.channel, e.from.channelUserId, userId, inv.schoolId, now));
   if (inv.role === "student" && newUser) stmts.push(env.DB.prepare(`UPDATE students SET user_id = ? WHERE id = ? AND user_id IS NULL AND ${chained}`).bind(userId, student!.id));
   // Linking through the invite is the guardian's opt-in; /quiet pauses it.
   if (inv.role === "guardian") stmts.push(env.DB.prepare(`INSERT INTO student_guardians (school_id, student_id, guardian_id, relation, opted_in_at) SELECT ?, ?, ?, NULL, ? WHERE ${chained} ON CONFLICT DO NOTHING`).bind(inv.schoolId, student!.id, userId, now));
@@ -288,6 +336,49 @@ export function auditStmt(env: Env, e: Envelope, actorId: string | null, action:
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ifChanged ? "changes() = 1" : "1"}`)
     .bind(crypto.randomUUID(), e.schoolId, e.correlationId, actorId, actorId ? "user" : "system", action, outcome, detail ? JSON.stringify(detail) : null, Date.now());
 }
+// Attachments come as CDN URLs inside the interaction. Only Discord's own CDN is fetched (no SSRF through a forged URL).
+const discordCdn = (url: string) => {
+  try { const u = new URL(url); return u.protocol === "https:" && ["cdn.discordapp.com", "media.discordapp.net"].includes(u.hostname); } catch { return false; }
+};
+async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Array> {
+  if (!discordCdn(url)) throw new ValidationError("attachment_host_not_allowed");
+  const u = new URL(url);
+  const res = await fetch(u, { signal: AbortSignal.timeout(30_000), redirect: "error" });
+  if (!res.ok || !res.body) throw new UpstreamError(`discord cdn ${res.status}`);
+  if (Number(res.headers.get("content-length") ?? 0) > maxBytes) throw Object.assign(new Error("too large"), { status: 413 });
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += c.byteLength;
+    if (size > maxBytes) throw Object.assign(new Error("too large"), { status: 413 });
+    chunks.push(c);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
+}
+
+// /hallpass setup | sync: a linked Hallpass admin who is also a Discord server admin.
+async function onHallpass(env: Env, e: Envelope, who: Identity | null, sub: string | undefined, meta: Meta, reply: Reply) {
+  const guildId = meta.discord?.guildId;
+  if (!guildId) return reply("Run this inside your school's Discord server.");
+  if (!who || who.role !== "admin" || !meta.discord?.isAdmin) {
+    if (who) await audit(env, e, who.userId, `discord.${sub ?? "hallpass"}`, "denied", { guildId });
+    return reply("Only a school admin who is also a server admin can do this.");
+  }
+  if (sub === "setup") {
+    const r = await setupGuild(env, guildId, who.schoolId, who.userId);
+    await syncRoles(env, guildId);
+    return reply(`Server ready: ${r.classes} classes, ${r.created} new channels and roles. Run /hallpass sync after roster changes.`);
+  }
+  if (sub === "sync") {
+    const r = await syncRoles(env, guildId);
+    return reply(`Roles synced: ${r.added} added, ${r.removed} removed.`);
+  }
+  return reply("Use /hallpass setup or /hallpass sync.");
+}
+
 export async function audit(env: Env, e: Envelope, actorId: string | null, action: string, outcome: Outcome, detail?: unknown) {
   await auditStmt(env, e, actorId, action, outcome, detail)?.run();
 }

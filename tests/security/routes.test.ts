@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class {}, WorkflowEntrypoint: class {} }));
+vi.mock("cloudflare:workflows", () => ({ NonRetryableError: class extends Error {} }));
 const worker = (await import("../../apps/app/worker/index")).default;
 const { deps } = await import("../../apps/app/worker/channels/deps");
 import { makeEnv, seed } from "./harness";

@@ -6,13 +6,15 @@ import type { ChannelAdapter, Inbound, MediaRef, OutMessage } from "./index";
 type TgUser = { id: number; is_bot: boolean; first_name: string; last_name?: string; username?: string };
 type TgChat = { id: number; type: "private" | "group" | "supergroup" | "channel"; is_forum?: boolean; title?: string };
 
-export class TelegramError extends Error {
+// A provider API call failed. status 599 = network or timeout.
+export class ProviderError extends Error {
   constructor(readonly method: string, readonly status: number, readonly description: string, readonly retryAfter?: number) {
-    super(`telegram ${method} ${status}: ${description}`);
+    super(`${method} ${status}: ${description}`);
   }
   // 429 and 5xx are worth retrying; 400/403 (bad request, bot blocked, kicked) are not.
   get retryable() { return this.status === 429 || this.status >= 500; }
 }
+export class TelegramError extends ProviderError {}
 
 // Compare digests so the time taken does not depend on where the strings differ, or on their length.
 export async function safeEqual(a: string, b: string): Promise<boolean> {
@@ -71,7 +73,8 @@ export class Telegram implements ChannelAdapter {
     if (cm) {
       const who: TgUser = cm.new_chat_member.user;
       const envelope: Envelope = {
-        ...base, providerMessageId: `upd:${u.update_id}`, kind: "command", text: "/_member",
+        ...base, providerMessageId: `upd:${u.update_id}`, kind: "member",
+        member: { change: ["member", "restricted", "administrator", "creator"].includes(cm.new_chat_member.status) ? "joined" : "left", channelUserId: String(who.id) },
         from: { channelUserId: String(cm.from.id), displayName: name(cm.from) },
         chat: { id: String(cm.chat.id), type: chatType(cm.chat) },
       };

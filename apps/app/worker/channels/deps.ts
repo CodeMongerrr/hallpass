@@ -6,7 +6,8 @@ import type { IntentResult } from "@hallpass/core";
 import { createHarness, d1RunSink, type Classification, type ClassifyContext } from "@hallpass/ai";
 import { db } from "@hallpass/db";
 
-export type Reply = (text: string, opts?: { buttons?: ({ id: string; label: string } | { url: string; label: string })[][]; dm?: boolean }) => Promise<void>;
+// key: a fixed idempotency key for a one-off message (default: one per reply in order).
+export type Reply = (text: string, opts?: { buttons?: ({ id: string; label: string } | { url: string; label: string })[][]; dm?: boolean; key?: string }) => Promise<void>;
 
 export type IntentCtx = {
   env: Env;

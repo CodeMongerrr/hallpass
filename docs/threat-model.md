@@ -41,6 +41,10 @@ Identity, school and class are resolved only from stored links: `channel_identit
 | T15 | **Telegram rate limits** (30 msg/s global, 20/min per group). | 429 `retry_after` honoured exactly; backoff otherwise. | covered; no proactive pacing (F6) |
 | T16 | **Unauthenticated live socket**. | Session checked before the upgrade; the Durable Object refuses an upgrade without the Worker-set user header. Default session hook denies everyone until Backend wires Better Auth. | covered |
 | T17 | **Ops trigger abuse** (spamming reminders). | `/ops/run` needs an admin session or `OPS_TOKEN` (constant-time); reminder idempotency makes repeats no-ops. | covered |
+| T18 | **Forged or replayed Discord interaction**. | Ed25519 over timestamp + raw body before parsing; timestamps outside +-5 min refused; dedupe on `ix:<interaction id>`. | covered (`discord.test.ts`) |
+| T19 | **Role escalation by hand in Discord** (a member gives themself Admin or a teacher role). | Hallpass owns every role it created: the 15-min sync (and `/hallpass sync`) removes hand-added managed roles and writes `discord.role_reverted`. Channel access is by those roles only; @everyone sees `#start-here` alone. Residual: up to 15 min of access until the next sync. | covered; see F8 |
+| T20 | **Server takeover of the school binding**: someone runs `/hallpass setup` in their own server, or in another school's. | Needs a linked Hallpass admin who is also a Discord server admin; a server bound to one school cannot be re-bound. | covered |
+| T21 | **SSRF through attachment URLs** in a forged-looking `/submit`. | Only `https://cdn.discordapp.com` and `media.discordapp.net` are fetched, no redirects, size capped while streaming. | covered |
 
 ## Findings (open)
 
@@ -59,6 +63,9 @@ Identity, school and class are resolved only from stored links: `channel_identit
 - **F6, rate pacing.** No token bucket per chat; a class-wide announcement to 40 DMs relies on 429 handling.
 - **F7, single resend window.** Documented in T4. Bots cannot read back what they already sent, so there is no way to check
   before resending; this stays a known limit.
+
+- **F8, Discord role latency.** Role sync runs every 15 minutes. A Gateway connection (GUILD_MEMBER_UPDATE) would revert a
+  hand-added role in seconds; it is planned behind a flag with the Gateway Durable Object.
 
 ## Fixed after review (2026-12-08)
 

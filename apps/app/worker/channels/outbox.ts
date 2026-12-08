@@ -1,15 +1,17 @@
 // Every outbound message is an outbox row first (idempotent on idem_key), then a queue message.
 // The consumer claims the row with a lease, sends, records the provider id. Crash after send and before
 // the update can still resend once: Telegram has no idempotency key, so this is at-least-once by design.
-import { Telegram, TelegramError, type Button } from "@hallpass/channels";
+import { Discord, ProviderError, Telegram, type Button } from "@hallpass/channels";
 
 export type OutPayload =
   | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string }
-  | { kind: "delete"; messageId: string };
+  | { kind: "delete"; messageId: string }
+  | { kind: "followup"; token: string; text: string; buttons?: Button[][] }; // Discord interaction reply, ephemeral
 
 export type OutboxMsg = { outboxId: string };
 
 export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET, undefined, env.TELEGRAM_BOT_USERNAME);
+const dc = (env: Env) => new Discord(env.DISCORD_BOT_TOKEN, env.DISCORD_APP_ID, env.DISCORD_PUBLIC_KEY);
 
 const MAX_DELAY_S = 43_200; // Queues cap delaySeconds at 12 h; longer waits re-queue on arrival
 const LEASE_MS = 30_000;
@@ -18,28 +20,28 @@ const delayFor = (notBefore: number | null | undefined, now = Date.now()) =>
   notBefore && notBefore > now ? Math.min(MAX_DELAY_S, Math.ceil((notBefore - now) / 1000)) : 0;
 
 export async function enqueue(env: Env, o: {
-  idemKey: string; schoolId: string | null; correlationId: string; chatId: string; topicId?: string;
+  idemKey: string; schoolId: string | null; correlationId: string; chatId: string; topicId?: string; channel?: string;
   payload: OutPayload; notBefore?: number;
 }): Promise<string> {
   const now = Date.now();
   await env.DB.prepare(
     `INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, topic_id, payload, status, attempts, not_before, created_at)
-     VALUES (?, ?, ?, ?, 'telegram', ?, ?, ?, 'pending', 0, ?, ?) ON CONFLICT(idem_key) DO NOTHING`,
-  ).bind(crypto.randomUUID(), o.idemKey, o.schoolId, o.correlationId, o.chatId, o.topicId ?? null, JSON.stringify(o.payload), o.notBefore ?? null, now).run();
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?) ON CONFLICT(idem_key) DO NOTHING`,
+  ).bind(crypto.randomUUID(), o.idemKey, o.schoolId, o.correlationId, o.channel ?? "telegram", o.chatId, o.topicId ?? null, JSON.stringify(o.payload), o.notBefore ?? null, now).run();
   const row = await env.DB.prepare(`SELECT id, status, not_before FROM outbox WHERE idem_key = ?`).bind(o.idemKey).first<{ id: string; status: string; not_before: number | null }>();
   // Pending rows are (re)queued: harmless, the lease stops a double send. Sent rows are left alone.
   if (row!.status === "pending") await env.OUTBOX.send({ outboxId: row!.id } satisfies OutboxMsg, { delaySeconds: delayFor(row!.not_before, now) });
   return row!.id;
 }
 
-type Row = { id: string; school_id: string | null; correlation_id: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
+type Row = { id: string; school_id: string | null; correlation_id: string; channel: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
 
-export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)): Promise<void> {
+export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> {
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE outbox SET locked_until = ?, attempts = attempts + 1
      WHERE id = ? AND status = 'pending' AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
-     RETURNING id, school_id, correlation_id, chat_id, topic_id, payload, attempts`,
+     RETURNING id, school_id, correlation_id, channel, chat_id, topic_id, payload, attempts`,
   ).bind(now + LEASE_MS, msg.body.outboxId, now, now).first<Row>();
 
   if (!row) {
@@ -56,12 +58,15 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)):
   const p = JSON.parse(row.payload) as OutPayload;
   try {
     let providerId: string | null = null;
-    if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
+    const api = row.channel === "discord" ? dc(env) : tg(env);
+    if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
+    else if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
     else await api.deleteMessage(row.chat_id, p.messageId);
-    await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL WHERE id = ?`).bind(providerId, row.id).run();
+    // A sent follow-up's interaction token is a live credential for 15 min: drop it from the row.
+    await env.DB.prepare(`UPDATE outbox SET status = 'sent', provider_message_id = ?, error = NULL, locked_until = NULL, payload = json_remove(payload, '$.token') WHERE id = ?`).bind(providerId, row.id).run();
     msg.ack();
   } catch (err) {
-    const te = err instanceof TelegramError ? err : null;
+    const te = err instanceof ProviderError ? err : null;
     const permanent = te && !te.retryable;
     const status = permanent ? "failed" : row.attempts >= MAX_SEND_ATTEMPTS ? "dead" : "pending";
     // 429 tells us how long to wait; otherwise exponential backoff, 10 s .. 1 h. not_before keeps the reconciler off it meanwhile.

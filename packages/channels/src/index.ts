@@ -12,7 +12,7 @@ export type MemberEvent = {
   self: boolean; // the bot itself changed (my_chat_member)
 };
 
-export type Inbound = { envelope: Envelope; media?: MediaRef; member?: MemberEvent; callbackId?: string };
+export type Inbound = { envelope: Envelope; media?: MediaRef; member?: MemberEvent; callbackId?: string; discord?: import("./discord").DiscordMeta };
 
 export type Button = { id: string; label: string } | { url: string; label: string };
 export type OutMessage = { chatId: string; topicId?: string; text: string; buttons?: Button[][]; replyTo?: string };
@@ -26,3 +26,4 @@ export interface ChannelAdapter {
 
 export * from "./telegram";
 export * from "./upload";
+export * from "./discord";
