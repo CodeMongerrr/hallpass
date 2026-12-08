@@ -9,7 +9,8 @@ import { Join, Landing, Login, NotFound, Register } from "./pages/public";
 import { AdminAcademics, AdminAudit, AdminClasses, AdminOperations, AdminOpsAttendance, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster, AdminTrace } from "./pages/admin";
 import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
 import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
-import { StudentDoubts, StudentHome, StudentSubmit } from "./pages/student";
+import { StudentHome, StudentSubmit } from "./pages/student";
+import { StudentDoubtsPage } from "./pages/doubts";
 import { GuardianHome } from "./pages/guardian";
 import { Tracker } from "./pages/tracker";
 import "./index.css";
@@ -49,11 +50,11 @@ const router = createBrowserRouter([
       ...only(["teacher"], [
         ["/teacher", <TeacherOverview />], ["/teacher/classes", <TeacherClasses />], ["/teacher/classes/:classId", <TeacherClass tab="roster" />],
         ["/teacher/classes/:classId/history", <TeacherClass tab="history" />], ["/teacher/classes/:classId/progress", <TeacherClass tab="progress" />], ["/teacher/work", <TeacherWork />], ["/teacher/work/briefs", <TeacherReviewList />],
-        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment />], ["/teacher/work/review/:id", <TeacherReview />],
+        ["/teacher/work/new", <TeacherNew />], ["/teacher/work/:id", <TeacherAssignment tab="submissions" />], ["/teacher/work/:id/doubts", <TeacherAssignment tab="doubts" />], ["/teacher/work/review/:id", <TeacherReview />],
         ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
       ]),
       ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
-      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubts />], ["/student/submit/:workId", <StudentSubmit />]]),
+      ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],
   },
