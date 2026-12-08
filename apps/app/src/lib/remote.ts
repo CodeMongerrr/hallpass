@@ -14,6 +14,7 @@ export const MISSING = {
   digest: "PATCH /api/me/digest (parent digest settings)",
   roster: "a roster file upload that returns rows for /classes/:id/roster/preview",
   attendance: "the attendance API (GET/POST /api/attendance)",
+  doubts: "the doubts API (GET/POST /api/doubts)",
 } as const;
 export type Missing = keyof typeof MISSING;
 

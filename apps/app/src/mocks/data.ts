@@ -1,7 +1,7 @@
 // Seeded mock data so every screen opens mid-use. Times are relative to page load.
 import type {
   Assignment, AuditEvent, Building, Checkin, ClassRow, CostDay, CoverNeed, Feedback, Guardian, Policy, Proposal,
-  AttendanceRow, DeadItem, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
+  AttendanceRow, DeadItem, Doubt, DoubtMessage, Room, RosterImport, School, Student, Submission, Teacher, TimetableSlot, WorkItem, WorkState,
 } from "./types";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -281,4 +281,25 @@ export const attendance: AttendanceRow[] = [
     return att("student", st.id, d, status, st.classId);
   })),
   ...teachers.flatMap((t) => days.map((d, i) => att("teacher", t.id, d, t.id === "t_iyer" && i === days.length - 1 ? "leave" : rand() < 0.04 ? "absent" : "present"))),
+];
+
+// Doubts in 7-B, one in each state, so the inbox, the student page and the assignment tab open mid-use.
+const MINUTE = 60_000;
+export const doubts: Doubt[] = [
+  { id: "d_1", classId: "c_7b", studentId: "s_1", assignmentId: "a_frac", questionRef: "Q9", state: "open", createdAt: NOW - 35 * MINUTE, updatedAt: NOW - 35 * MINUTE },
+  { id: "d_2", classId: "c_7b", studentId: "s_3", assignmentId: "a_frac", questionRef: "Q9", state: "acknowledged", createdAt: NOW - 3 * 60 * MINUTE, updatedAt: NOW - 2 * 60 * MINUTE },
+  { id: "d_3", classId: "c_7b", studentId: "s_0", assignmentId: "a_photo", questionRef: "Conclusion", state: "scheduled", scheduledFor: new Date(NOW + 24 * 60 * MINUTE).toLocaleDateString("en-CA"), createdAt: NOW - 26 * 60 * MINUTE, updatedAt: NOW - 20 * 60 * MINUTE },
+  { id: "d_4", classId: "c_7b", studentId: "s_9", assignmentId: "a_photo", questionRef: "Iodine test", state: "answered", createdAt: NOW - 30 * 60 * MINUTE, updatedAt: NOW - 28 * 60 * MINUTE },
+  { id: "d_5", classId: "c_7b", studentId: "s_5", state: "resolved", questionRef: "Chapter 4", createdAt: NOW - 3 * 24 * 60 * MINUTE, updatedAt: NOW - 2 * 24 * 60 * MINUTE },
+];
+export const doubtMessages: DoubtMessage[] = [
+  { id: "m_1", doubtId: "d_1", authorId: "s_1", body: "How do I add 2/3 and 3/4? I don't get the common denominator part.", internal: false, createdAt: NOW - 35 * MINUTE },
+  { id: "m_2", doubtId: "d_2", authorId: "s_3", body: "Same as Q9, what do I multiply by?", internal: false, createdAt: NOW - 3 * 60 * MINUTE },
+  { id: "m_3", doubtId: "d_2", authorId: "t_reddy", body: "Three students are stuck here. Take it in class tomorrow.", internal: true, createdAt: NOW - 2 * 60 * MINUTE },
+  { id: "m_4", doubtId: "d_3", authorId: "s_0", body: "What should the conclusion say exactly?", internal: false, createdAt: NOW - 26 * 60 * MINUTE },
+  { id: "m_5", doubtId: "d_3", authorId: "t_rao", body: "Good question. I'll go over conclusions at the start of the next lesson.", internal: false, createdAt: NOW - 20 * 60 * MINUTE },
+  { id: "m_6", doubtId: "d_4", authorId: "s_9", body: "We don't have iodine at home. Can I use the class photo?", internal: false, createdAt: NOW - 30 * 60 * MINUTE },
+  { id: "m_7", doubtId: "d_4", authorId: "t_rao", body: "Yes, use the photo from class and say so in your method.", internal: false, createdAt: NOW - 28 * 60 * MINUTE },
+  { id: "m_8", doubtId: "d_5", authorId: "s_5", body: "Is chapter 4 in the test?", internal: false, createdAt: NOW - 3 * 24 * 60 * MINUTE },
+  { id: "m_9", doubtId: "d_5", authorId: "t_sheikh", body: "Yes, sections 4.1 to 4.3.", internal: false, createdAt: NOW - 2 * 24 * 60 * MINUTE },
 ];

@@ -7,6 +7,7 @@ import { SUBJECTS } from "../mocks/data";
 import type { Feedback, Proposal, Submission, WorkState } from "../mocks/types";
 import { ago } from "../lib/tracker";
 import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
+import { DoubtList } from "./doubts";
 import { Button, Card, Drawer, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, Select, StatePill, Tabs, Tag, Textarea, WORK, cx, fmtDue } from "../ui/kit";
 
 const COLUMNS: WorkState[] = ["assigned", "in_progress", "blocked", "submitted", "revision_requested", "completed"];
@@ -30,7 +31,7 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 }
 
 /** One assignment's board: who is where, live. Reached from Academic work or a class. */
-export function TeacherAssignment() {
+export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions" | "doubts" }) {
   const s = useStore();
   const { id: assignmentId = "" } = useParams();
   const [toast, setToast] = useState("");
@@ -48,7 +49,9 @@ export function TeacherAssignment() {
       <p className="mb-2"><Link to="/teacher/work" className="inline-flex items-center text-sm underline">← Academic work</Link></p>
       <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
-      {!a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length]]} />}
+      {a && tab === "doubts" && (DEMO ? <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" /> : <NotYet what="Doubts on this assignment" needs={MISSING.doubts} />)}
+      {tab === "doubts" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);
@@ -419,7 +422,10 @@ export function TeacherOverview() {
         </Link>
       )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile to="/teacher/inbox" label="Students stuck" value={stuck} alert={stuck > 0} hint={stuck ? "they told you what" : "nobody right now"} />
+        {(() => {
+          const open = DEMO ? s.doubts.filter((d) => myClasses(s).some((c) => c.id === d.classId) && d.state === "open").length : 0;
+          return <Tile to="/teacher/inbox" label="Open doubts and stuck" value={open + stuck} alert={open + stuck > 0} hint={`${open} doubts · ${stuck} stuck`} />;
+        })()}
         <Tile to="/teacher/work" label="To mark" value={toMark} hint="handed in" />
         {DEMO ? (() => {
           const date = s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "");
@@ -558,11 +564,15 @@ export function TeacherWork() {
 /** Students who said they're stuck, newest first. Doubts join this list when that API lands. */
 export function TeacherInbox() {
   const s = useStore();
+  const classIds = new Set(myClasses(s).map((c) => c.id));
   const workIds = new Set(mine(s).map((a) => a.id));
   const stuck = s.workItems.filter((w) => w.state === "blocked" && workIds.has(w.assignmentId)).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return (
     <>
       <PageHeader title="Inbox" />
+      <h2 className="mb-3 text-xl font-black">Doubts</h2>
+      {DEMO ? <DoubtList doubts={s.doubts.filter((d) => classIds.has(d.classId))} empty="No doubts waiting" /> : <NotYet what="Doubts" needs={MISSING.doubts} />}
+      <h2 className="mt-8 mb-3 text-xl font-black">Stuck on an assignment</h2>
       {stuck.length === 0 ? <Empty title="Nothing waiting">When a student says they're stuck, it lands here with what they're stuck on.</Empty> : (
         <ul className="space-y-3">
           {stuck.map((w) => {

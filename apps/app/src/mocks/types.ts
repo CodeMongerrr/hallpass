@@ -86,3 +86,12 @@ export type AttendanceRow = {
   id: string; subjectKind: "student" | "teacher"; subjectId: string; classId?: string; date: string; // YYYY-MM-DD, school time
   status: AttendanceStatus; note?: string; markedBy: string; source: "web" | "chat" | "import"; supersedesId?: string; createdAt: number;
 };
+
+// Doubts (plan decision 4): one canonical record that every view reads. Internal messages are teacher-only notes.
+// shortcut: mirrors the planned tables until Backend publishes the doubt types in worker/api/types.ts.
+export type DoubtState = "open" | "acknowledged" | "answered" | "scheduled" | "resolved";
+export type Doubt = {
+  id: string; classId: string; studentId: string; assignmentId?: string; questionRef?: string; state: DoubtState;
+  scheduledFor?: string; createdAt: number; updatedAt: number; // scheduledFor: YYYY-MM-DD of the next lecture
+};
+export type DoubtMessage = { id: string; doubtId: string; authorId: string; body: string; internal: boolean; createdAt: number };

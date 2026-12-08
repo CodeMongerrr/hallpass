@@ -6,7 +6,7 @@ import * as seed from "../mocks/data";
 import { ApiProblem, DEMO, mockRequest, mockWrite } from "./api";
 import { loadSchool, signOut as remoteSignOut, whoAmI } from "./remote";
 import type { CoverRequest } from "../../worker/api/types";
-import type { Assignment, AttendanceRow, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
+import type { Assignment, AttendanceRow, AuditEvent, Doubt, DoubtState, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 import { currentOn } from "./attendance";
 
 const seeded = {
@@ -14,12 +14,12 @@ const seeded = {
   assignments: seed.assignments, workItems: seed.workItems, submissions: seed.submissions, feedback: seed.feedback,
   proposals: seed.proposals, rosterImport: seed.rosterImport, policies: seed.policies, audit: seed.audit,
   costDays: seed.costDays, buildings: seed.buildings, rooms: seed.rooms, timetable: seed.timetable,
-  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance,
+  checkins: seed.checkins, coverRequests: [] as CoverRequest[], attendance: seed.attendance, doubts: seed.doubts, doubtMessages: seed.doubtMessages,
 };
 const empty: typeof seeded = {
   school: { id: "", name: "", timezone: "Asia/Kolkata", agentPaused: false }, teachers: [], classes: [], students: [], guardians: [],
   assignments: [], workItems: [], submissions: [], feedback: [], proposals: [], rosterImport: { ...seed.rosterImport, conflicts: [] },
-  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [],
+  policies: [], audit: [], costDays: [], buildings: [], rooms: [], timetable: [], checkins: [], coverRequests: [], attendance: [], doubts: [], doubtMessages: [],
 };
 const initial = {
   ...(DEMO ? seeded : empty),
@@ -97,6 +97,25 @@ export const actions = {
       const checkins = away.length ? [...away.map((r) => ({ teacherId: r.subjectId, status: "on_leave" as const, at: now, via: "web" as const })), ...s.checkins.filter((c) => !away.some((r) => r.subjectId === c.teacherId))] : s.checkins;
       return { attendance: [...s.attendance, ...rows], checkins };
     });
+  },
+  raiseDoubt(d: Pick<Doubt, "classId" | "studentId" | "assignmentId" | "questionRef">, body: string) {
+    set((s) => {
+      const id = uid("d"), now = Date.now();
+      return { doubts: [{ ...d, id, state: "open" as const, createdAt: now, updatedAt: now }, ...s.doubts], doubtMessages: [...s.doubtMessages, { id: uid("m"), doubtId: id, authorId: s.me?.userId ?? "", body, internal: false, createdAt: now }] };
+    });
+  },
+  /** A reply moves an open or acknowledged doubt to answered; an internal note never changes what the student sees. */
+  replyDoubt(doubtId: string, body: string, internal: boolean) {
+    set((s) => {
+      const now = Date.now(), staff = s.me?.role !== "student";
+      return {
+        doubtMessages: [...s.doubtMessages, { id: uid("m"), doubtId, authorId: s.me?.userId ?? "", body, internal, createdAt: now }],
+        doubts: s.doubts.map((d) => (d.id !== doubtId ? d : { ...d, updatedAt: now, state: staff && !internal && (d.state === "open" || d.state === "acknowledged") ? "answered" : !staff && d.state === "answered" ? "open" : d.state })),
+      };
+    });
+  },
+  setDoubtState(doubtId: string, state: DoubtState, scheduledFor?: string) {
+    set((s) => ({ doubts: s.doubts.map((d) => (d.id === doubtId ? { ...d, state, scheduledFor: state === "scheduled" ? scheduledFor : d.scheduledFor, updatedAt: Date.now() } : d)) }));
   },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 
