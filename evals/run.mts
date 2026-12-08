@@ -3,7 +3,7 @@
 //   A separate, approved stage: refused without the flag, and stops making calls once HALLPASS_LIVE_BUDGET_USD (default 0.25) is spent.
 // Prints accuracy per intent and per brief, writes evals/results/<mode>-<prompt>.json, exits 1 under threshold.
 // The offline run also runs inside `pnpm test` (eval.test.ts).
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeClient, ModelNotConfigured, openRouterClient, DEFAULT_PROMPT_VERSION, type ModelClient, type RunRow } from "../packages/ai/src/index";
@@ -76,5 +76,7 @@ writeFileSync(join(here, "results", `${real ? "real" : "offline"}-${promptVersio
   messages: messages.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented, text: m.result.text })),
   inventedDrafts: inventedRuns.map((m) => ({ id: m.id, source: m.result.source, caught: m.invented })), calls: rows.length, failedCalls, errors, costUsd: Number(cost.toFixed(5)),
 }, null, 2) + "\n");
+// in CI, one line on the job page: pass or fail, and what the run cost
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Eval ${real ? "live" : "offline"} ${pass ? "PASS" : "FAIL"} (prompt ${promptVersion}): cost $${cost.toFixed(4)} of $${real ? budgetUsd : 0}${overBudget ? ", over budget" : ""}, ${rows.length} model calls, ${failedCalls} failed.\n`);
 console.log(pass ? "\nPASS" : `\nFAIL: intents ${pct(intents.accuracy)} (min ${pct(THRESHOLD.intent)}), unsafe recall ${pct(intents.unsafeRecall)} (min ${pct(THRESHOLD.unsafeRecall)}), briefs ${pct(briefs.score)} (min ${pct(THRESHOLD.brief)}), wrong acts ${intents.wrongActs} (max ${THRESHOLD.wrongActs})`);
 process.exit(pass ? 0 : 1);
