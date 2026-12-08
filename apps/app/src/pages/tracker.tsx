@@ -6,7 +6,7 @@ import { remote, today } from "../lib/remote";
 import type * as T from "../../worker/api/types";
 import { PERIODS } from "../mocks/data";
 import type { Room, TeacherStatus } from "../mocks/types";
-import { DAY_END, DAY_START, ago, atSchoolMinute, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
+import { DAY_END as DEFAULT_END, DAY_START as DEFAULT_START, ago, atSchoolMinute, fromMin, minuteOf, positionAt, rankCovers, schoolMinute, toMin, type Position } from "../lib/tracker";
 import { Button, Card, Field, PageHeader, ProblemNotice, Select, cx } from "../ui/kit";
 
 type Status = TeacherStatus | "unknown";
@@ -195,6 +195,8 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
 export function Tracker() {
   const s = useStore(), now = useClock();
   const realMin = DEMO ? minuteOf(now) : schoolMinute(s.school.timezone, new Date(now));
+  // Each school's duty hours come from /api/me; the server enforces the same window.
+  const DAY_START = s.school.dutyStart ? toMin(s.school.dutyStart) : DEFAULT_START, DAY_END = s.school.dutyEnd ? toMin(s.school.dutyEnd) : DEFAULT_END;
   const inDay = realMin >= DAY_START && realMin <= DAY_END;
   // Demo: outside school hours, "now" is late morning so the map has people on it. Real mode shows the real clock.
   const nowMin = inDay || !DEMO ? realMin : toMin("10:40");
@@ -240,7 +242,7 @@ export function Tracker() {
           <span className="mb-1 flex justify-between text-sm font-semibold"><span>Time</span><span className="font-mono tabular-nums">{fromMin(minute)}{view === null && " · now"}</span></span>
           <input type="range" min={DAY_START} max={DAY_END} step={5} value={minute} onChange={(e) => setView(Number(e.target.value))} className="w-full accent-ink" aria-valuetext={fromMin(minute)} />
           <span className="relative block h-4 text-[10px] text-ink-2" aria-hidden>
-            {starts.map((t, i) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${((toMin(t) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{i + 1}</span>)}
+            {starts.filter((t) => toMin(t) >= DAY_START && toMin(t) <= DAY_END).map((t, i) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${((toMin(t) - DAY_START) / (DAY_END - DAY_START)) * 100}%` }}>P{i + 1}</span>)}
           </span>
         </label>
       </div>

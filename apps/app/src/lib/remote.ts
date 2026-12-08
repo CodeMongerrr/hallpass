@@ -21,7 +21,7 @@ const initials = (name: string) => name.replace(/^(Ms|Mr|Mrs|Dr)\.?\s+/i, "").sp
 const weekday = () => ((new Date().getDay() + 6) % 7) + 1; // 1 = Monday
 
 export function toMe(m: T.Me): Me {
-  return { userId: m.user.id, schoolId: m.school.id, role: m.user.role, name: m.user.name, locale: m.user.locale, email: m.user.email ?? undefined, schoolName: m.school.name, timezone: m.school.timezone, classIds: m.classIds, studentId: m.studentId, childIds: m.childIds };
+  return { userId: m.user.id, schoolId: m.school.id, role: m.user.role, name: m.user.name, locale: m.user.locale, email: m.user.email ?? undefined, schoolName: m.school.name, timezone: m.school.timezone, dutyStart: m.school.dutyStart, dutyEnd: m.school.dutyEnd, classIds: m.classIds, studentId: m.studentId, childIds: m.childIds };
 }
 
 export async function signIn(email: string, password: string): Promise<Me> {
@@ -112,7 +112,7 @@ export async function loadSchool(me: Me) {
     }
   }
   return {
-    school: { id: me.schoolId, name: me.schoolName ?? "", timezone: me.timezone ?? "Asia/Kolkata", agentPaused: false },
+    school: { id: me.schoolId, name: me.schoolName ?? "", timezone: me.timezone ?? "Asia/Kolkata", agentPaused: false, dutyStart: me.dutyStart, dutyEnd: me.dutyEnd },
     classes, teachers, students, assignments, workItems, submissions, feedback, audit,
     rooms, buildings: buildings.map((b) => ({ id: b.id, name: b.name })), timetable, coverRequests,
     // No endpoints yet: empty, and the screens say so.
