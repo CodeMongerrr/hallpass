@@ -31,6 +31,7 @@ export const users = sqliteTable("users", {
   phone: text("phone"),
   locale: text("locale").notNull().default("en"), // parent digests in their language
   locationOptIn: integer("location_opt_in", { mode: "boolean" }).notNull().default(false), // teachers: share live location
+  locationNoticeAt: integer("location_notice_at", { mode: "timestamp_ms" }), // when they were told sharing is off (once)
   createdAt: createdAt(),
 }, (t) => [index("users_school_role").on(t.schoolId, t.role)]);
 

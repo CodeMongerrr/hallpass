@@ -139,14 +139,14 @@ describe("tracker through the repo", () => {
 
   it("serves no positions outside duty hours, and follows the school's policy", async () => {
     const off = await as(db, actors.admin).whereabouts(at("18:00"));
-    expect(off.length).toBeGreaterThan(0);
-    expect(off.every((w) => w.status === "tracking_off" && w.source === "policy" && w.roomId === null && w.ageMinutes === null)).toBe(true);
-    expect((await as(db, actors.admin).whereabouts(at("07:00")))[0]!.status).toBe("tracking_off");
-    expect((await as(db, actors.admin).whereabouts(at("15:30")))[0]!.status).toBe("tracking_off"); // duty_end is exclusive
+    expect(off).toEqual([]);
+    expect(await as(db, actors.admin).whereabouts(at("07:00"))).toEqual([]);
+    expect(await as(db, actors.admin).whereabouts(at("15:30"))).toEqual([]); // duty_end is exclusive
+    expect(await as(db, actors.admin).whereIs("tA2", at("18:00"))).toBeNull();
     expect(await as(db, actors.admin).freeNow(at("18:00"))).toEqual([]);
     await db.insert(t.policies).values({ id: "pol_A_2", schoolId: "A", version: 2, ladder: [], channels: [], approvals: [], dutyStart: "09:30", dutyEnd: "12:00" });
-    expect((await as(db, actors.admin).whereIs("tA2", at("09:20"))).status).toBe("tracking_off");
-    expect((await as(db, actors.admin).whereIs("tA2", at("09:40"))).status).toBe("in_class");
+    expect(await as(db, actors.admin).whereIs("tA2", at("09:20"))).toBeNull();
+    expect((await as(db, actors.admin).whereIs("tA2", at("09:40")))!.status).toBe("in_class");
     await db.delete(t.policies).where(eq(t.policies.id, "pol_A_2"));
   });
 
@@ -177,7 +177,10 @@ describe("tracker through the repo", () => {
     expect(replies).toHaveLength(1);
     expect(replies[0]).toMatch(/location sharing is off/);
     await as(db, actors.teacher8a).setLocationOptIn(true);
+    // The chat path uses the real clock, so duty hours cover the whole day for this step.
+    await db.insert(t.policies).values({ id: "pol_A_allday", schoolId: "A", version: 40, ladder: [], channels: [], approvals: [], dutyStart: "00:00", dutyEnd: "23:59" });
     await handleIntent(ctx, ir);
+    await db.delete(t.policies).where(eq(t.policies.id, "pol_A_allday"));
     expect(await count()).toBe(1);
     expect(replies.at(-1)).toBe("Checked in on campus.");
     await expect(as(db, actors.admin).setLocationOptIn(true)).rejects.toThrow(ForbiddenError);
@@ -191,7 +194,7 @@ describe("tracker through the repo", () => {
     expect(await live.whereIs("tA2", at("10:05", "2026-12-08"))).toMatchObject({ source: "checkin", roomId: lab.id });
     // The same question an hour later is history: timetable only, nothing audited.
     const later = as(db, { ...actors.teacher, userId: "tA3", classIds: ["c8a"] }, { now: () => at("11:10", "2026-12-08") });
-    expect((await later.whereIs("tA2", at("10:05", "2026-12-08"))).source).not.toBe("checkin");
+    expect((await later.whereIs("tA2", at("10:05", "2026-12-08")))!.source).not.toBe("checkin");
     const before = (await db.select().from(t.auditEvents).where(eq(t.auditEvents.action, "tracker.history"))).length;
     const admin = as(db, actors.admin, { now: () => at("11:10", "2026-12-08") });
     expect(await admin.whereIs("tA2", at("10:05", "2026-12-08"))).toMatchObject({ source: "checkin" });
@@ -212,8 +215,31 @@ describe("tracker through the repo", () => {
     expect(await r.checkin({ status: "free" })).toEqual({ ignored: "outside_duty_hours" });
     expect((await db.select().from(t.teacherCheckins)).length).toBe(before);
     await db.insert(t.policies).values({ id: "pol_A_bad", schoolId: "A", version: 9, ladder: [], channels: [], approvals: [], dutyStart: "9:30", dutyEnd: "25:00" });
-    expect((await as(db, actors.admin).whereabouts(at("10:00")))[0]!.status).not.toBe("tracking_off");
-    expect((await as(db, actors.admin).whereabouts(at("16:00")))[0]!.status).toBe("tracking_off");
+    expect(await as(db, actors.admin).whereabouts(at("10:00"))).not.toEqual([]);
+    expect(await as(db, actors.admin).whereabouts(at("16:00"))).toEqual([]);
     await db.delete(t.policies).where(eq(t.policies.id, "pol_A_bad"));
+  });
+
+  it("limits an admin's look-back to today", async () => {
+    const tomorrow = as(db, actors.admin, { now: () => at("10:00", "2026-12-09") });
+    expect((await tomorrow.whereIs("tA2", at("10:05", "2026-12-08")))!.source).not.toBe("checkin");
+  });
+
+  it("tries the location notice again when sending it failed", async () => {
+    const sent: string[] = [];
+    let fail = true;
+    const ctx = {
+      env: { DB: env.d1, FILES: env.files, SCHOOL_LIVE: { idFromName: () => "x", get: () => ({ broadcast: async () => {} }) } } as unknown as Env,
+      envelope: { correlationId: "corr-loc2", chat: { id: "c", type: "private" }, location: { lat: 12.9, lng: 77.6, live: true } } as unknown as Envelope,
+      actor: actors.teacher,
+      reply: async (text: string) => { if (fail) throw new Error("outbox down"); sent.push(text); },
+    };
+    const ir = { intent: "teacher_checkin", confidence: 1, entities: {}, missing: [], rationale: "location" } as IntentResult;
+    await expect(handleIntent(ctx, ir)).rejects.toThrow(/outbox down/);
+    fail = false;
+    await handleIntent(ctx, ir);
+    await handleIntent(ctx, ir);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/location sharing is off/);
   });
 });

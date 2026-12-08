@@ -10,7 +10,7 @@ type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
 export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply };
 type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
 
-const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now", tracking_off: "not tracked outside duty hours" };
+const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
 
 // Which of the student's open items "it" means: explicit ref, then the forum topic, then the only one.
 async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult) {
@@ -64,7 +64,10 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
       if (!("ignored" in res)) return ctx.reply("Checked in on campus.");
       if (res.ignored === "outside_duty_hours") return ctx.reply("Tracking is off outside duty hours, so I didn't record that.");
       // Told once; later location shares are dropped quietly.
-      if (res.firstTime) await ctx.reply("I didn't use your location: location sharing is off for you. Turn it on in Hallpass on the web, or check in by room with /here Lab 2.", { dm: true });
+      if (res.firstTime) {
+        await ctx.reply("I didn't use your location: location sharing is off for you. Turn it on in Hallpass on the web, or check in by room with /here Lab 2.", { dm: true })
+          .catch(async (err) => { await r.resetLocationNotice(); throw err; });
+      }
       return;
     }
     const room = ref ? (await r.listRooms()).find((x) => normName(x.name) === normName(ref)) : undefined;
@@ -77,6 +80,7 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     const t = ref ? (await r.listTeachers()).filter((x) => normName(x.name).includes(normName(ref.replace(/^(mr|mrs|ms|dr|sir|madam)\.?\s+/i, "")))) : [];
     if (t.length !== 1) return ctx.reply(t.length ? "More than one teacher matches; use their full name." : "Which teacher?");
     const w = await r.whereIs(t[0]!.id, new Date());
+    if (!w) return ctx.reply("Teachers aren't tracked outside duty hours.");
     const rooms = await r.listRooms();
     const room = w.roomId ? rooms.find((x) => x.id === w.roomId)?.name : null;
     const src = w.source === "checkin" ? `checked in ${w.ageMinutes} min ago` : w.source === "timetable" ? "per timetable" : w.source === "leave" ? "leave reported" : "no check-in or timetable entry";

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e85a2725-c99d-429a-b9f4-bc65b79c5984",
+  "id": "a7d73258-2e70-4cb4-bf6e-6a8fd3820f27",
   "prevId": "cc2be921-c5e7-4354-903e-12be94864e9c",
   "tables": {
     "assignment_targets": {
@@ -1669,6 +1669,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
+        },
+        "location_notice_at": {
+          "name": "location_notice_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "created_at": {
           "name": "created_at",

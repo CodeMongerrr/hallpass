@@ -787,9 +787,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (source === "telegram_location") {
         const u = await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) });
         if (!u?.locationOptIn) {
-          // One audit row per teacher, with a fixed id: its insert is the race-safe "told once" marker, and the
+          // The guarded update is the race-safe "told once" marker; only the winner audits and replies, so the
           // stream of live-location updates Telegram sends adds nothing more.
-          const r = await db.insert(t.auditEvents).values({ ...auditRow("tracker.location_ignored", "teacher", actor.userId, "skipped", { reason: "not_opted_in" }), id: `loc-ignored:${S}:${actor.userId}` }).onConflictDoNothing().run();
+          const r = await db.update(t.users).set({ locationNoticeAt: now() }).where(and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId), isNull(t.users.locationNoticeAt))).run();
+          if (changed(r)) await audit("tracker.location_ignored", "teacher", actor.userId, "skipped", { reason: "not_opted_in" });
           return { ignored: "location_not_opted_in", firstTime: changed(r) };
         }
       }
@@ -800,6 +801,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await batch(db, [db.insert(t.teacherCheckins).values(c), audit("tracker.checkin", "room", c.roomId, "ok", { status: r.status, source })]);
       live({ type: "tracker.checkin", teacherId: actor.userId, roomId: c.roomId, status: c.status });
       return { id: c.id, at: at.toISOString(), expiresAt: c.expiresAt.toISOString() };
+    },
+    // The notice could not be sent: clear the marker so the next location share tries again.
+    async resetLocationNotice() {
+      await db.update(t.users).set({ locationNoticeAt: null }).where(and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)));
     },
     async setLocationOptIn(optIn: boolean) {
       await guard("tracker.checkin", {});
@@ -829,12 +834,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const teachers = await db.select({ id: t.users.id, name: t.users.name }).from(t.users)
         .where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher"), teacherIds ? inArray(t.users.id, teacherIds) : undefined)).orderBy(asc(t.users.name));
       if (!teachers.length) return [];
-      if (!on) return teachers.map((x) => ({ teacherId: x.id, name: x.name, status: "tracking_off", roomId: null, buildingId: null, source: "policy", ageMinutes: null, until: null, subject: null, classId: null }));
-      // A past `at` would replay check-in history. Only admins get that (audited, like checkinHistory);
-      // everyone else gets the timetable alone for any time more than a few minutes back.
+      if (!on) return []; // no position at all outside duty hours
+      // Admins may look back within today only (the scrubber's range); older days are timetable for everyone.
       const past = at.getTime() < now().getTime() - 5 * 60_000;
-      if (past && actor.role === "admin") await audit("tracker.history", "school", S, "ok", { at: at.toISOString(), teachers: teacherIds?.length ?? "all" });
-      const useCheckins = !past || actor.role === "admin";
+      const adminToday = actor.role === "admin" && localParts(at, s.timezone).date === localParts(now(), s.timezone).date;
+      if (past && adminToday) await audit("tracker.history", "school", S, "ok", { at: at.toISOString(), teachers: teacherIds?.length ?? "all" });
+      const useCheckins = !past || adminToday;
       const ids = teachers.map((x) => x.id);
       const slots = await slotsFor();
       const checkins = await db.select().from(t.teacherCheckins).where(and(eq(t.teacherCheckins.schoolId, S), inArray(t.teacherCheckins.teacherId, ids), lte(t.teacherCheckins.at, at), gte(t.teacherCheckins.expiresAt, new Date(at.getTime() - CHECKIN_TTL_MS))))
@@ -850,9 +855,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         buildingOfRoom: bOf,
       }));
     },
-    async whereIs(teacherId: string, at: Date): Promise<T.Whereabouts> {
+    // null outside duty hours, when no position is served.
+    async whereIs(teacherId: string, at: Date): Promise<T.Whereabouts | null> {
       await getTeacher(teacherId, "tracker.view");
-      return (await self.whereabouts(at, [teacherId]))[0]!;
+      return (await self.whereabouts(at, [teacherId]))[0] ?? null;
     },
     async freeNow(at: Date) {
       return (await self.whereabouts(at)).filter((w) => w.status === "free");

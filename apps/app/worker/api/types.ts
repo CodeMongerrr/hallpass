@@ -151,8 +151,7 @@ export type TimetableSlot = { id: string; teacherId: string; classId: string | n
 //   -> TimetableImportRes. replace=true clears that teacher's slots first.
 export type TimetableImportRes = { imported: number; errors: { line: number; message: string }[] };
 
-// "tracking_off": the time is outside the school's duty hours, so no position is served at all.
-export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown" | "tracking_off";
+export type TeacherStatus = "in_class" | "free" | "on_duty" | "off_campus" | "on_leave" | "unknown";
 export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_leave";
 // POST /api/checkins  teacher, self only. Expires after 90 min, then the timetable takes over.
 export type CheckinReq = { roomId?: string; status: CheckinStatus };
@@ -166,15 +165,15 @@ export type LocationOptInReq = { optIn: boolean };
 export type Whereabouts = {
   teacherId: string; name: string;
   status: TeacherStatus; roomId: string | null; buildingId: string | null;
-  source: "checkin" | "timetable" | "leave" | "unknown" | "policy";
+  source: "checkin" | "timetable" | "leave" | "unknown";
   ageMinutes: number | null; // checkin age; null for timetable/unknown
   until: string | null; // "HH:MM" end of the current slot when known
   subject: string | null; classId: string | null;
 };
 // GET /api/tracker?at=ISO -> Whereabouts[]   (staff only; students and guardians are denied)
-//   Outside duty hours (policy duty_start..duty_end, default 07:30-15:30, as in Me.school) every row is status "tracking_off",
-//   source "policy", with no room.
-// GET /api/tracker/:teacherId?at=ISO -> Whereabouts
+//   Outside duty hours (policy duty_start..duty_end, default 07:30-15:30, as in Me.school) no position is served:
+//   /api/tracker and /api/tracker/free return [], and /api/tracker/:teacherId returns null.
+// GET /api/tracker/:teacherId?at=ISO -> Whereabouts | null
 // GET /api/tracker/free?at=ISO -> Whereabouts[]  (status free or unknown-but-no-class)
 
 // ---------- cover ----------
