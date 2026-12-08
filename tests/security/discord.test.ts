@@ -120,7 +120,10 @@ describe("interactions", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.actor).toMatchObject({ userId: "usrA", schoolId: "schA", role: "student" });
     const out = h.sql(`SELECT channel, payload FROM outbox`).map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
-    expect(out).toEqual([{ channel: "discord", payload: { kind: "followup", token: "tok-i2", text: "ok", buttons: [[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }, { id: "p:menu:submit", label: "Submit" }]] } }]);
+    expect(out).toEqual([{ channel: "discord", payload: { kind: "followup", token: "tok-i2", text: "ok", buttons: [
+      [{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }],
+      [{ id: "p:menu:submit", label: "Submit" }, { id: "p:menu:menu", label: "Main menu" }],
+    ] } }]);
   });
 
   it("someone linked at school A is a stranger in school B's server", async () => {

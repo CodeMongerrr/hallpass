@@ -5,7 +5,9 @@ import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { discordWebhook, telegramWebhook, whatsappHandshake, whatsappWebhook, type InboundMsg } from "./channels/gateway";
 import { setupGuild, syncRoles } from "./channels/discord-guild";
-import { loadActor, processInbound, retryable } from "./channels/inbound";
+import { processInbound, retryable } from "./channels/inbound";
+import { loadActor } from "./api/repo";
+import { db as makeDb } from "@hallpass/db";
 import { dropLiveUser, type LiveScope } from "./live/school-live";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
@@ -65,7 +67,9 @@ app.get("/live", async (c) => {
   if (!s) throw new AuthError("no_session");
   // The viewer's scope travels to the Durable Object, which filters every broadcast by it. Built here from the
   // session and the database; any client-sent copy of these headers is overwritten.
-  const a = await loadActor(c.env, s);
+  // Backend's loadActor: the one that knows coordinators' grades, so a coordinator sees their classes.
+  const a = await loadActor(makeDb(c.env.DB), s.userId);
+  if (!a || a.schoolId !== s.schoolId) throw new AuthError("no_session");
   const scope: LiveScope = { userId: s.userId, schoolId: s.schoolId, role: s.role, classIds: a.classIds ?? [],
     studentIds: s.role === "student" ? (a.studentId ? [a.studentId] : []) : (a.childIds ?? []) };
   const headers = new Headers(c.req.raw.headers);

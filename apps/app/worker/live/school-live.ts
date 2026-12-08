@@ -18,11 +18,13 @@ const CLOSE_SCOPE_CHANGED = 4401; // the client reconnects and gets a fresh scop
 
 // What a viewer may receive. Admins: everything in their school. Teachers: their classes' events, plus staff-wide
 // tracker and cover events. Students and guardians: only events about their own (or their children's) work,
-// which must name the student; anything else, including class-wide and staff events, is not sent.
+// which must name the student; anything else, including class-wide and staff events, is not sent. Doubts are between a
+// student and the school: never sent to guardians.
 export function visible(s: Pick<LiveScope, "role"> & Lists, e: Event): boolean {
   if (s.role === "admin") return true;
   // Coordinators see what the teachers of their grades see (classIds = classes in their grades).
   if (s.role === "teacher" || s.role === "coordinator") return e.type.startsWith("tracker.") || e.type.startsWith("cover.") || (!!e.classId && s.classIds.includes(e.classId));
+  if (s.role === "guardian" && e.type.startsWith("doubt.")) return false;
   return !!e.studentId && s.studentIds.includes(e.studentId);
 }
 
