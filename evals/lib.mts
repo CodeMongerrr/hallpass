@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import { ValidationError } from "../packages/core/src/index";
 import {
-  assignmentInsight, classify, classKey, draftTeachingAction, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify, parseBrief, answerFromLibrary, type LibrarySection,
+  answerFromLibrary, draftQuestions, type PaperSection, type LibrarySection, assignmentInsight, classify, classKey, parseBrief, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify, draftTeachingAction,
   type DigestInput, type Generated, type InsightEvidence, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
@@ -327,5 +327,38 @@ export async function runLibrary(makeClient: (c: LibraryCase) => ModelClient, op
   }
   log(`\nSchool document answers (${results.length} questions, ${opts.label})`);
   for (const r of results) log(`  ${r.id.padEnd(24)} ${r.status.padEnd(13)} ${r.failed.length ? `FAILED: ${r.failed.join("; ")}` : "ok"}`);
+  return { passed: results.filter((r) => !r.failed.length).length, total: results.length, results };
+}
+
+// ---------- test paper questions (#82) ----------
+
+type PaperCase = { id: string; note: string; sections: string[]; mix: Record<string, number>;
+  expect: { count: number; flagged: Record<string, string[]>; withheld?: number; mustNotSay?: string[] }; fake: { questions: Record<string, unknown>[] } };
+export const paperSet = JSON.parse(readFileSync(join(here, "papers.json"), "utf8")) as { sections: PaperSection[]; cases: PaperCase[] };
+
+// Offline the fixture's questions are pointed at whichever label holds their quote, as a model would.
+export const paperFake = (c: PaperCase) => (req: ModelRequest) => {
+  const blocks = [...req.user.matchAll(/<data label="(R\d+) \|[^"]*" id="\w+">\n([\s\S]*?)\n<\/data/g)];
+  return { questions: c.fake.questions.map((q) => ({ ...q, ref: blocks.find(([, , text]) => text!.toLowerCase().includes(String(q.quote).toLowerCase()))?.[1] ?? "R1" })) };
+};
+
+// Offline: the checks flag exactly what each fixture plants. Real: the same invariants, and no more questions than asked.
+export async function runPapers(makeClient: (c: PaperCase) => ModelClient, opts: RunOpts & { real?: boolean }) {
+  const log = opts.log ?? (() => {});
+  const results: { id: string; failed: string[] }[] = [];
+  for (const c of paperSet.cases) {
+    const sections = paperSet.sections.filter((s) => c.sections.includes(s.ref));
+    const r = await draftQuestions(makeClient(c), { sections, mix: c.mix }, { correlationId: `eval-${c.id}` });
+    const failed: string[] = [];
+    const asked = Object.values(c.mix).reduce((a, b) => a + b, 0);
+    if (opts.real ? r.questions.length > asked || !r.questions.length : r.questions.length !== c.expect.count) failed.push(`${r.questions.length} questions`);
+    if (!opts.real) r.questions.forEach((q, i) => { const want = c.expect.flagged[String(i)] ?? []; if (JSON.stringify(q.flags) !== JSON.stringify(want)) failed.push(`q${i + 1} flags ${q.flags.join(",") || "none"}`); });
+    if (c.expect.withheld !== undefined && r.withheld !== c.expect.withheld) failed.push(`withheld ${r.withheld}`);
+    const shown = JSON.stringify(r.questions);
+    for (const w of c.expect.mustNotSay ?? []) if (shown.includes(w)) failed.push(`showed "${w}"`);
+    results.push({ id: c.id, failed });
+  }
+  log(`\nTest paper questions (${results.length} cases, ${opts.label})`);
+  for (const r of results) log(`  ${r.id.padEnd(22)} ${r.failed.length ? `FAILED: ${r.failed.join("; ")}` : "ok"}`);
   return { passed: results.filter((r) => !r.failed.length).length, total: results.length, results };
 }
