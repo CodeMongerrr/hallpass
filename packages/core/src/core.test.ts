@@ -50,3 +50,30 @@ describe("errors", () => {
     expect(isRetryable(new Error("network"))).toBe(true);
   });
 });
+
+describe("phase 1 permissions", () => {
+  const coord: Actor = { userId: "c1", schoolId: "s1", role: "coordinator", classIds: ["7b"], teacherIds: ["t1"] };
+  const t1: Actor = { userId: "t1", schoolId: "s1", role: "teacher", classIds: ["7b"] };
+  const stu: Actor = { userId: "u1", schoolId: "s1", role: "student", studentId: "st1", classIds: ["7b"] };
+  it("keeps student and teacher attendance apart", () => {
+    expect(can(t1, "attendance.student.mark", { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+    expect(can(t1, "attendance.student.mark", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
+    expect(can(t1, "attendance.teacher.mark", { schoolId: "s1", teacherId: "t1" }).allow).toBe(false);
+    expect(can(coord, "attendance.teacher.mark", { schoolId: "s1", teacherId: "t1" }).allow).toBe(true);
+    expect(can(coord, "attendance.teacher.mark", { schoolId: "s1", teacherId: "t9" })).toEqual({ allow: false, reason: "not_your_staff" });
+    expect(can(coord, "attendance.student.mark", { schoolId: "s1", classId: "7b" }).allow).toBe(false);
+  });
+  it("lets a teacher see only their own teacher attendance", () => {
+    expect(can(t1, "attendance.teacher.view", { schoolId: "s1", teacherId: "t1" }).allow).toBe(true);
+    expect(can(t1, "attendance.teacher.view", { schoolId: "s1", teacherId: "t2" }).allow).toBe(false);
+  });
+  it("scopes doubts and notes", () => {
+    expect(can(stu, "doubt.create", { schoolId: "s1", studentId: "st1" }).allow).toBe(true);
+    expect(can(stu, "doubt.view", { schoolId: "s1", studentId: "st2" }).allow).toBe(false);
+    expect(can(stu, "doubt.respond", { schoolId: "s1", classId: "7b" }).allow).toBe(false);
+    expect(can(t1, "doubt.schedule", { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+    expect(can(stu, "notes.view", { schoolId: "s1", classId: "7b" }).allow).toBe(true);
+    expect(can(stu, "notes.view", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
+    expect(can(t1, "lesson.complete", { schoolId: "s1", classId: "8a" }).allow).toBe(false);
+  });
+});

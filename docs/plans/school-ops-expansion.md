@@ -61,6 +61,31 @@ Mandate" (attendance, classroom understanding, AI tests, doubts, one source of t
    repeated closers. A fact check compares names, counts and references before and after; on any difference the
    un-styled text is used.
 
+9. **Lessons and class notes.** `lessons(id, school_id, class_id, slot_id, date, teacher_id, status
+   planned|completed|partial|not_held, topic null, notes_document_id null, asked_at, answered_at)`, one row per
+   timetable slot per day, created lazily when the slot ends. A minute after a slot ends, the ticker sends the
+   teacher one message (their chat channel or web): "Did 7-B Maths (09:40-10:20) get completed?" with buttons
+   Completed / Partly / Not held. Completed or Partly asks for the notes: send a PDF, photo or voice note, or pick an
+   approved document. Notes go to the existing `documents` table (owner class) and are shared once to the class
+   group's topic and to students' My learning; parents see only that notes were shared. Not held or Partly carries
+   the topic to the next lesson. Doubts scheduled "for next lecture" point at a lesson (`doubts.scheduled_lesson_id`
+   replaces `scheduled_slot_id`) and are listed in that prompt, so the teacher marks them addressed in the same
+   tap. One reminder only, no nagging; no answer by end of day leaves the lesson `planned`, visible on the overview.
+10. **UX principles every feature follows.**
+
+| Principle | In practice |
+|---|---|
+| No forced app installation | Every flow works in chat (Telegram, WhatsApp, Discord) and mobile web |
+| One action, one confirmation | Every assignment, message, attendance save and submission gets a clear success or failure reply |
+| Minimal teacher effort | One-tap attendance, one-tap lesson completion, no repeated data entry |
+| Multilingual by default | English and the school's Indian languages for every message a student or parent reads |
+| Voice-friendly | Voice notes accepted for doubts, notes, feedback and check-ins |
+| Low bandwidth | Small payloads, compressed uploads, offline-safe saves |
+| Accessible | Plain language, readable type, works on inexpensive phones |
+| Privacy by default | Parents see only their children; students never see each other's records |
+| Notification discipline | Routine activity goes in digests; only important events notify |
+| Human control | AI drafts and recommends; people approve anything consequential |
+
 ## 3. UX and navigation
 
 Primary navigation stays at 3-5 items per role. New features live inside them as tabs, panels and drawers.
@@ -107,7 +132,7 @@ releases are append-only audit events.
 
 | Phase (version) | Backend | Distributed Systems | AI | UI |
 |---|---|---|---|---|
-| 1 (v0.3.0): attendance, doubts, understanding, coordinator | coordinator role and scope, attendance API, doubts API, insight read API | `/stuck` and forum questions create doubts; `doubt.changed` and attendance live events; ticker batch for insights | insight generator (pseudonymised evidence), `style.ts` humanizer layer | class roster attendance, coordinator portal, admin attendance, doubts inbox and student doubts, understanding panel |
+| 1 (v0.3.0): attendance, doubts, understanding, coordinator, lessons and notes | coordinator scope, attendance API, doubts API, lessons and notes API, insight read API | `/stuck` and forum questions create doubts; lesson-end prompt and notes sharing in chat; live events; ticker batch for insights | insight generator (pseudonymised evidence), `style.ts` humanizer layer | class roster attendance, coordinator portal, admin attendance, doubts inbox and student doubts, understanding panel, lesson completion and notes |
 | 2 (v0.4.0): tests | tests, answers, results, release gate, document extracts | autosave and offline-safe answer endpoint, test delivery in chat | question generation with grounding check, per-question regenerate, subjective evaluation | test builder, student test runner (offline-safe), review and release screen |
 | 3 (v0.5.0): navigation, cost | cost reporting | low-bandwidth tuning | caching review | navigation consolidation, mobile tab bar, global search |
 

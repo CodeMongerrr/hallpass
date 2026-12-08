@@ -45,6 +45,7 @@ const ROLE_INTENTS: Record<Role, Set<Intent>> = {
   student: new Set(["progress_update", "blocked_help", "submission", "resubmission", "policy_question"]),
   teacher: new Set(["create_assignment", "update_assignment", "cancel_assignment", "teacher_feedback", "revision_request", "completion_decision", "teacher_checkin", "where_is_teacher", "leave_request", "policy_question", "roster_import", "policy_upload"]),
   guardian: new Set(["parent_opt_in", "parent_digest_request", "escalation_ack", "policy_question"]),
+  coordinator: new Set(["where_is_teacher", "leave_request", "policy_question", "escalation_ack"]),
   admin: new Set(["create_assignment", "update_assignment", "cancel_assignment", "admin_config_change", "roster_import", "policy_upload", "where_is_teacher", "policy_question", "escalation_ack"]),
 };
 const ALWAYS_OK = new Set<Intent>(["unknown", "unsafe", "out_of_scope"]);
