@@ -6,6 +6,7 @@ import { DEMO } from "../lib/api";
 import { Avatar, Empty, PageHeader, Tabs, Tag, cx, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { TeacherAttendanceToday } from "./attendance";
+import { MissingMarksList, MoveLesson } from "./cover-plan";
 import { percentPresent, schoolDays } from "../lib/attendance";
 
 /** The coordinator's classes (their grades); everyone else on these pages sees the whole school. */
@@ -68,6 +69,8 @@ export function CoordOverview() {
           </ul>
         </section>
       )}
+      <MissingMarksList />
+      <MoveLesson />
       <div className="mt-6"><TeacherAttendanceToday teacherIds={teachers.map((t) => t.id)} /></div>
     </>
   );
