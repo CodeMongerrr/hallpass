@@ -101,7 +101,7 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
 export const fmtDue = (t: number, now = Date.now()) => {
   const d = new Date(t), day = (x: number) => new Date(x).toDateString();
   const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (t < now) return `overdue since ${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  if (t < now) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}, now late`;
   if (day(t) === day(now)) return `today ${time}`;
   if (day(t) === day(now + 86_400_000)) return `tomorrow ${time}`;
   return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });

@@ -85,6 +85,7 @@ export function AdminPulse() {
     busyNow: !!slotAt(s.timetable, t.id, nowMin),
   })).sort((a, b) => b.periods + b.t.coverThisWeek - (a.periods + a.t.coverThisWeek));
   const maxLoad = Math.max(...loads.map((l) => l.periods + l.t.coverThisWeek));
+  const worst = s.classes.flatMap((c) => SUBJECTS.map((sub) => ({ c, sub, n: grid[c.id]![sub]! }))).sort((x, y) => y.n - x.n)[0];
   const usedSubjects = SUBJECTS.filter((sub) => s.classes.some((c) => grid[c.id]![sub]! > 0) || s.assignments.some((a) => a.subject === sub));
 
   return (
@@ -97,7 +98,7 @@ export function AdminPulse() {
         <Stat label="Teachers away" value={onLeave.length} hint={onLeave.map((c) => s.teachers.find((t) => t.id === c.teacherId)?.name).join(", ") || "everyone in"} />
       </div>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[1.4fr_1fr]">
+      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-baseline justify-between gap-2 p-5 pb-3">
             <h2 className="text-lg font-extrabold">Overdue by class and subject</h2>
@@ -105,7 +106,7 @@ export function AdminPulse() {
               0 {[0, 1, 4, 7, 12].map((n) => <span key={n} className={cx("inline-block size-4 border border-ink", heat(n))} />)} 10+
             </p>
           </div>
-          <div className="overflow-x-auto px-5 pb-5">
+          <div className="relative overflow-x-auto px-5 pb-5">
             <table className="w-full border-separate border-spacing-1 text-center">
               <thead><tr><th className="text-left text-sm font-semibold" scope="col">Class</th>{usedSubjects.map((sub) => <th key={sub} scope="col" className="text-xs font-semibold">{sub}</th>)}</tr></thead>
               <tbody>
@@ -120,7 +121,12 @@ export function AdminPulse() {
                 ))}
               </tbody>
             </table>
-            <p className="mt-3 text-sm text-ink-2"><span className="pen-mark font-semibold text-ink">8-B English</span> has 11 overdue on one essay and the class isn't linked to Telegram yet, so reminders can't reach them.</p>
+            {worst && worst.n > 0 && (
+              <p className="mt-3 text-sm text-ink-2">
+                <span className="pen-mark font-semibold text-ink">{worst.c.name} {worst.sub}</span> is the worst spot with {worst.n} overdue.
+                {worst.c.telegramLinked ? ` ${worst.c.studentCount - worst.c.linkedCount} students there haven't linked Telegram, so reminders can't reach them.` : " The class isn't linked to Telegram yet, so reminders can't reach anyone there."}
+              </p>
+            )}
           </div>
         </Card>
 
@@ -149,7 +155,7 @@ export function AdminPulse() {
         </Card>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2 xl:grid-cols-3">
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
         <Card className="p-5">
           <h2 className="text-lg font-extrabold">Who's stuck</h2>
           {blocked.length === 0 ? <Empty title="Nobody is stuck" /> : (
@@ -311,7 +317,7 @@ export function AdminPolicy() {
   return (
     <>
       <PageHeader kicker={`Version ${current.version} is live`} title="Policy" />
-      <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
         <Card className="h-fit p-3" as="div">
           <h2 className="px-2 pt-1 font-mono text-xs uppercase tracking-wider text-ink-2">Versions</h2>
           <ul className="mt-2 space-y-1">
@@ -443,7 +449,7 @@ function explain(evs: AuditEvent[]) {
   const first = evs[0]!, denied = evs.find((e) => e.outcome === "denied"), failed = evs.filter((e) => e.outcome === "failed");
   const parts = [`It started when ${first.actorName} ${first.channel === "cron" ? "ran on schedule" : "sent something"}${first.detail ? ` (${first.detail})` : ""}.`];
   const ai = evs.filter((e) => e.actorKind === "agent" && e.action.startsWith("ai."));
-  if (ai.length) parts.push(`The model ${ai.map((e) => e.detail).join("; ")}.`);
+  if (ai.length) parts.push(`The model read it as: ${ai.map((e) => e.detail).join("; ")}.`);
   if (denied) parts.push(`A rule check said no: ${denied.detail}. The model can't override that.`);
   if (failed.length) parts.push(`${failed.length} step failed and was retried: ${failed[0]!.detail}.`);
   parts.push(`Last step: ${evs[evs.length - 1]!.action}${evs[evs.length - 1]!.detail ? `, ${evs[evs.length - 1]!.detail}` : ""}.`);

@@ -66,7 +66,8 @@ export type Checkin = { teacherId: string; roomId?: string; status: TeacherStatu
 export type CoverSuggestion = { teacherId: string; score: number; reasons: string[] };
 export type CoverNeed = { slotId: string; absentTeacherId: string; suggestions: CoverSuggestion[]; approvedTeacherId?: string };
 
-export type LiveEvent =
+// Store-internal change events (the wire format is LiveEvent in worker/api/types.ts).
+export type StoreEvent =
   | { type: "work.updated"; workItem: WorkItem }
   | { type: "checkin"; checkin: Checkin }
   | { type: "proposal.updated"; proposal: Pick<Proposal, "id" | "state"> }

@@ -22,7 +22,7 @@ export function GuardianHome() {
   return (
     <>
       <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {kids.map((k) => {
           const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! })).sort((x, y) => x.a.dueAt - y.a.dueAt);
           const late = items.filter(({ w, a }) => a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted");
@@ -53,7 +53,7 @@ export function GuardianHome() {
       </div>
 
       <h2 className="mt-10 mb-3 text-2xl font-black">Weekly note</h2>
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="space-y-4 p-5">
           <Field label="Language"><Select value={g.locale} onChange={(e) => actions.updateGuardian(g.id, { locale: e.target.value })}>{LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
           <Field label="Send it on Sundays at" hint="Sent to your Telegram. Urgent notes from a teacher can still come during the week."><Input type="time" value={g.digestTime} onChange={(e) => actions.updateGuardian(g.id, { digestTime: e.target.value })} /></Field>

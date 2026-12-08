@@ -20,14 +20,14 @@ function WeekStrip({ items }: { items: ReturnType<typeof myWork> }) {
           <li key={d.toISOString()} className={cx("min-h-24 rounded-md border-2 p-1.5 sm:p-2", isToday ? "border-ink bg-bus" : "border-rule bg-white", d.getDay() % 6 === 0 && !isToday && "bg-paper")}>
             <p className="text-center text-xs font-semibold uppercase">{d.toLocaleDateString([], { weekday: "short" })}</p>
             <p className="text-center font-display text-lg font-black">{d.getDate()}</p>
-            <ul className="mt-1 space-y-1">
+            <ul className="mt-1 flex flex-wrap justify-center gap-1 sm:block sm:space-y-1">
               {due.map(({ a, w }) => (
                 <li key={w.id} title={`${a.subject}: ${a.title}`} className={cx("flex items-center gap-1 truncate text-[11px] leading-tight", (w.state === "completed" || w.state === "submitted") && "line-through opacity-60")}>
-                  <span aria-hidden className={cx("size-2 shrink-0 rounded-full border border-ink", SUBJECT_COLOR[a.subject])} /><span className="truncate">{a.subject}</span>
+                  <span aria-hidden className={cx("size-2 shrink-0 rounded-full border border-ink", SUBJECT_COLOR[a.subject])} /><span className="hidden truncate sm:inline">{a.subject}</span>
                 </li>
               ))}
             </ul>
-            <span className="sr-only">{due.length} due</span>
+            <span className="sr-only">{due.map(({ a }) => a.subject).join(", ") || "nothing"} due</span>
           </li>
         );
       })}
@@ -128,7 +128,7 @@ export function StudentSubmit() {
     <>
       <p className="mb-2"><Link to="/student" className="inline-flex items-center text-sm underline">← My work</Link></p>
       <PageHeader kicker={`${a.subject} · due ${fmtDue(a.dueAt)}`} title={a.title} />
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1.2fr]">
         <Card className="h-fit p-5" as="div"><h2 className="font-mono text-xs uppercase tracking-wider text-ink-2">What to do</h2><p className="mt-2">{a.instructions || "See the brief in your class group topic."}</p></Card>
         <Card className="p-5">
           <div role="tablist" aria-label="How to hand in" className="mb-4 grid grid-cols-3 gap-1 rounded-md border-2 border-ink p-1">

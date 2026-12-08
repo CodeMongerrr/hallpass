@@ -45,6 +45,11 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
   const onLeave = s.checkins.filter((c) => c.status === "on_leave");
   const leaveSet = new Set(onLeave.map((c) => c.teacherId));
   const name = (id: string) => s.teachers.find((t) => t.id === id)?.name ?? id;
+  const approved = Object.entries(s.coverApprovals);
+  // Covers approved today count toward load, so one free teacher isn't handed every slot.
+  const teachers = s.teachers.map((t) => ({ ...t, coverThisWeek: t.coverThisWeek + approved.filter(([, id]) => id === t.id).length }));
+  // A teacher covering a period is busy then too.
+  const withCovers = [...s.timetable, ...approved.map(([sid, tid]) => ({ ...s.timetable.find((x) => x.id === sid)!, id: `${sid}_cover`, teacherId: tid }))];
   return (
     <Card className="p-5" as="section">
       <h2 id="cover" className="scroll-mt-20 text-xl font-black">Cover desk</h2>
@@ -57,7 +62,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
             <ol className="mt-3 space-y-3">
               {slots.map((slot) => {
                 const chosen = s.coverApprovals[slot.id];
-                const ranked = rankCovers(slot, s.teachers, s.timetable, s.rooms, leaveSet).slice(0, 3);
+                const ranked = rankCovers(slot, teachers, withCovers, s.rooms, leaveSet).slice(0, 3);
                 return (
                   <li key={slot.id} className={cx("rounded-md border-2 p-3", chosen ? "border-go bg-go-soft" : "border-pen bg-white")}>
                     <p className="flex flex-wrap items-baseline justify-between gap-2">
@@ -136,9 +141,9 @@ export function Tracker() {
         </label>
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="overflow-hidden p-2 sm:p-3" as="div">
-          <svg viewBox="0 0 1000 600" className="h-auto w-full" role="img" aria-labelledby="map-title">
+          <div className="overflow-x-auto"><svg viewBox="0 0 1000 600" className="h-auto w-full min-w-[640px]" role="img" aria-labelledby="map-title">
             <title id="map-title">{`Floor plan, ${floor === 0 ? "ground floor" : `floor ${floor}`}, at ${fromMin(minute)}`}</title>
             <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#e8e2d3" strokeWidth="1" /></pattern></defs>
             <rect width="1000" height="600" fill="url(#grid)" />
@@ -150,30 +155,30 @@ export function Tracker() {
             ))}
             {floorRooms.map((r) => {
               const here = positions.filter((p) => p.roomId === r.id);
-              const cols = Math.max(1, Math.floor((r.w - 16) / 46));
+              const cols = Math.max(1, Math.floor((r.w - 12) / 56));
               return (
                 <g key={r.id}>
                   <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={ROOM_FILL[r.kind]} stroke="#151515" strokeWidth="1.5" rx="3" />
-                  <text x={r.x + 8} y={r.y + 20} fontFamily="Archivo" fontWeight="800" fontSize="15" fill="#151515">{r.name}</text>
+                  <text x={r.x + 8} y={r.y + 20} fontFamily="Archivo" fontWeight="800" fontSize="17" fill="#151515">{r.name}</text>
                   {here.map((p, i) => {
                     const t = s.teachers.find((x) => x.id === p.teacherId)!;
-                    const cx_ = r.x + 28 + (i % cols) * 46, cy_ = r.y + 52 + Math.floor(i / cols) * 46;
+                    const cx_ = r.x + 34 + (i % cols) * 56, cy_ = r.y + 60 + Math.floor(i / cols) * 56;
                     const fresh = p.source === "checkin" && p.since && now - p.since < 10 * 60_000;
                     return (
                       <g key={p.teacherId} role="button" tabIndex={0} aria-label={`${t.name}, ${STATUS[p.status].label}, ${r.name}, ${sourceText(p, now)}`}
                         onClick={() => setSelected(p.teacherId)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setSelected(p.teacherId)} className="cursor-pointer outline-none [&:focus-visible>circle:last-of-type]:stroke-sky">
-                        {fresh && <circle cx={cx_} cy={cy_} r={18} fill="none" stroke="#1d7a46" strokeWidth="2" className="live-ring" />}
-                        <Marker status={p.status} x={cx_} y={cy_} r={17} />
-                        {p.source === "timetable" && <circle cx={cx_} cy={cy_} r={21} fill="none" stroke="#151515" strokeWidth="1" strokeDasharray="3 3" />}
-                        {selected === p.teacherId && <circle cx={cx_} cy={cy_} r={24} fill="none" stroke="#1f5fbf" strokeWidth="3" />}
-                        <text x={cx_} y={cy_ + 5} textAnchor="middle" fontFamily="Archivo" fontWeight="800" fontSize="13" fill={STATUS[p.status].text} pointerEvents="none">{t.initials}</text>
+                        {fresh && <circle cx={cx_} cy={cy_} r={23} fill="none" stroke="#1d7a46" strokeWidth="2" className="live-ring" />}
+                        <Marker status={p.status} x={cx_} y={cy_} r={22} />
+                        {p.source === "timetable" && <circle cx={cx_} cy={cy_} r={27} fill="none" stroke="#151515" strokeWidth="1.5" strokeDasharray="4 3" />}
+                        {selected === p.teacherId && <circle cx={cx_} cy={cy_} r={30} fill="none" stroke="#1f5fbf" strokeWidth="4" />}
+                        <text x={cx_} y={cy_ + 6} textAnchor="middle" fontFamily="Archivo" fontWeight="800" fontSize="16" fill={STATUS[p.status].text} pointerEvents="none">{t.initials}</text>
                       </g>
                     );
                   })}
                 </g>
               );
             })}
-          </svg>
+          </svg></div>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 border-t border-rule px-2 pt-2 text-xs" aria-label="Legend">
             {(["in_room", "free", "on_duty", "off_campus", "on_leave"] as const).map((k) => (
               <li key={k} className="flex items-center gap-1"><svg viewBox="0 0 24 24" className="size-5" aria-hidden><Marker status={k} x={12} y={12} r={8} /></svg>{STATUS[k].label}</li>

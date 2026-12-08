@@ -29,9 +29,10 @@ function useDemoActivity(enabled: boolean, assignmentId: string, onMove: (msg: s
 export function TeacherBoard() {
   const s = useStore();
   const classes = myClasses(s);
-  const [classId, setClassId] = useState(classes[0]?.id ?? "c_7b");
+  // Open on the class where this teacher has live work, not just the first one alphabetically.
+  const [classId, setClassId] = useState(() => (classes.find((c) => s.assignments.some((a) => a.classId === c.id && a.createdBy === meId(s) && a.state === "published")) ?? classes[0])?.id ?? "");
   const list = s.assignments.filter((a) => a.classId === classId && a.state === "published").sort((a, b) => a.dueAt - b.dueAt);
-  const [assignmentId, setAssignmentId] = useState(list.find((a) => a.subject === "Science")?.id ?? list[0]?.id ?? "");
+  const [assignmentId, setAssignmentId] = useState(list.find((a) => a.createdBy === meId(s))?.id ?? list[0]?.id ?? "");
   const [toast, setToast] = useState("");
   const onMove = useMemo(() => (m: string) => setToast(m), []);
   useDemoActivity(s.liveStatus === "mock", assignmentId, onMove);
@@ -169,7 +170,7 @@ export function TeacherReview() {
         </>}
       </PageHeader>
       {done && <p role="status" className={cx("mb-4 rounded-md border-2 p-3 font-semibold", p.state === "committed" ? "border-go bg-go-soft text-go" : "border-ink bg-paper")}>{p.state === "committed" ? "Published. The class group gets a new topic and students are told in DM." : "Discarded. Nothing was sent."}</p>}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="p-5 lg:sticky lg:top-16 lg:max-h-[80vh] lg:overflow-auto">
           <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-2">Original</h2>
           <Highlighted text={p.documentText} fields={p.fields} active={active} />
@@ -233,7 +234,7 @@ export function TeacherNew() {
   return (
     <>
       <PageHeader kicker="Or forward a PDF or photo of the brief to @hallpass_aibot" title="New assignment" />
-      <form className="grid gap-6 lg:grid-cols-[1fr_320px]" onSubmit={(e) => { e.preventDefault(); actions.createAssignment({ classId, subject, title, instructions, dueAt: due }); nav("/teacher"); }}>
+      <form className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]" onSubmit={(e) => { e.preventDefault(); actions.createAssignment({ classId, subject, title, instructions, dueAt: due }); nav("/teacher"); }}>
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Class"><Select value={classId} onChange={(e) => setClassId(e.target.value)}>{classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
@@ -274,7 +275,7 @@ export function TeacherSubmission() {
     <>
       <p className="mb-2"><Link to="/teacher" className="inline-flex items-center text-sm underline">← Class board</Link></p>
       <PageHeader kicker={`${a.subject} · ${a.title}`} title={st.name}><StatePill state={w.state} /></PageHeader>
-      <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.3fr_1fr]">
         <Card className="p-5">
           {!latest ? <Empty title="Nothing handed in yet" /> : (
             <>
@@ -321,7 +322,7 @@ export function TeacherBriefing() {
   return (
     <>
       <PageHeader kicker="Arrives in your Telegram DM at 07:30" title="Morning briefing" />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
         <div className="rounded-[28px] border-2 border-ink bg-[#d9e6c8] p-3 shadow-slip">
           <div className="rounded-xl border-2 border-ink bg-white p-4 text-[15px] leading-relaxed">
             <p className="font-mono text-[10px] uppercase tracking-wider text-ink-2">Hallpass · 07:30</p>

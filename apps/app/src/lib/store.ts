@@ -3,7 +3,7 @@
 // shortcut: all state is mock and resets on reload; replace action bodies with fetch() calls as Backend endpoints land.
 import { useSyncExternalStore } from "react";
 import * as seed from "../mocks/data";
-import type { Assignment, AuditEvent, Checkin, LiveEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
+import type { Assignment, AuditEvent, Checkin, StoreEvent, Me, Policy, Proposal, Submission, WorkState } from "../mocks/types";
 
 const initial = {
   school: seed.school, teachers: seed.teachers, classes: seed.classes, students: seed.students, guardians: seed.guardians,
@@ -46,7 +46,7 @@ export const actions = {
   signOut() { localStorage.removeItem("hallpass.me"); set(() => ({ me: null })); },
   setLive(liveStatus: State["liveStatus"]) { if (state.liveStatus !== liveStatus) set(() => ({ liveStatus })); },
 
-  applyLive(e: LiveEvent) {
+  applyLive(e: StoreEvent) {
     set((s) => {
       switch (e.type) {
         case "work.updated": return { workItems: s.workItems.map((w) => (w.id === e.workItem.id ? e.workItem : w)) };
@@ -77,8 +77,12 @@ export const actions = {
     set((s) => {
       const p = s.proposals.find((x) => x.id === proposalId)!;
       const assignments = approve ? s.assignments.map((a) => (a.id === "a_draft" && p.id === "p_poster" ? { ...a, state: "published" as const } : a)) : s.assignments;
+      const published = approve && p.id === "p_poster";
+      const workItems = published
+        ? [...s.workItems, ...s.students.filter((st) => st.classId === p.classId).map((st) => ({ id: uid("w"), assignmentId: "a_draft", studentId: st.id, state: "assigned" as const, lastActivityAt: Date.now() }))]
+        : s.workItems;
       return {
-        assignments,
+        assignments, workItems,
         proposals: s.proposals.map((x) => (x.id === proposalId ? { ...x, state: approve ? "committed" : "rejected" } : x)),
         audit: [log({ correlationId: p.correlationId, actorKind: "user", actorName: myName(s), action: approve ? "proposal.approved" : "proposal.rejected", outcome: "ok", channel: "web", resource: `proposal:${p.id}` }), ...s.audit],
       };
