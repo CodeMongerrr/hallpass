@@ -5,7 +5,7 @@ import type { Button, Inbound, MediaRef, OutMessage } from "./index";
 import { ProviderError, safeEqual } from "./telegram";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const GRAPH = "https://graph.facebook.com/v21.0";
+const GRAPH = "https://graph.facebook.com/v27.0";
 export const WA_WINDOW_MS = 24 * 3_600_000; // free-form replies only within 24 h of the person's last message
 const MAX_BUTTONS = 3, MAX_ROWS = 10; // reply buttons; list rows
 
