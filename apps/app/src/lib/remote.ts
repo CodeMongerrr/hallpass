@@ -13,6 +13,7 @@ export const MISSING = {
   pause: "POST /api/school/pause",
   digest: "PATCH /api/me/digest (parent digest settings)",
   roster: "a roster file upload that returns rows for /classes/:id/roster/preview",
+  attendance: "the attendance API (GET/POST /api/attendance)",
 } as const;
 export type Missing = keyof typeof MISSING;
 

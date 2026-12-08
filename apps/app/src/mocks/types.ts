@@ -75,3 +75,12 @@ export type StoreEvent =
 
 // GET /ops/dead item (Distributed Systems): messages that used up their retries.
 export type DeadItem = { kind: "inbound" | "outbox"; id: string; status: "failed" | "dead"; attempts: number; error: string; correlationId: string; at: string };
+
+// Attendance (plan decision 2): one append-only table, two subjects. A correction is a new row that supersedes
+// the old one; the current value is the newest row per (subject, date).
+// shortcut: mirrors the planned table until Backend publishes the attendance types in worker/api/types.ts.
+export type AttendanceStatus = "present" | "absent" | "late" | "leave";
+export type AttendanceRow = {
+  id: string; subjectKind: "student" | "teacher"; subjectId: string; classId?: string; date: string; // YYYY-MM-DD, school time
+  status: AttendanceStatus; note?: string; markedBy: string; source: "web" | "chat" | "import"; supersedesId?: string; createdAt: number;
+};
