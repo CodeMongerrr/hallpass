@@ -9,8 +9,8 @@
     "cf-typegen": "wrangler types",
     "db:migrate": "wrangler d1 migrations apply hallpass --local",
     "db:seed": "wrangler d1 execute hallpass --local --file=./seed.sql",
-    "deploy:staging": "pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-staging --remote --env staging && CLOUDFLARE_ENV=staging vite build && wrangler deploy",
-    "deploy:production": "git diff --quiet HEAD && git describe --exact-match --tags --match 'v*' HEAD && pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-production --remote --env production && CLOUDFLARE_ENV=production vite build && wrangler deploy"
+    "deploy:staging": "pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-staging --remote --env staging && CLOUDFLARE_ENV=staging vite build && wrangler deploy && curl -fsS https://hallpass-staging.joshionchain.workers.dev/api/health",
+    "deploy:production": "git diff --quiet HEAD && git describe --exact-match --tags --match 'v*' HEAD && pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-production --remote --env production && CLOUDFLARE_ENV=production vite build && wrangler deploy && curl -fsS https://hallpass-production.joshionchain.workers.dev/api/health"
   },
   "dependencies": {
     "@hallpass/ai": "workspace:*",

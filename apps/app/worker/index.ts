@@ -5,17 +5,14 @@ import { safeEqual } from "@hallpass/channels";
 import { deps } from "./channels/deps";
 import { personaOn } from "./channels/persona";
 import { discordWebhook, telegramWebhook, type InboundMsg } from "./channels/gateway";
-import { setupGuild, syncAllGuilds, syncRoles } from "./channels/discord-guild";
+import { setupGuild, syncRoles } from "./channels/discord-guild";
 import { loadActor, processInbound, retryable } from "./channels/inbound";
 import { dropLiveUser, type LiveScope } from "./live/school-live";
-import { gatewayOn } from "./channels/discord-gateway";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
-import { reconcile } from "./jobs/reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
+import { MINUTE, QUARTER, runTick } from "./jobs/tick";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
-import { purgeIdempotency } from "./api/repo";
-import { db as makeDb } from "@hallpass/db";
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
 // Owners: api/ = Backend, channels/ + jobs/ + live/ = Distributed Systems, AI calls via @hallpass/ai.
@@ -24,7 +21,15 @@ const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 // Order (PLAN 7a): correlation id, security headers, rate limit, auth, validation, handler, onError.
 // /api/* runs Backend's own chain inside its router; these cover the routes this file owns.
+// The clock heals itself: the first request an isolate serves makes sure the Ticker has an alarm (cheap, once).
+let tickerChecked = false;
+const ticker = (env: Env) => env.TICKER.get(env.TICKER.idFromName("ticker"));
 app.use("*", async (c, next) => {
+  if (!tickerChecked && c.env.TICKER) {
+    tickerChecked = true;
+    const p = ticker(c.env).ensure().catch((err) => { tickerChecked = false; console.error(JSON.stringify({ at: "ticker.ensure", error: String(err).slice(0, 200) })); });
+    try { c.executionCtx.waitUntil(p); } catch { /* no execution context (tests): the promise still runs */ }
+  }
   c.set("correlationId", crypto.randomUUID());
   await next();
   if (c.res.status === 101) return; // a WebSocket upgrade response cannot be rebuilt with new headers
@@ -91,6 +96,7 @@ async function opsActor(c: { req: { header(n: string): string | undefined; raw: 
 // Demo trigger: POST /ops/run?job=sweep|briefing|checkins|all
 app.post("/ops/run", async (c) => {
   const { schoolId } = await opsActor(c, personaOn(c.env));
+  if (c.env.TICKER) await ticker(c.env).ensure();
   const job = c.req.query("job") ?? "all";
   const now = Date.now();
   const out: Record<string, unknown> = {};
@@ -121,6 +127,14 @@ app.post("/ops/discord/gateway", async (c) => {
   if (action === "start") return c.json(await gw.start());
   if (action === "stop") return c.json(await gw.stop());
   return c.json(await gw.status());
+});
+
+// The clock: POST /ops/ticker?action=status|start|stop (ops token only). stop holds until start, even across requests.
+app.post("/ops/ticker", async (c) => {
+  const bearer = c.req.header("Authorization")?.replace(/^Bearer /, "");
+  if (!bearer || !c.env.OPS_TOKEN || !(await safeEqual(bearer, c.env.OPS_TOKEN))) throw new AuthError("ops_token_required");
+  const t = ticker(c.env), action = c.req.query("action") ?? "status";
+  return c.json(action === "stop" ? await t.stop() : action === "start" ? await t.start() : await t.status());
 });
 
 // Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
@@ -165,19 +179,14 @@ export default {
     // A queue we don't know: never ack silently. Throwing retries the batch, then it lands in the DLQ.
     throw new Error(`no consumer for queue ${batch.queue}`);
   },
+  // Deployed environments have no cron triggers; the Ticker Durable Object is the clock. This stays for local dev.
   async scheduled(ctrl: ScheduledController, env: Env, ctx: ExecutionContext) {
-    const now = ctrl.scheduledTime;
-    // One per-minute trigger runs everything: the Workers Free plan allows 5 crons per account, shared by all Workers.
-    const quarter = new Date(now).getUTCMinutes() % 15 === 0;
-    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env),
-      purgeIdempotency(makeDb(env.DB), new Date(now)),
-      ...(gatewayOn(env) ? [env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] : [])] : [])]; // ensure() re-arms a lost Gateway supervisor
-    ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
-      for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
-    }));
+    const now = Math.floor(ctrl.scheduledTime / MINUTE) * MINUTE;
+    ctx.waitUntil(runTick(env, now, now % QUARTER === 0));
   },
 } satisfies ExportedHandler<Env>;
 
 export { SchoolLive } from "./live/school-live";
+export { Ticker } from "./jobs/ticker";
 export { DiscordGateway } from "./channels/discord-gateway";
 export { ParseDocument } from "./jobs/parse-document";
