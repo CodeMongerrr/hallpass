@@ -8,6 +8,7 @@ import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, toText } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
 import type * as T from "./types";
+import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
 type C = Context<{ Bindings: ApiEnv; Variables: Vars }>;
@@ -69,6 +70,7 @@ class IdempotencyKeyReused extends AppError { readonly status = 422; readonly co
 const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise<void>) => {
   const key = c.req.header("idempotency-key");
   if (!key || !["POST", "PATCH", "DELETE"].includes(c.req.method)) return next();
+  if (/\/roster\/(?:file|source|preview|review)$/.test(c.req.path)) return next(); // previews can contain student and guardian data
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
   const len = Number(c.req.header("content-length") ?? 0);
@@ -206,6 +208,33 @@ const rosterRow = z.object({ name: z.string().trim().min(1).max(120), guardianNa
 api.post("/classes/:id/roster/preview", async (c) => c.json(await c.var.repo.rosterPreview(param(c, "id"), (await body(c, z.object({ rows: z.array(rosterRow).max(500) }))).rows)));
 api.post("/classes/:id/roster/file", async (c) =>
   c.json(await c.var.repo.rosterFile(param(c, "id"), (await body(c, z.object({ csv: z.string().min(1).max(180_000) }))).csv)));
+api.post("/classes/:id/roster/source", async (c) => {
+  const classId = param(c, "id");
+  await c.var.repo.rosterClass(classId);
+  const { schoolId, userId } = c.get("actor");
+  if (await rateLimited(c.env, `roster:${schoolId}:${userId}`)) throw new RateLimited("rate_limited", 60);
+  const type = c.req.header("content-type")?.split(";")[0];
+  const length = Number(c.req.header("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new ValidationError("Send a roster file or paste a table.");
+  if (length > (type === "multipart/form-data" ? MAX_ROSTER_BYTES + 16_384 : MAX_JSON_BODY)) {
+    throw new ValidationError("The roster is too large. Split it into smaller files and try again.");
+  }
+  if (type !== "multipart/form-data") {
+    const { text } = await body(c, z.object({ text: z.string().min(1).max(180_000) }));
+    return c.json([textRoster(text, "Pasted table")]);
+  }
+  const form = await c.req.raw.formData().catch(() => { throw new ValidationError("Could not open the upload. Choose the file and try again."); });
+  const uploads = form.getAll("file");
+  if (uploads.length !== 1 || !(uploads[0] instanceof File)) throw new ValidationError("Choose one roster file at a time.");
+  return c.json(await fileRoster(uploads[0], c.env.AI, makeDb(c.env.DB), schoolId, c.get("correlationId")));
+});
+api.post("/classes/:id/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(),
+  })).min(1).max(500) }));
+  return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
+});
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
