@@ -1,0 +1,1 @@
+ALTER TABLE `student_guardians` ADD `messages_paused_at` integer;

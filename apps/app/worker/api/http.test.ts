@@ -727,3 +727,29 @@ describe("a student's day", { timeout: 45_000 }, () => {
     expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
   });
 });
+
+describe("family updates and consent", { timeout: 45_000 }, () => {
+  const json = (cookie: string, path: string, method = "GET", body?: unknown) => call(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  it("shows a family the messages about their own children, keeps the first Seen time, and hides them from other families", async () => {
+    await env.d1.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES ('rd1', 'sch_demo', 'wi_riya_fr', 'overdue_guardian', 'x', 'send', 1, NULL, ?)`).bind(Date.now()).run();
+    const sunita = await signIn("sunita@hallpass.test");
+    const list = (await (await json(sunita, "/guardian/updates")).json()) as { id: string; firstName: string; kind: string; seenAt: string | null }[];
+    expect(list).toEqual([expect.objectContaining({ id: "rd1", firstName: "Riya", kind: "overdue", seenAt: null })]);
+    const first = (await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string };
+    expect(first.seenAt).toBeTruthy();
+    expect(((await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string }).seenAt).toBe(first.seenAt);
+    expect(await env.d1.prepare(`SELECT state FROM work_items WHERE id = 'wi_riya_fr'`).first()).toEqual({ state: expect.not.stringMatching(/completed/) }); // Seen closes nothing
+    const neha = await signIn("neha@hallpass.test");
+    expect(await (await json(neha, "/guardian/updates")).json()).toEqual([]);
+    expect((await json(neha, "/guardian/updates/rd1/seen", "POST")).status).toBe(404);
+  });
+  it("pausing messages about one child keeps that child's page", async () => {
+    const sunita = await signIn("sunita@hallpass.test");
+    const before = (await (await json(sunita, "/guardian/delivery")).json()) as { children: { studentId: string; messages: boolean }[] };
+    expect(before.children.every((c) => c.messages)).toBe(true);
+    const after = (await (await json(sunita, "/guardian/delivery", "PUT", { studentId: "stu_riya", messages: false })).json()) as { children: { studentId: string; messages: boolean }[] };
+    expect(after.children.find((c) => c.studentId === "stu_riya")!.messages).toBe(false);
+    expect(((await (await json(sunita, "/guardian/children")).json()) as { studentId: string }[]).map((c) => c.studentId)).toContain("stu_riya");
+    expect((await json(await signIn("neha@hallpass.test"), "/guardian/delivery", "PUT", { studentId: "stu_riya", messages: false })).status).toBe(404);
+  });
+});
