@@ -5,13 +5,16 @@
 | Env | URL | Deploys from | Data | Chat bots |
 |---|---|---|---|---|
 | Local | http://localhost:5173 | your worktree, `pnpm dev` | local SQLite copy, demo seed | none by default (simulated updates in tests) |
-| Staging | https://hallpass-staging.joshionchain.workers.dev | `main`, after a PR merges | `hallpass-staging` D1, demo seed | @hallpass_aibot, Hallpass 7-B / 8-A, Hallpass Demo School (Discord) |
-| Production | https://hallpass-production.joshionchain.workers.dev | a `v*` tag only | `hallpass-production` D1, no seed | none until launch (v0.5.0), then separate production bots |
+| Staging | https://hallpass-staging.ajstylesmb.workers.dev | `main`, after a PR merges | `hallpass-staging` D1, demo seed | @hallpass_aibot, Hallpass 7-B / 8-A, Hallpass Demo School (Discord) |
+| Production | https://hallpass-production.ajstylesmb.workers.dev | a `v*` tag only | `hallpass-production` D1, no seed | none until launch (v0.5.0), then separate production bots |
 
-Every environment has its own Worker, D1 database, R2 bucket, queues, Vectorize index and workflow. Nothing is
-shared, so a staging mistake cannot touch production data. Secrets are per environment
+Hallpass uses the dedicated Ajstylesmb Cloudflare account for hosted resources. Each environment has its own Worker,
+D1 database, R2 bucket, queues, Vectorize index and workflow. The environments share account quotas. Secrets are per environment
 (`wrangler secret put X --env staging`); the local copies are `.env.staging` / `.env.production` in the main
 checkout and are never committed.
+
+Set `VITE_TURNSTILE_SITE_KEY` to the environment's public widget key before building. Set the matching
+`TURNSTILE_SECRET` on the Worker. The widget must allow the Worker's hostname for registration and invites.
 
 Deploy by hand (until CI does it):
 
