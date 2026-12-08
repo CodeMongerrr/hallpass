@@ -274,6 +274,10 @@ api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
 api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));
 api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(param(c, "teacherId"), at(c))));
 
+// ---------- classroom understanding ----------
+api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assignmentEvidence(param(c, "id"))));
+api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
+
 // ---------- lessons and class notes ----------
 api.post("/lessons", async (c) => c.json(await c.var.repo.openLesson(await body(c, z.object({ slotId: id, date }))), 201));
 api.post("/lessons/:id/complete", async (c) => c.json(await c.var.repo.completeLesson(param(c, "id"), await body(c, z.object({
