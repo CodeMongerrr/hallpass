@@ -8,6 +8,7 @@ import { actions, getState } from "./lib/store";
 import { Join, Landing, Login, NotFound, Register } from "./pages/public";
 import { AdminAcademics, AdminClasses, AdminOperations, AdminOpsAttendance, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster } from "./pages/admin";
 import { Activity, ActivityDetails } from "./pages/activity";
+import { AdminChannels } from "./pages/channels";
 import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
 import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
 import { StudentSchedule } from "./pages/student-schedule";
@@ -43,7 +44,7 @@ export const routes: RouteObject[] = [
       ...only(["admin"], [
         ["/admin", <AdminPulse />], ["/admin/people", <AdminClasses />], ["/admin/people/roster", <AdminRoster />],
         ["/admin/academics", <AdminAcademics />], ["/admin/operations", <AdminOperations />], ["/admin/operations/attendance", <AdminOpsAttendance />], ["/admin/operations/activity", <Activity />],
-        ["/admin/operations/activity/:cid", <ActivityDetails />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />],
+        ["/admin/operations/activity/:cid", <ActivityDetails />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />], ["/admin/settings/channels", <AdminChannels />],
       ]),
       ...only(["coordinator"], [
         ["/coordinator", <CoordOverview />], ["/coordinator/teachers", <CoordTeachers />], ["/coordinator/teachers/map", <CoordMap />], ["/coordinator/classes", <CoordClasses />],

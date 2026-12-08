@@ -106,7 +106,19 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
 const email = z.string().trim().email().max(200);
 const password = z.string().min(8).max(200);
 
-api.post("/auth/sign-in/email", async (c, next) => { await limit(c, "signin"); await next(); });
+api.post("/auth/sign-in/email", async (c, next) => {
+  await limit(c, "signin");
+  const email = await c.req.raw.clone().json<{ email?: unknown }>().then((b) => typeof b?.email === "string" ? b.email.trim().toLowerCase() : "", () => "");
+  await next();
+  // Activity: a sign-in, or a wrong password, lands in the account's own school. An unknown address is never
+  // recorded against any school; the address itself is never stored.
+  if (!email || (c.res.status !== 200 && c.res.status !== 401)) return;
+  const u = await c.env.DB.prepare(`SELECT id, school_id AS schoolId FROM users WHERE lower(email) = ? LIMIT 1`).bind(email).first<{ id: string; schoolId: string | null }>();
+  if (!u?.schoolId) return;
+  await c.env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, ?, 'user', 'auth.sign_in', 'user', ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), u.schoolId, c.get("correlationId"), u.id, u.id, c.res.status === 200 ? "ok" : "denied", JSON.stringify(c.res.status === 200 ? { channel: "web" } : { reason: "wrong_password" }), Date.now()).run()
+    .catch((e) => console.error(JSON.stringify({ action: "auth.sign_in", outcome: "audit_failed", error: String(e).slice(0, 120) })));
+});
 api.on(["GET", "POST"], "/auth/*", (c) => makeAuth(c.env).handler(c.req.raw));
 
 // Signs the new account in and forwards Better Auth's cookie.
@@ -161,21 +173,34 @@ api.use("*", async (c, next) => {
   const actor = await loadActor(db, s.user.id);
   if (!actor) throw new AuthError("unauthenticated");
   c.set("actor", actor);
-  c.set("repo", repo(db, actor, {
-    correlationId: c.get("correlationId"), files: c.env.FILES,
+  c.set("repo", repoFor(c, actor, c.get("correlationId")));
+  await next();
+});
+api.use("*", idempotent((c) => c.get("actor").userId));
+// A brief's later steps (questions answered, approval, re-read) join the reference it was created under, so Activity
+// shows upload, reading, questions, approval, the assignment and its announcement as one story.
+api.use("/briefs/:id/*", briefChain);
+api.use("/briefs/:id", briefChain);
+async function briefChain(c: C, next: () => Promise<void>) {
+  const row = await c.env.DB.prepare(`SELECT correlation_id AS cid FROM audit_events WHERE school_id = ? AND resource_kind = 'brief' AND resource_id = ? AND action = 'brief.create' LIMIT 1`)
+    .bind(c.get("actor").schoolId, c.req.param("id")).first<{ cid: string }>();
+  if (row && row.cid !== c.get("correlationId")) { c.set("correlationId", row.cid); c.set("repo", repoFor(c, c.get("actor"), row.cid)); }
+  await next();
+}
+function repoFor(c: C, actor: Actor, correlationId: string) {
+  return repo(makeDb(c.env.DB), actor, {
+    correlationId, files: c.env.FILES,
     // The same call as live/school-live's dropLiveUser, inlined: that module imports cloudflare:workers.
     dropLive: (userId) => c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).closeUser(userId),
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
       // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
       const a = e.type === "assignment.changed" && e.state === "published"
-        ? announceAssignment(c.env, actor.schoolId, e.assignmentId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+        ? announceAssignment(c.env, actor.schoolId, e.assignmentId, Date.now(), correlationId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
       try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
-  }));
-  await next();
-});
-api.use("*", idempotent((c) => c.get("actor").userId));
+  });
+}
 
 const at = (c: C) => { const v = c.req.query("at"); const d = v ? new Date(v) : new Date(); if (Number.isNaN(d.getTime())) throw new ValidationError("at must be ISO"); return d; };
 const id = z.string().min(1).max(64);
@@ -565,5 +590,8 @@ api.get("/attendance/concerns", async (c) => c.json(await c.var.repo.attendanceC
 
 api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
 api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
+api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
+api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
+api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
 api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
 

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isRetryable, UpstreamError, ValidationError } from "@hallpass/core";
 import type { Envelope } from "@hallpass/core";
 import {
-  answerPolicy, BriefFields, assumptions, insightEvidenceHash, insightInputFromEvidence, translateValues, translationProblems, type TranslateCache, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster, draftTeachingAction, teachingProblems, type TeachingInput, briefSummary, dateQuestion, locate, parseBrief, scanQuality, type BriefParse, DEFAULT_MODELS,
+  answerPolicy, BriefFields, assumptions, insightEvidenceHash, insightInputFromEvidence, translateValues, translationProblems, type TranslateCache, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster, draftTeachingAction, teachingProblems, type TeachingInput, briefSummary, dateQuestion, locate, parseBrief, scanQuality, type BriefParse, DEFAULT_MODELS, ModelIntent, toStrictSchema, dropOptionalNulls, parseJson,
   normalizePhone, openRouterClient, parseCsv, parseRoster, promptsFor, transcribe, type ClassifyContext, type ModelRequest, type RunRow, type VectorIndex, type WorkersAI,
 } from "./index";
 
@@ -1033,5 +1033,48 @@ describe("teaching actions (#81)", () => {
     const d = await draftTeachingAction(down, input("reply", "inferred"), { correlationId: "t" });
     expect(d).toMatchObject({ source: "template", uncertain: true });
     expect(d.text).not.toMatch(/asked/);
+  });
+});
+
+describe("strict schemas", () => {
+  const SCHEMA_WORDS = ["$schema", "minimum", "maximum", "minLength", "maxLength", "maxItems", "pattern", "format", "default"];
+  const objects = (n: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
+    if (Array.isArray(n)) n.forEach((x) => objects(x, out));
+    else if (n && typeof n === "object") { const o = n as Record<string, unknown>; if (o.type === "object") out.push(o); Object.values(o).forEach((x) => objects(x, out)); }
+    return out;
+  };
+  const keys = (n: unknown): string[] => (n && typeof n === "object" ? Object.entries(n).flatMap(([k, v]) => (k === "properties" ? Object.values(v as object).flatMap(keys) : [k, ...keys(v)])) : []);
+
+  it("closes every object, requires every property, and drops the limits the grammar rejects", () => {
+    for (const s of [BriefFields, ModelIntent, z.object({ a: z.string().max(5).optional(), b: z.array(z.number().min(0)).max(3).default([]) })]) {
+      const strict = toStrictSchema(z.toJSONSchema(s, { io: "input", unrepresentable: "any" }) as Record<string, unknown>)!;
+      expect(strict).not.toBeNull();
+      for (const o of objects(strict)) {
+        expect(o.additionalProperties).toBe(false);
+        expect(o.required).toEqual(Object.keys(o.properties as object));
+      }
+      for (const w of SCHEMA_WORDS) expect(keys(strict)).not.toContain(w);
+      expect(JSON.stringify(strict)).not.toContain('"type":["');
+    }
+  });
+  it("says the dropped limits in the description, and refuses what has no grammar", () => {
+    const strict = toStrictSchema(z.toJSONSchema(z.object({ a: z.string().max(5) })) as Record<string, unknown>)!;
+    expect(JSON.stringify(strict)).toContain("at most 5 characters");
+    expect(toStrictSchema(z.toJSONSchema(z.object({ m: z.record(z.string(), z.string()) })) as Record<string, unknown>)).toBeNull();
+    expect(toStrictSchema(z.toJSONSchema(z.object({ u: z.unknown() }), { unrepresentable: "any" }) as Record<string, unknown>)).toBeNull();
+  });
+  it("reads a null for an optional field as missing, and keeps a null the schema allows", () => {
+    const s = z.object({ q: z.string().optional(), v: z.string().nullable(), xs: z.array(z.object({ r: z.string().optional() })).default([]) });
+    const json = z.toJSONSchema(s, { io: "input" }) as Record<string, unknown>;
+    expect(parseJson('{"q":null,"v":null,"xs":[{"r":null}]}', s, json)).toEqual({ v: null, xs: [{}] });
+    expect(parseJson('{"v":"a","xs":null}', s, json)).toEqual({ v: "a", xs: [] });
+    expect(dropOptionalNulls({ q: "x", v: null }, json)).toEqual({ q: "x", v: null });
+  });
+  it("sends the strict form of the schema", async () => {
+    const f = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"found":true}' }, finish_reason: "stop" }] })));
+    await openRouterClient({ OPENROUTER_API_KEY: "k" }, () => {}, { fetch: f, sleep: async () => {} }).complete({ task: "t", tier: "fast", promptVersion: "v", system: "s", user: "u", correlationId: "c", schema: z.object({ found: z.boolean() }) });
+    const body = JSON.parse(String(f.mock.calls[0]![1]!.body));
+    expect(body.response_format.json_schema.strict).toBe(true);
+    expect(body.response_format.json_schema.schema.additionalProperties).toBe(false);
   });
 });
