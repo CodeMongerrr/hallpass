@@ -1,6 +1,6 @@
 // Inbound consumer: claim -> resolve who and where (links only, never message text) -> link commands ->
 // files to R2 -> classify -> handler. Unlinked people get onboarding only; their messages are redacted.
-import { AppError, can, isRetryable, UpstreamError, ValidationError, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
+import { AppError, MIN_CONFIDENCE, can, isRetryable, UpstreamError, ValidationError, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
 import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, ProviderError, type Inbound } from "@hallpass/channels";
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg, wa } from "./outbox";
@@ -8,6 +8,7 @@ import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, myWork, status } from "./commands";
+import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
 import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
@@ -194,6 +195,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     if (a) ctx.topicAssignmentId = a.id;
   }
   if (e.kind === "button") { await onButton(env, ctx); return true; }
+  // A reply to an assignment draft answers its question or changes it (channels/drafts.ts).
+  if (drafts(actor) && (await onDraftReply(ctx))) return true;
 
   // Private work does not belong in the class group: take it out, receipt in DM, then handle it there.
   // Telegram group posts, and Discord channel messages read by the Gateway (interactions are already private).
@@ -240,7 +243,11 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     throw new ModelGaveUp((err as Error).message);
   }
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
-  await deps.handle(dmCtx, c.result, c);
+  // Drafting and cancelling assignments is a conversation with its own records (channels/drafts.ts).
+  if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "create_assignment") await startDraft(dmCtx, c.result, stripCommand(e.text ?? ""));
+  else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "cancel_assignment") await startCancel(dmCtx, c.result);
+  else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "update_assignment") await dmCtx.reply("I can't change a published assignment from chat yet. You can cancel it and set a new one.", { dm: true });
+  else await deps.handle(dmCtx, c.result, c);
   // A Discord command always gets an answer, or it stays on "thinking..." for good.
   if (ixToken && !replied) await reply(`Done. ${HINT[who.role]}`);
   return true;
@@ -445,6 +452,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
+  if (await onDraftButton(ctx, b.proposalId, b.choice)) return;
   if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)

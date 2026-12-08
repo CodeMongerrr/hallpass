@@ -23,6 +23,9 @@ export type ModelRequest = {
   schoolId?: string;
   correlationId: string;
   maxTokens?: number;
+  // An image or PDF sent with the user text (vision models read it directly): a photo or scan to transcribe.
+  attachment?: { mime: string; base64: string; name?: string };
+  timeoutMs?: number; // per attempt; a multi-page transcription needs far more than a routing call
 };
 export type ModelResult<T = unknown> = { data: T; text: string; model: string; runId: string };
 
@@ -77,7 +80,12 @@ export function openRouterClient(
   const timeoutMs = opts.timeoutMs ?? 20_000;
 
   async function attempt(req: ModelRequest, base: string, model: string, repair?: { bad: string; issues: string }) {
-    const messages = [{ role: "system", content: req.system }, { role: "user", content: req.user }];
+    const userContent = req.attachment
+      ? [{ type: "text", text: req.user }, req.attachment.mime === "application/pdf"
+        ? { type: "file", file: { filename: req.attachment.name ?? "document.pdf", file_data: `data:application/pdf;base64,${req.attachment.base64}` } }
+        : { type: "image_url", image_url: { url: `data:${req.attachment.mime};base64,${req.attachment.base64}` } }]
+      : req.user;
+    const messages: { role: string; content: unknown }[] = [{ role: "system", content: req.system }, { role: "user", content: userContent }];
     if (repair) {
       messages.push({ role: "assistant", content: repair.bad.slice(0, 4000) }, { role: "user", content: `That reply did not match the JSON schema: ${repair.issues}. Reply again with JSON only, matching the schema exactly.` });
     }
@@ -95,7 +103,7 @@ export function openRouterClient(
     }
     let res: Response;
     try {
-      res = await doFetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+      res = await doFetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(req.timeoutMs ?? timeoutMs) });
     } catch (e) {
       throw new ModelError(`network: ${(e as Error).name}`, "transport");
     }
