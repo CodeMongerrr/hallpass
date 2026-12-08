@@ -93,8 +93,8 @@ export async function loadSchool(me: Me) {
     const lists = await Promise.all(ids.map((sid) => api<T.StudentWork[]>(`/api/students/${sid}/work`)));
     for (const [i, list] of lists.entries()) {
       const sid = ids[i]!;
-      // The student's name comes with any one of their work items.
-      const name = me.role === "student" ? me.name : list[0] ? (await api<T.WorkItem>(`/api/work/${list[0].workItemId}`).catch(() => null))?.studentName ?? "Your child" : "Your child";
+      // shortcut: parents get no names until GET /api/guardian/children lands; /api/work/:id is staff and student only.
+      const name = me.role === "student" ? me.name : ids.length > 1 ? `Your child ${i + 1}` : "Your child";
       students.push({ id: sid, classId: "", name, linked: true, guardianIds: me.role === "guardian" ? [me.userId] : [] });
       for (const w of list) {
         if (!assignments.some((a) => a.id === w.assignmentId)) assignments.push({ id: w.assignmentId, classId: "", subject: subjectOf(w.subject), title: w.title, instructions: "", dueAt: ms(w.dueAt), state: "published", createdBy: "" });

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined;
-type TS = { render(el: HTMLElement, o: Record<string, unknown>): string; remove(id: string): void };
+type TS = { render(el: HTMLElement, o: Record<string, unknown>): string; remove(id: string): void; reset(id: string): void };
 declare global { interface Window { turnstile?: TS } }
 
 let script: Promise<void> | null = null;
@@ -20,12 +20,13 @@ export function useTurnstile() {
   const [token, setToken] = useState<string>(SITE_KEY ? "" : "dev");
   const [failed, setFailed] = useState(false);
   const el = useRef<HTMLDivElement>(null);
+  const widgetId = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!SITE_KEY) return;
     let id: string | undefined, live = true;
     load().then(() => {
       if (!live || !el.current || !window.turnstile) return;
-      id = window.turnstile.render(el.current, { sitekey: SITE_KEY, callback: (t: string) => setToken(t), "expired-callback": () => setToken(""), "error-callback": () => setFailed(true) });
+      id = widgetId.current = window.turnstile.render(el.current, { sitekey: SITE_KEY, callback: (t: string) => setToken(t), "expired-callback": () => setToken(""), "error-callback": () => setFailed(true) });
     }, () => setFailed(true));
     return () => { live = false; if (id) window.turnstile?.remove(id); };
   }, []);
@@ -34,6 +35,8 @@ export function useTurnstile() {
     ready: token !== "",
     token: token === "dev" ? "" : token,
     widget: SITE_KEY ? <div ref={el} className="min-h-[65px]" /> : null,
+    /** A token is single-use: after a failed submit, get a fresh one before the next try. */
+    reset: () => { if (SITE_KEY && widgetId.current) { setToken(""); window.turnstile?.reset(widgetId.current); } },
     failed,
   };
 }
