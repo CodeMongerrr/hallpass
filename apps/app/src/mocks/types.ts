@@ -86,7 +86,7 @@ export type AttendanceRecord = {
   supersedesId: string | null; // set when this row corrected an earlier one
 };
 export type AttendanceRow = AttendanceRecord;
-export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[] };
+export type MarkStudentsReq = { classId: string; date: string; status?: AttendanceStatus; exceptions?: { studentId: string; status: AttendanceStatus; note?: string }[]; only?: boolean };
 export type MarkTeachersReq = { date: string; entries: { teacherId: string; status: AttendanceStatus; note?: string }[] };
 export type MarkRes = { written: number; unchanged: number; coverOpened: number; correlationId: string };
 export type AttendanceConcern = { subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null; reasons: ("low_percent" | "absent_streak")[]; percent: number | null; streak: number };
