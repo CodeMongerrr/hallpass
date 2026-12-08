@@ -5,7 +5,7 @@ import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, ProviderError, type Inbound }
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
-import { actsAs } from "./persona";
+import { actsAs, personaOn } from "./persona";
 
 // rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
 type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
@@ -385,7 +385,7 @@ async function downloadDiscord(url: string, maxBytes: number): Promise<Uint8Arra
 // /as <persona>: dev-only role switch for testing with a few real accounts. On Discord, roles follow at once so
 // channel visibility matches the persona.
 async function onAs(env: Env, e: Envelope, persona: string | undefined, meta: Meta, reply: Reply) {
-  if ((env as { ENVIRONMENT?: string }).ENVIRONMENT !== "dev") return reply("Persona switching is only available in development.");
+  if (!personaOn(env)) return reply("Persona switching is only available in development and staging.");
   if (!persona) return reply("Use /as teacher, /as student, /as parent, /as admin, or /as me to switch back.");
   const r = await deps.switchPersona(env, { channel: e.channel, channelUserId: e.from.channelUserId, persona, correlationId: e.correlationId });
   if (!r.ok) return reply(`Can't switch: ${r.reason.replace(/_/g, " ")}.${r.personas ? ` Try: ${r.personas.join(", ")}.` : ""}`);
