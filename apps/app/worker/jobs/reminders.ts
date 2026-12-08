@@ -212,11 +212,27 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
 export async function expireCheckins(env: Env, now = Date.now()) {
   const last = await env.DB.prepare(`SELECT last_run_at AS at FROM job_runs WHERE name = 'expire_checkins'`).first<{ at: number }>();
   const from = Math.max(last?.at ?? now - 15 * 60_000, now - 24 * 3_600_000); // a long outage looks back one day at most
-  const r = (await env.DB.prepare(`SELECT school_id AS schoolId, teacher_id AS teacherId FROM teacher_checkins WHERE expires_at > ? AND expires_at <= ?`).bind(from, now)
-    .all<{ schoolId: string; teacherId: string }>()).results;
+  const r = (await env.DB.prepare(`SELECT c.school_id AS schoolId, c.teacher_id AS teacherId, c.at, s.timezone FROM teacher_checkins c JOIN schools s ON s.id = c.school_id
+    WHERE c.expires_at > ? AND c.expires_at <= ?`).bind(from, now).all<{ schoolId: string; teacherId: string; at: number; timezone: string }>()).results;
+  const duty = new Map<string, [number, number]>();
+  let sent = 0;
   for (const x of r) {
+    if (!duty.has(x.schoolId)) duty.set(x.schoolId, await dutyHours(env, x.schoolId));
+    const [start, end] = duty.get(x.schoolId)!;
+    // A check-in made off duty was never shown; announcing that it went stale would reveal it (PLAN 5: duty hours only).
+    const m = localClock(x.at, x.timezone).minutes;
+    if (m < start || m >= end) continue;
     await env.SCHOOL_LIVE.get(env.SCHOOL_LIVE.idFromName(x.schoolId)).broadcast({ type: "tracker.stale", teacherId: x.teacherId }).catch(() => undefined);
+    sent++;
   }
   await env.DB.prepare(`INSERT INTO job_runs (name, last_run_at) VALUES ('expire_checkins', ?) ON CONFLICT(name) DO UPDATE SET last_run_at = max(last_run_at, excluded.last_run_at)`).bind(now).run();
-  return { expired: r.length };
+  return { expired: sent };
+}
+
+// The school's duty hours, by the same rule as the API (api/repo.ts dutyHours): the latest policy's duty_start and
+// duty_end when both are valid HH:MM with start before end, else 07:30-15:30. SELECT * works with or without the columns.
+async function dutyHours(env: Env, schoolId: string): Promise<[number, number]> {
+  const p = await env.DB.prepare(`SELECT * FROM policies WHERE school_id = ? ORDER BY version DESC LIMIT 1`).bind(schoolId).first<{ duty_start?: string | null; duty_end?: string | null }>();
+  const ok = (v?: string | null): v is string => !!v && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  return p && ok(p.duty_start) && ok(p.duty_end) && p.duty_start < p.duty_end ? [hm(p.duty_start), hm(p.duty_end)] : [hm("07:30"), hm("15:30")];
 }
