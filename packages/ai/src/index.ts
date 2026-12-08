@@ -16,6 +16,7 @@ import { parseBrief, type BriefParse, type BriefSchool, type BriefSource } from 
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
+export * from "./strict-schema";
 export * from "./classify";
 export * from "./extract";
 export * from "./roster";
