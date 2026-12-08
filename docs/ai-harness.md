@@ -196,6 +196,27 @@ const insight = await h.assignmentInsight({
   the stored insight with no model call and logs an `ai_runs` row with `cache_hit = true`.
 - Haiku (fast tier), up to 200 evidence items (newest), schema-validated.
 
+## Translate (parent portal)
+
+The parent portal's Translate control: teacher-written values only (titles, notes, feedback). Fixed UI words come
+from a static dictionary in the app.
+
+```ts
+const out = await h.translateValues(texts, guardian.locale, { correlationId, schoolId, cache: d1TranslateCache(db), keep: [childName, teacherName] });
+// out[i]: { text, source: "cache" | "model" | "original", reason? } — show out[i].text in place of texts[i]
+```
+
+- Languages: hi, kn, ta, mr, bn. Anything else returns the English text.
+- Each text first goes through the teacher-text filter (`safeTeacherText`): links, phone numbers, scores,
+  credential, payment or instruction wording are never translated; the English stays.
+- Cached in `translation_cache` by `(sha256(normalized text), lang)`, shared by every school, so a text is
+  translated once ever. A page view where everything is cached makes no model call and logs an `ai_runs` row with
+  `cache_hit = true`.
+- Misses go to Haiku in one batched call per page view (up to 50 texts a call), schema-validated.
+- Every translation must keep every digit run, every capitalized name, date or code word (and any `keep` name)
+  exactly as written, add no number, be in the target script, keep a sane length, and carry no link, credential or
+  instruction wording. Otherwise the English text is shown and nothing is cached.
+
 ## Errors
 
 | Error | When | Worker does |

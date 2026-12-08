@@ -11,6 +11,7 @@ import { transcribe } from "./voice";
 import { answerPolicy, indexDocument, type IndexResult, type PolicyAnswer, type VectorIndex } from "./qa";
 import { generate, type Generated, type GenKind } from "./generate";
 import { assignmentInsight, type Insight, type InsightCache, type InsightInput } from "./insights";
+import { translateValues, type TranslateCache, type Translated } from "./translate";
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
@@ -24,6 +25,7 @@ export * from "./messages";
 export * from "./teacher-text";
 export * from "./style";
 export * from "./insights";
+export * from "./translate";
 export * from "./injection";
 export * from "./workers-ai";
 export { ruleClassify } from "./rules";
@@ -45,6 +47,8 @@ export interface Harness {
   explainCoverPlan(p: CoverPlanInput, meta: Meta): Promise<Generated>;
   // pass d1InsightCache(db) so unchanged evidence never calls the model again
   assignmentInsight(input: InsightInput, meta: { correlationId: string; cache?: InsightCache }): Promise<Insight>;
+  // pass d1TranslateCache(db): a text translated once is never sent to the model again
+  translateValues(texts: string[], lang: string, meta: { correlationId: string; schoolId?: string; cache?: TranslateCache; keep: string[] }): Promise<Translated[]>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -76,5 +80,6 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     explainTrace: (events, meta) => explainTrace(client, events, meta),
     explainCoverPlan: (p, meta) => explainCoverPlan(client, p, meta),
     assignmentInsight: (input, meta) => assignmentInsight(client, input, { ...meta, sink }),
+    translateValues: (texts, lang, meta) => translateValues(client, texts, lang, { ...meta, sink }),
   };
 }

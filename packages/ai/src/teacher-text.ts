@@ -117,6 +117,10 @@ function cap(s: string, max: number): string {
 
 // Titles and subjects: replaced whole (null) unless they are plain text with at most a short number
 // ("Chapter 4", "Exercise 6.2"). Nothing is trimmed out, so nothing half-hidden survives.
+// Longer teacher text (notes, feedback) that may be shown or translated for a parent: the same risk checks as titles,
+// without the title-only rules (character set, vocabulary, digit count).
+export const safeTeacherText = (s: string) => s.length <= 1000 && !risky(normalize(s).replace(/\s+/g, " "));
+
 export function cleanLabel(s: string | null | undefined, max: number, blocked: string[] = []): string | null {
   if (!s) return null;
   const t = normalize(s).replace(/\s+/g, " ").trim();

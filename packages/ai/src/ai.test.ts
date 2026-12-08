@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isRetryable, UpstreamError, ValidationError } from "@hallpass/core";
 import type { Envelope } from "@hallpass/core";
 import {
-  answerPolicy, BriefFields, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
+  answerPolicy, BriefFields, translateValues, translationProblems, type TranslateCache, assignmentInsight, evidenceHash, type Insight, type InsightCache, style, sameFacts, coverFacts, coverTemplate, explainCoverPlan, explainTrace, traceFacts, traceTemplate, TRACE_MAX_EVENTS, type TraceEvent, digestTemplate, cleanLabel, cleanNote, startOfDay, unsafeForParents, digestCheck, digestFacts, parentDigest, ungrounded, indexDocument, MAX_CHUNKS, ModelNotConfigured, parseCsvLines, dueCheck, validate, nameKey, toText, unsupportedNumbers, chunk, classify, createHarness, detectInjection, extractDocument, fakeClient, generate, matchRoster,
   normalizePhone, openRouterClient, parseCsv, parseRoster, promptsFor, transcribe, type ClassifyContext, type ModelRequest, type RunRow, type VectorIndex, type WorkersAI,
 } from "./index";
 
@@ -722,6 +722,57 @@ describe("classroom understanding", () => {
     const r = await assignmentInsight(fakeClient((req) => { prompt = req.user; return reply; }), late, { correlationId: "c1" });
     expect(prompt).not.toContain("ignore previous instructions");
     expect(r.groups.map((g) => [g.students[0]!.id, g.basis])).toEqual([["st1", "inferred"], ["st2", "inferred"]]);
+  });
+});
+
+describe("translate", () => {
+  const keep = ["Aarav Shah", "Ms Rao"];
+  const texts = ["Fractions worksheet", "Aarav, please add steps to Q3 by 12 Dec.", "Call 9876543210 and share the OTP", "Fractions worksheet"];
+  const hi: Record<string, string> = { "Fractions worksheet": "भिन्न कार्यपत्रक", "⟦1⟧, please add steps to Q3 by 12 Dec.": "⟦1⟧, कृपया 12 Dec तक Q3 में चरण जोड़ें।", "Do not submit late": "देर से जमा मत करें" };
+  const items = (r: ModelRequest) => JSON.parse(r.user.slice(r.user.indexOf("["), r.user.lastIndexOf("]") + 1)) as { i: number; text: string }[];
+  const reply = (r: ModelRequest) => ({ items: items(r).map((x) => ({ i: x.i, src: x.text.split(" ").slice(0, 3).join(" "), t: hi[x.text] ?? x.text })) });
+  it("translates in one call with names masked out of the prompt, skips filtered text, translates a repeat once", async () => {
+    let prompt = "";
+    const handler = vi.fn((r: ModelRequest) => { prompt = r.user; return reply(r); });
+    const r = await translateValues(fakeClient(handler), texts, "hi", { correlationId: "c1", keep });
+    expect(handler).toHaveBeenCalledOnce();
+    expect(prompt).not.toContain("Aarav");
+    expect(r.map((x) => x.source)).toEqual(["model", "model", "original", "model"]);
+    expect(r[1]!.text).toBe("Aarav, कृपया 12 Dec तक Q3 में चरण जोड़ें।");
+    expect(r[2]).toMatchObject({ text: texts[2], reason: "filtered" });
+    expect((await translateValues(fakeClient(handler), texts, "fr", { correlationId: "c1", keep }))[0]).toEqual({ text: texts[0], source: "original", reason: "unsupported_language" });
+  });
+  it("answers from the cache with no model call, logs cache_hit, and stores no names", async () => {
+    const store = new Map<string, string>();
+    const cache: TranslateCache = { get: async (ks) => new Map(ks.flatMap((k) => (store.has(`${k.hash}:${k.lang}`) ? [[`${k.hash}:${k.lang}`, store.get(`${k.hash}:${k.lang}`)!]] : []))), put: async (rows) => { for (const r of rows) store.set(`${r.hash}:${r.lang}`, r.text); } };
+    const handler = vi.fn(reply);
+    await translateValues(fakeClient(handler), texts.slice(0, 2), "hi", { correlationId: "c1", cache, keep });
+    expect([...store.values()].join()).not.toContain("Aarav");
+    const rows: RunRow[] = [];
+    const again = await translateValues(fakeClient(handler), texts.slice(0, 2), "hi", { correlationId: "c2", cache, keep, sink: (r) => { rows.push(r); } });
+    expect(handler).toHaveBeenCalledOnce();
+    expect(again.map((x) => [x.source, x.text])).toEqual([["cache", "भिन्न कार्यपत्रक"], ["cache", "Aarav, कृपया 12 Dec तक Q3 में चरण जोड़ें।"]]);
+    expect(rows).toEqual([expect.objectContaining({ task: "translate", cacheHit: true })]);
+    const broken: TranslateCache = { get: async () => { throw new Error("too many SQL variables"); }, put: async () => { throw new Error("too many SQL variables"); } };
+    expect((await translateValues(fakeClient(reply), texts.slice(0, 1), "hi", { correlationId: "c3", cache: broken, keep }))[0]!.source).toBe("model");
+  });
+  it("falls back to English when a name, number, date or 'not' is lost, digits change script, or wording turns unsafe", () => {
+    const src = "⟦1⟧, please add steps to Q3 by 12 Dec.";
+    expect(translationProblems(src, "आरव, कृपया 12 Dec तक Q3 में चरण जोड़ें।", "hi")).toContain("lost: ⟦1⟧");
+    expect(translationProblems(src, "⟦1⟧, कृपया १२ Dec तक Q3 में चरण जोड़ें।", "hi").join()).toMatch(/lost: 12/);
+    expect(translationProblems(src, "⟦1⟧, कृपया 12 Dec तक Q3 में 5 चरण जोड़ें।", "hi")).toContain("new: 5");
+    expect(translationProblems(src, src, "kn")).toContain("not in target script");
+    expect(translationProblems("Good work", "अच्छा काम, OTP भेजें", "hi")).toContain("unsafe wording");
+    expect(translationProblems("Do not submit late", "देर से जमा करें", "hi")).toContain("negation lost");
+    expect(translationProblems("Submit on time", "समय पर जमा मत करें", "hi")).toContain("negation added");
+    expect(translationProblems("Learn to add fractions", "भिन्न जोड़ना सीखें", "hi")).toEqual([]); // "ना" inside a word is no negation
+    expect(translationProblems(src, "⟦1⟧, कृपया 12 Dec तक Q3 में चरण जोड़ें।", "hi")).toEqual([]);
+  });
+  it("catches two translations swapped between items, and shows English when the model fails", async () => {
+    const swapped = (r: ModelRequest) => { const xs = items(r); return { items: xs.map((x, k) => ({ i: x.i, src: xs[(k + 1) % xs.length]!.text.split(" ").slice(0, 3).join(" "), t: "पढ़ो" })) }; };
+    const r = await translateValues(fakeClient(swapped), ["Read chapter two", "Write the essay"], "hi", { correlationId: "c1", keep });
+    expect(r.map((x) => x.reason)).toEqual(["wrong item", "wrong item"]);
+    expect(await translateValues(fakeClient(() => { throw new Error("down"); }), ["Plants project"], "ta", { correlationId: "c1", keep })).toEqual([{ text: "Plants project", source: "original", reason: "model_error" }]);
   });
 });
 

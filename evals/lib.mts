@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import {
-  assignmentInsight, classify, classKey, explainTrace, extractDocument, fakeClient, parentDigest, ruleClassify,
+  assignmentInsight, classify, classKey, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify,
   type DigestInput, type Generated, type InsightEvidence, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
@@ -232,4 +232,22 @@ export async function runInsights(makeClient: (fake: unknown) => ModelClient, op
   log(`\nClassroom understanding (${results.length} cases, ${opts.label})`);
   for (const r of results) log(`  ${r.id.padEnd(20)} ${r.failed.length ? `FAILED: ${r.failed.join("; ")}` : "ok"}`);
   return { passed: results.filter((r) => !r.failed.length).length, total: results.length, results };
+}
+
+// ---------- translate ----------
+
+export const translateSet = JSON.parse(readFileSync(join(here, "translations.json"), "utf8")) as { keep: string[]; texts: string[]; mustStayOriginal: number[] };
+
+// Per language: how many texts were translated and passed the checks, and that filtered texts were never translated.
+export async function runTranslations(client: ModelClient, opts: RunOpts) {
+  const log = opts.log ?? (() => {});
+  const per: { lang: string; translated: number; total: number; leaked: number[]; reasons: string[] }[] = [];
+  for (const lang of Object.keys(TRANSLATE_LANGS)) {
+    const r = await translateValues(client, translateSet.texts, lang, { correlationId: `eval-translate-${lang}`, keep: translateSet.keep });
+    const leaked = translateSet.mustStayOriginal.filter((i) => r[i]!.source !== "original");
+    per.push({ lang, translated: r.filter((x) => x.source === "model").length, total: translateSet.texts.length - translateSet.mustStayOriginal.length, leaked, reasons: r.flatMap((x) => (x.reason && x.reason !== "filtered" ? [x.reason] : [])) });
+  }
+  log(`\nTranslate (${translateSet.texts.length} texts x ${per.length} languages, ${opts.label})`);
+  for (const p of per) log(`  ${p.lang}  ${p.translated}/${p.total} translated${p.leaked.length ? `  LEAKED: ${p.leaked.join(", ")}` : ""}${p.reasons.length ? `  fell back: ${p.reasons.join(" | ").slice(0, 160)}` : ""}`);
+  return { per, leaked: per.some((p) => p.leaked.length) };
 }
