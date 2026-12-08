@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { daySegments, positionAt, rankCovers, segmentAt, toMin } from "./tracker";
+import { dayAround, daySegments, positionAt, rankCovers, segmentAt, toMin } from "./tracker";
 import { backoff } from "./live";
 import type { Room, Teacher, TimetableSlot } from "../mocks/types";
 
@@ -81,5 +81,15 @@ describe("school clock on clock-change days", () => {
     expect(atSchoolMinute("Europe/London", 9 * 60, new Date("2026-03-29T00:30:00Z")).toISOString()).toBe("2026-03-29T08:00:00.000Z");
     expect(atSchoolMinute("Europe/London", 9 * 60, new Date("2026-10-25T00:30:00Z")).toISOString()).toBe("2026-10-25T09:00:00.000Z");
     expect(atSchoolMinute("Asia/Kathmandu", 10 * 60, new Date("2026-12-08T06:00:00Z")).toISOString()).toBe("2026-12-08T04:15:00.000Z");
+  });
+});
+
+describe("a teacher's day", () => {
+  const slots = [{ start: "10:45", end: "11:30" }, { start: "09:00", end: "09:45" }];
+  it("finds now and next, in a gap, and after the last period", () => {
+    expect(dayAround(slots, toMin("09:10"))).toMatchObject({ now: { start: "09:00" }, next: { start: "10:45" }, done: false });
+    expect(dayAround(slots, toMin("10:00"))).toMatchObject({ now: undefined, next: { start: "10:45" } });
+    expect(dayAround(slots, toMin("12:00"))).toMatchObject({ now: undefined, next: undefined, done: true });
+    expect(dayAround([], toMin("10:00")).done).toBe(false);
   });
 });

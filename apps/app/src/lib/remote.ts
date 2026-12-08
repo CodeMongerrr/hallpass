@@ -10,7 +10,6 @@ import type { Assignment, ClassRow, Feedback, Me, Room, Student, Submission, Tea
 /** Screens whose data has no endpoint yet. They show a "not connected yet" state outside demo mode. */
 export const MISSING = {
   proposals: "GET /api/proposals (parsed briefs waiting for review)",
-  policy: "GET/POST /api/policies",
   cost: "GET /api/costs (model spend per day)",
   pause: "POST /api/school/pause",
   digest: "PATCH /api/me/digest (parent digest settings)",

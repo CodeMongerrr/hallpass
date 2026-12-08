@@ -11,6 +11,7 @@ import { db as makeDb } from "@hallpass/db";
 import { dropLiveUser, type LiveScope } from "./live/school-live";
 import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
+import { health } from "./jobs/health";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 import { MINUTE, QUARTER, runTick } from "./jobs/tick";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
@@ -144,6 +145,13 @@ app.post("/ops/ticker", async (c) => {
   if (!bearer || !c.env.OPS_TOKEN || !(await safeEqual(bearer, c.env.OPS_TOKEN))) throw new AuthError("ops_token_required");
   const t = ticker(c.env), action = c.req.query("action") ?? "status";
   return c.json(action === "stop" ? await t.stop() : action === "start" ? await t.start() : await t.status());
+});
+
+// Health for the admin's Operations page (jobs/health.ts): GET /ops/health -> clock, sends, impact, jobs, budgets.
+app.get("/ops/health", async (c) => {
+  const { schoolId } = await opsActor(c);
+  if (!schoolId) throw new ValidationError("school_required");
+  return c.json(await health(c.env, schoolId));
 });
 
 // Dead letters: GET /ops/dead -> { items: DeadItem[] }; POST /ops/dead/:kind/:id/retry -> 204
