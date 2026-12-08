@@ -24,6 +24,8 @@ export const outbox = sqliteTable("outbox", {
   providerMessageId: text("provider_message_id"), attempts: integer("attempts").notNull().default(0), error: text("error"),
   notBefore: integer("not_before", { mode: "timestamp_ms" }), // quiet hours push this forward
   lockedUntil: integer("locked_until", { mode: "timestamp_ms" }), // lease so two deliveries of one row cannot both send
+  // What the provider later reported for a sent message (WhatsApp status webhooks): sent, delivered, read or failed.
+  delivery: text("delivery"), deliveryAt: integer("delivery_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [uniqueIndex("outbox_idem").on(t.idemKey), index("outbox_status").on(t.status, t.notBefore)]);
 

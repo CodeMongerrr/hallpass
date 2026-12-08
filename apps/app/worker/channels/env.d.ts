@@ -4,6 +4,10 @@ interface Env {
   TELEGRAM_WEBHOOK_SECRET: string;
   TELEGRAM_BOT_USERNAME: string;
   OPS_TOKEN?: string;
+  WHATSAPP_TOKEN?: string; // Cloud API access token
+  WHATSAPP_PHONE_NUMBER_ID?: string; // the sending number's id (not the phone number)
+  WHATSAPP_APP_SECRET?: string; // signs webhook POSTs (X-Hub-Signature-256)
+  WHATSAPP_VERIFY_TOKEN?: string; // our string for Meta's webhook GET handshake
   DISCORD_GATEWAY?: string; // "on" runs the Discord Gateway connection (chat messages, instant role checks)
   ENVIRONMENT?: string; // "dev" enables /as personas
   OPENROUTER_API_KEY?: string;

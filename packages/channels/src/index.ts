@@ -1,5 +1,5 @@
 // Owner: Distributed Systems. Channel adapters: provider update -> Envelope, and outbound send.
-// Telegram first (webhook, secret token header). WhatsApp Cloud API later behind the same interface.
+// Telegram (webhook secret token), Discord (Ed25519 interactions, Gateway) and WhatsApp Cloud API (HMAC webhook).
 import type { Envelope } from "@hallpass/core";
 
 // A file the provider holds; the inbound consumer downloads it to R2 (keyed by sha256) off the hot path.
@@ -27,3 +27,4 @@ export interface ChannelAdapter {
 export * from "./telegram";
 export * from "./upload";
 export * from "./discord";
+export * from "./whatsapp";

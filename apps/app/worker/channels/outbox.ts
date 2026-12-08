@@ -1,16 +1,18 @@
 // Every outbound message is an outbox row first (idempotent on idem_key), then a queue message.
 // The consumer claims the row with a lease, sends, records the provider id. Crash after send and before
 // the update can still resend once: Telegram has no idempotency key, so this is at-least-once by design.
-import { Discord, ProviderError, Telegram, type Button } from "@hallpass/channels";
+import { Discord, ProviderError, Telegram, WA_WINDOW_MS, WhatsApp, type Button, type WaTemplate } from "@hallpass/channels";
 
 export type OutPayload =
-  | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string }
+  // template: what WhatsApp sends instead when the person's last message is over 24 h old (Meta allows only templates then)
+  | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string; template?: WaTemplate }
   | { kind: "delete"; messageId: string }
   | { kind: "followup"; token: string; text: string; buttons?: Button[][] }; // Discord interaction reply, ephemeral
 
 export type OutboxMsg = { outboxId: string };
 
 export const tg = (env: Env) => new Telegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_WEBHOOK_SECRET, undefined, env.TELEGRAM_BOT_USERNAME);
+export const wa = (env: Env) => new WhatsApp(env.WHATSAPP_TOKEN ?? "", env.WHATSAPP_PHONE_NUMBER_ID ?? "", env.WHATSAPP_APP_SECRET ?? "", env.WHATSAPP_VERIFY_TOKEN ?? "");
 const dc = (env: Env) => new Discord(env.DISCORD_BOT_TOKEN, env.DISCORD_APP_ID, env.DISCORD_PUBLIC_KEY);
 
 const MAX_DELAY_S = 43_200; // Queues cap delaySeconds at 12 h; longer waits re-queue on arrival
@@ -18,6 +20,13 @@ const LEASE_MS = 30_000;
 export const MAX_SEND_ATTEMPTS = 8; // matches max_retries in wrangler.jsonc
 const delayFor = (notBefore: number | null | undefined, now = Date.now()) =>
   notBefore && notBefore > now ? Math.min(MAX_DELAY_S, Math.ceil((notBefore - now) / 1000)) : 0;
+
+// Has this WhatsApp user written to us in the last 24 h? Read from our own inbound log.
+async function inWindow(env: Env, waId: string) {
+  const r = await env.DB.prepare(`SELECT max(received_at) AS at FROM inbound_messages WHERE channel = 'whatsapp' AND json_extract(envelope, '$.from.channelUserId') = ?`)
+    .bind(waId).first<{ at: number | null }>();
+  return !!r?.at && Date.now() - r.at < WA_WINDOW_MS;
+}
 
 export async function enqueue(env: Env, o: {
   idemKey: string; schoolId: string | null; correlationId: string; chatId: string; topicId?: string; channel?: string;
@@ -63,8 +72,13 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
   const p = JSON.parse(row.payload) as OutPayload;
   let providerId: string | null = null;
   try {
-    const api = row.channel === "discord" ? dc(env) : tg(env);
+    const api = row.channel === "discord" ? dc(env) : row.channel === "whatsapp" ? wa(env) : tg(env);
     if (p.kind === "followup") providerId = (await dc(env).followup(p.token, p.text, p.buttons)).providerMessageId;
+    else if (p.kind === "text" && row.channel === "whatsapp" && !(await inWindow(env, row.chat_id))) {
+      // Outside the 24 h window Meta refuses free text: send the template, or fail clearly (never silently drop).
+      if (!p.template) throw new ProviderError("whatsapp", 400, "outside_24h_window: no template for this message");
+      providerId = (await wa(env).sendTemplate(row.chat_id, p.template)).providerMessageId;
+    }
     else if (p.kind === "text") providerId = (await api.send({ chatId: row.chat_id, topicId: row.topic_id ?? undefined, text: p.text, buttons: p.buttons, replyTo: p.replyTo })).providerMessageId;
     else await api.deleteMessage(row.chat_id, p.messageId);
     // Record the provider's id on its own, first: if the status update below fails, the row still shows it was
