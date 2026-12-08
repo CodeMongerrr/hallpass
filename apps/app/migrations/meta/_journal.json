@@ -36,6 +36,20 @@
       "when": 1796711494123,
       "tag": "0004_lucky_owl",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796711718803,
+      "tag": "0005_chubby_slayback",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796711719415,
+      "tag": "0006_handy_switch",
+      "breakpoints": true
     }
   ]
 }

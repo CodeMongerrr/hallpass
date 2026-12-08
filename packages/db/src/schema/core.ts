@@ -122,8 +122,8 @@ export const invites = sqliteTable("invites", {
 export const channelIdentities = sqliteTable("channel_identities", {
   channel: text("channel").notNull(), channelUserId: text("channel_user_id").notNull(),
   userId: text("user_id").notNull(), schoolId: schoolId(), linkedAt: createdAt(),
-  // Dev-only persona switch: while set, user_id points at a seeded persona and this holds the real link.
-  realUserId: text("real_user_id"),
+  // Dev-only persona switch: user_id is always the real link; this is read only when ENVIRONMENT=dev.
+  personaUserId: text("persona_user_id"),
 }, (t) => [uniqueIndex("ci_pk").on(t.channel, t.channelUserId)]);
 
 // Landing page "Book a demo" form. Not school data: the sender is not a user yet.

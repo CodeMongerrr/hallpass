@@ -1,0 +1,1 @@
+ALTER TABLE `channel_identities` DROP COLUMN `real_user_id`;

@@ -1,0 +1,1 @@
+ALTER TABLE `channel_identities` ADD `persona_user_id` text;
