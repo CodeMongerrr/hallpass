@@ -188,6 +188,7 @@ export async function parentDigest(client: ModelClient, d: DigestInput, meta: Me
 
 export type TraceEvent = {
   at: string; // ISO
+  schoolId?: string; // when given with meta.schoolId, events from another school are dropped
   id?: string; // audit event id; breaks ties between events in the same millisecond
   actorKind: "user" | "agent" | "system";
   actorLabel?: string; // a role; anything outside ROLES shows as the actor kind
@@ -199,6 +200,18 @@ export type TraceEvent = {
 
 export const TRACE_MAX_EVENTS = 30;
 const ROLES = new Set(["admin", "teacher", "student", "guardian", "agent", "system", "coordinator"]);
+// Audit actions are written by every seat, some with user-typed parts ("discord.<word>"). An action shows only
+// if every word of it is in this vocabulary (taken from the actions the code writes); otherwise "an action".
+const ACTION_WORDS = new Set(("assignment building class cover feedback grade invite progress room roster timetable tracker " +
+  "demo idempotency persona school reminder outbox intent message work item submission revision proposal model document " +
+  "policy digest discord telegram whatsapp webhook inbound dlq job cron sweep live checkin teacher student guardian parent " +
+  "create update delete add publish approve reject cancel close assign request send view import checkin register redeem " +
+  "switch finish classify parse upload commit retry fail failure submit resubmit complete link start receive deliver " +
+  "remind escalate notify sync index answer extract transcribe generate verify skip deny hallpass").split(" "));
+const plainAction = (a: string) => {
+  const words = a.split(/[._]/);
+  return /^[a-z_.]{1,60}$/.test(a) && words.every((w) => ACTION_WORDS.has(w)) ? words.join(" ") : "an action";
+};
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.
 const DETAIL_KEYS = new Set(["reason", "rule", "state", "status", "intent", "count", "attempts", "channel", "kind", "policy", "slot"]);
 // a code: no spaces, and no Title-case word in it ("Ravi_Kumar" is a name, "T-24h" and "role_lacks_action" are codes)
@@ -223,10 +236,10 @@ function keepDeciding(events: TraceEvent[], max: number): TraceEvent[] {
   return events.filter((e) => keep.has(e));
 }
 
-export function traceFacts(events: TraceEvent[], timezone = "Asia/Kolkata") {
+export function traceFacts(events: TraceEvent[], timezone = "Asia/Kolkata", schoolId?: string) {
   const time = timeFormat(timezone);
   const sorted = events
-    .filter((e) => !Number.isNaN(Date.parse(e.at)))
+    .filter((e) => !Number.isNaN(Date.parse(e.at)) && (!schoolId || !e.schoolId || e.schoolId === schoolId))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id ?? "").localeCompare(b.id ?? ""));
   const kept = keepDeciding(sorted, TRACE_MAX_EVENTS);
   const steps = kept.map((e) => {
@@ -234,18 +247,21 @@ export function traceFacts(events: TraceEvent[], timezone = "Asia/Kolkata") {
     return {
       time: time.format(new Date(e.at)),
       who: e.actorLabel && ROLES.has(e.actorLabel.toLowerCase()) ? e.actorLabel.toLowerCase() : e.actorKind,
-      action: /^[a-z_.]{1,60}$/.test(e.action) ? e.action.replace(/[._]/g, " ") : "an action",
+      action: plainAction(e.action),
       on: e.resourceKind && /^[a-z_]{1,40}$/.test(e.resourceKind) ? e.resourceKind.replace(/_/g, " ") : undefined,
       outcome: e.outcome,
       ...(Object.keys(detail).length ? { detail } : {}),
     };
   });
-  // decided in code, not guessed by the model: the last step of the most serious outcome present
-  // (denied, then failed, then skipped), else the last step
-  const rank = { denied: 3, failed: 2, skipped: 1, ok: 0 } as const;
-  const top = Math.max(0, ...steps.map((x) => rank[x.outcome]));
-  const decided = [...steps].reverse().find((x) => rank[x.outcome] === top) ?? steps.at(-1);
-  return { steps, decidingStep: decided ? `${decided.time} ${decided.action}` : undefined, omitted: sorted.length - kept.length };
+  // Decided in code, not guessed by the model: the last denied or failed step (a later real failure beats an
+  // earlier unrelated denial), else the last skipped step, else the last step. Picked by position, so two
+  // steps in the same minute are never confused.
+  const lastOf = (pred: (o: string) => boolean) => steps.map((x) => pred(x.outcome)).lastIndexOf(true);
+  let at = lastOf((o) => o === "denied" || o === "failed");
+  if (at < 0) at = lastOf((o) => o === "skipped");
+  if (at < 0) at = steps.length - 1;
+  const decided = steps[at];
+  return { steps, decidingIndex: at, decidingStep: decided ? `${decided.time} ${decided.action}` : undefined, omitted: sorted.length - kept.length };
 }
 
 // "u_9f3ab" is an id; "role_lacks_action" is a reason code
@@ -259,27 +275,31 @@ function plainDetail(detail: unknown): Record<string, string | number | boolean>
     if (!DETAIL_KEYS.has(k)) continue;
     if (typeof v === "boolean") out[k] = v;
     else if (typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 1000) out[k] = v;
-    else if (typeof v === "string" && CODE_VALUE.test(v) && !looksLikeName(v) && !LOOKS_LIKE_ID.test(v) && !/\p{Nd}{5,}/u.test(v)) out[k] = detectInjection(v).length ? HIDDEN : v;
+    else if (typeof v === "string" && CODE_VALUE.test(v) && !looksLikeName(v) && !LOOKS_LIKE_ID.test(v) && (v.match(/\p{Nd}/gu)?.length ?? 0) <= 4) {
+      out[k] = detectInjection(v.replace(/[._:-]/g, " ")).length ? HIDDEN : v;
+    }
   }
   return out;
 }
 
 export const traceTemplate = (f: ReturnType<typeof traceFacts>) =>
   [...(f.omitted ? [`(${f.omitted} routine steps not shown)`] : []),
-    ...f.steps.map((x) => {
+    ...f.steps.map((x, i) => {
       const detail = x.detail ? Object.entries(x.detail).map(([k, v]) => `${k}: ${v}`).join(", ") : "";
       const line = `${x.time} ${x.who}: ${x.action}${x.on ? ` (${x.on})` : ""}, ${x.outcome}${detail ? `, ${detail}` : ""}`;
-      return `${x.time} ${x.action}` === f.decidingStep && f.steps.length > 1 ? `${line}  <- deciding step` : line;
+      return i === f.decidingIndex && f.steps.length > 1 ? `${line}  <- deciding step` : line;
     })].join("\n");
 
 // For the admin trace view: what happened for one correlation id, and which step decided it.
 export async function explainTrace(client: ModelClient, events: TraceEvent[], meta: Meta & { timezone?: string; deadlineMs?: number }): Promise<Generated> {
-  const facts = traceFacts(events, meta.timezone);
+  const facts = traceFacts(events, meta.timezone, meta.schoolId);
   const template = (reason?: string): Generated => ({ text: facts.steps.length ? traceTemplate(facts) : "No events were recorded for this request.", source: "template", grounded: true, unsupported: reason ? [reason] : [], promptVersion: promptsFor(meta.promptVersion).version, model: "none" });
   if (!facts.steps.length) return template();
   // audit detail can carry text people wrote; anything instruction-like gets the plain timeline, no model call
   // checked on the raw events too: text dropped from the facts was still written by someone into the audit log
-  if (JSON.stringify(facts).includes(HIDDEN) || detectInjection(JSON.stringify(events)).length) return template("instruction_like_text");
+  // checked on the raw events and on the cleaned facts, where "_" and "." have become spaces
+  const cleaned = JSON.stringify(facts).replace(/[._]/g, " ");
+  if (cleaned.includes(HIDDEN) || detectInjection(JSON.stringify(events)).length || detectInjection(cleaned).length) return template("instruction_like_text");
   // the summary must name the step code picked, by its time
   const decidedTime = facts.decidingStep?.split(" ")[0];
   const check = (text: string) => (decidedTime && !text.includes(decidedTime) ? [`deciding step ${facts.decidingStep} not named`] : []);
