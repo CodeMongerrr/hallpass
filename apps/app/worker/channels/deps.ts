@@ -1,7 +1,9 @@
 // Seams other seats plug into. The channel pipeline calls these; each default is safe (deny or a canned reply)
 // so the pipeline runs end to end before the AI harness and Backend handlers land.
 // Wiring: Backend and AI set these from their own modules, imported once in worker/index.ts.
-import type { Actor, Envelope, IntentResult } from "@hallpass/core";
+import type { Actor, Envelope } from "@hallpass/core";
+import { createHarness, d1RunSink, type Classification, type ClassifyContext } from "@hallpass/ai";
+import { db } from "@hallpass/db";
 
 export type Reply = (text: string, opts?: { buttons?: ({ id: string; label: string } | { url: string; label: string })[][]; dm?: boolean }) => Promise<void>;
 
@@ -15,12 +17,12 @@ export type IntentCtx = {
 export type Session = { userId: string; schoolId: string; role: Actor["role"] };
 
 export const deps = {
-  // AI seat: intent for one message. Default: nothing understood.
-  classify: async (_env: Env, _e: Envelope, _ctx: { role: string; openAssignments: { id: string; title: string }[] }): Promise<IntentResult> =>
-    ({ intent: "unknown", confidence: 0, entities: {}, missing: [], rationale: "no classifier wired" }),
+  // AI seat: intent for one message. Without an OpenRouter key the harness falls back to keyword rules.
+  classify: (env: Env, e: Envelope, ctx: ClassifyContext): Promise<Classification> =>
+    createHarness(env, { sink: d1RunSink(db(env.DB)) }).classify(e, ctx),
 
   // Backend seat: act on one classified intent. Default: say what we can do.
-  handle: async (ctx: IntentCtx, _r: IntentResult): Promise<void> => {
+  handle: async (ctx: IntentCtx, _c: Classification): Promise<void> => {
     if (ctx.envelope.chat.type === "private") await ctx.reply("I didn't catch that. Try /mywork, /stuck or /submit.");
   },
 

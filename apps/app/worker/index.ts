@@ -4,6 +4,7 @@ import { deps } from "./channels/deps";
 import { telegramWebhook, type InboundMsg } from "./channels/gateway";
 import { processInbound } from "./channels/inbound";
 import { deliver, type OutboxMsg } from "./channels/outbox";
+import { reconcile } from "./jobs/reconcile";
 import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
 
 // Single Worker: API, Telegram webhook, queue consumers, cron, Durable Objects, Workflows.
@@ -54,7 +55,7 @@ export default {
     }
     if (batch.queue === "hallpass-inbound") {
       for (const m of (batch as MessageBatch<InboundMsg>).messages) {
-        try { await processInbound(env, m.body.inboundId); m.ack(); }
+        try { await processInbound(env, m.body.inboundId); m.ack(); } // done, skipped or dead (permanent): all final
         catch (err) {
           console.error(JSON.stringify({ at: "inbound", inboundId: m.body.inboundId, attempt: m.attempts, error: String((err as Error)?.message ?? err).slice(0, 200) }));
           m.retry({ delaySeconds: Math.min(300, 5 * 2 ** m.attempts) });
@@ -64,7 +65,8 @@ export default {
   },
   async scheduled(ctrl: ScheduledController, env: Env, ctx: ExecutionContext) {
     const now = ctrl.scheduledTime;
-    ctx.waitUntil(Promise.allSettled([reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now)]).then((r) => {
+    const jobs = ctrl.cron === "* * * * *" ? [reconcile(env, now)] : [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now)];
+    ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
       for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
     }));
   },

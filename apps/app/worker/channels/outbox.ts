@@ -32,14 +32,14 @@ export async function enqueue(env: Env, o: {
   return row!.id;
 }
 
-type Row = { id: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
+type Row = { id: string; school_id: string | null; correlation_id: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
 
 export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)): Promise<void> {
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE outbox SET locked_until = ?, attempts = attempts + 1
      WHERE id = ? AND status = 'pending' AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
-     RETURNING id, chat_id, topic_id, payload, attempts`,
+     RETURNING id, school_id, correlation_id, chat_id, topic_id, payload, attempts`,
   ).bind(now + LEASE_MS, msg.body.outboxId, now, now).first<Row>();
 
   if (!row) {
@@ -64,11 +64,15 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>, api = tg(env)):
     const te = err instanceof TelegramError ? err : null;
     const permanent = te && !te.retryable;
     const status = permanent ? "failed" : row.attempts >= MAX_SEND_ATTEMPTS ? "dead" : "pending";
-    // Provider description only; never the message text.
-    await env.DB.prepare(`UPDATE outbox SET status = ?, error = ?, locked_until = NULL WHERE id = ?`)
-      .bind(status, te ? `${te.status} ${te.description}`.slice(0, 300) : String((err as Error)?.name ?? "error"), row.id).run();
-    if (permanent) return msg.ack();
-    // 429 tells us how long to wait; otherwise exponential backoff, 10 s .. 1 h. Past the limit, Queues moves it to the DLQ.
-    msg.retry({ delaySeconds: te?.retryAfter ?? Math.min(3600, 10 * 2 ** (row.attempts - 1)) });
+    // 429 tells us how long to wait; otherwise exponential backoff, 10 s .. 1 h. not_before keeps the reconciler off it meanwhile.
+    const delay = te?.retryAfter ?? Math.min(3600, 10 * 2 ** (row.attempts - 1));
+    const error = te ? `${te.status} ${te.description}`.slice(0, 300) : String((err as Error)?.name ?? "error"); // never the message text
+    const stmts = [env.DB.prepare(`UPDATE outbox SET status = ?, error = ?, locked_until = NULL, not_before = ? WHERE id = ?`).bind(status, error, now + delay * 1000, row.id)];
+    if (status !== "pending" && row.school_id) stmts.push(env.DB.prepare(
+      `INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'send_failure', 'outbox', ?, 'failed', ?, ?)`,
+    ).bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ error }), now));
+    await env.DB.batch(stmts);
+    if (status !== "pending") return msg.ack(); // failed: permanent; dead: out of attempts, visible on the dashboard
+    msg.retry({ delaySeconds: delay });
   }
 }

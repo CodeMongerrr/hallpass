@@ -4,7 +4,6 @@ import { tg } from "./outbox";
 
 export type InboundMsg = { inboundId: string };
 const MAX_BODY = 1_000_000; // real updates are a few KB
-const REQUEUE_AFTER_MS = 60_000;
 
 export async function telegramWebhook(req: Request, env: Env): Promise<Response> {
   const api = tg(env);
@@ -27,14 +26,11 @@ export async function telegramWebhook(req: Request, env: Env): Promise<Response>
      VALUES (?, 'telegram', ?, ?, ?, ?, 'received', 0, ?) ON CONFLICT(channel, provider_message_id) DO NOTHING`,
   ).bind(id, envelope.providerMessageId, correlationId, JSON.stringify(envelope), JSON.stringify(meta), now).run();
 
+  // A replay (changes = 0) is dropped here. Stored means safe: if this send fails, the row stays
+  // 'received' and the reconciler (jobs/reconcile.ts) enqueues it, so we still answer 200.
   if (ins.meta.changes === 1) {
-    await env.INBOUND.send({ inboundId: id } satisfies InboundMsg); // throws -> 500 -> Telegram retries
-    return new Response("ok");
+    await env.INBOUND.send({ inboundId: id } satisfies InboundMsg).catch((err) =>
+      console.error(JSON.stringify({ at: "gateway.enqueue", correlationId, error: String((err as Error)?.message ?? err).slice(0, 200) })));
   }
-  // Replay of an update we already have. Re-enqueue only if it never got past the queue
-  // (an earlier enqueue failed); anything else is a duplicate and is dropped.
-  const prev = await env.DB.prepare(`SELECT id, status, received_at FROM inbound_messages WHERE channel = 'telegram' AND provider_message_id = ?`)
-    .bind(envelope.providerMessageId).first<{ id: string; status: string; received_at: number }>();
-  if (prev?.status === "received" && now - prev.received_at > REQUEUE_AFTER_MS) await env.INBOUND.send({ inboundId: prev.id } satisfies InboundMsg);
   return new Response("ok");
 }

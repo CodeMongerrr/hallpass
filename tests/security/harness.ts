@@ -28,6 +28,10 @@ export function d1(db: DatabaseSync) {
 }
 
 export type Sent = { body: any; delaySeconds?: number };
+const queue = (log: Sent[]) => ({
+  send: async (body: unknown, o?: { delaySeconds?: number }) => { log.push({ body, delaySeconds: o?.delaySeconds }); },
+  sendBatch: async (msgs: { body: unknown }[]) => { for (const m of msgs) log.push({ body: m.body }); },
+});
 export function makeEnv() {
   const sqlite = new DatabaseSync(":memory:");
   for (const f of readdirSync(MIGRATIONS).filter((x) => x.endsWith(".sql")).sort())
@@ -35,8 +39,7 @@ export function makeEnv() {
   const inbound: Sent[] = [], outbox: Sent[] = [], files = new Map<string, Uint8Array>(), broadcasts: { school: string; event: unknown }[] = [];
   const env: any = {
     DB: d1(sqlite),
-    INBOUND: { send: async (body: unknown, o?: { delaySeconds?: number }) => { inbound.push({ body, delaySeconds: o?.delaySeconds }); } },
-    OUTBOX: { send: async (body: unknown, o?: { delaySeconds?: number }) => { outbox.push({ body, delaySeconds: o?.delaySeconds }); } },
+    INBOUND: queue(inbound), OUTBOX: queue(outbox),
     FILES: { head: async (k: string) => (files.has(k) ? {} : null), put: async (k: string, v: Uint8Array) => { files.set(k, v); } },
     SCHOOL_LIVE: { idFromName: (n: string) => n, get: (id: string) => ({ broadcast: async (event: unknown) => { broadcasts.push({ school: id, event }); }, fetch: async (r: Request) => new Response(r.headers.get("X-Hallpass-User")) }) },
     PARSE_DOC: { get: async (id: string) => ({ sendEvent: async (ev: unknown) => { workflowEvents.push({ id, ev }); } }) },

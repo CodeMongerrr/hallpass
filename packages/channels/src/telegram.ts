@@ -41,7 +41,8 @@ export class Telegram implements ChannelAdapter {
   async call<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const res = await this.fetcher(`https://api.telegram.org/bot${this.token}/${method}`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params),
-    });
+      signal: AbortSignal.timeout(10_000), // a hung call becomes a retryable error, not a stuck consumer
+    }).catch((err) => { throw new TelegramError(method, 599, `network: ${(err as Error)?.name ?? "error"}`); });
     const body = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } };
     if (!res.ok || !body.ok) throw new TelegramError(method, res.status, body.description ?? "no description", body.parameters?.retry_after);
     return body.result as T;
@@ -167,7 +168,7 @@ export class Telegram implements ChannelAdapter {
     const f = await this.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId });
     if (!f.file_path) throw new TelegramError("getFile", 400, "no file_path");
     if (f.file_size && f.file_size > maxBytes) throw new TelegramError("getFile", 413, "file too large");
-    const res = await this.fetcher(`https://api.telegram.org/file/bot${this.token}/${f.file_path}`);
+    const res = await this.fetcher(`https://api.telegram.org/file/bot${this.token}/${f.file_path}`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw new TelegramError("download", res.status, "download failed");
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.byteLength > maxBytes) throw new TelegramError("download", 413, "file too large");

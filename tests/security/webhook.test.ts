@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramWebhook } from "../../apps/app/worker/channels/gateway";
 import { processInbound } from "../../apps/app/worker/channels/inbound";
 import { deps } from "../../apps/app/worker/channels/deps";
+import { reconcile } from "../../apps/app/worker/jobs/reconcile";
 import { fakeTelegram, makeEnv, msgUpdate, post, seed } from "./harness";
 
 let h: ReturnType<typeof makeEnv>;
@@ -57,17 +58,17 @@ describe("replayed update", () => {
     expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBe(1);
   });
 
-  it("an update stuck before the queue is re-enqueued on Telegram's retry, after a minute", async () => {
+  it("a stored update whose enqueue failed is still answered 200 and picked up by the reconciler", async () => {
     const u = msgUpdate({ from: 501, chat: -1001, text: "hi", id: 99 });
+    const send = (h.env as any).INBOUND.send;
     (h.env as any).INBOUND.send = async () => { throw new Error("queue down"); };
-    await expect(telegramWebhook(post(u), h.env)).rejects.toThrow("queue down"); // -> 500, Telegram retries
-    const sent: unknown[] = [];
-    (h.env as any).INBOUND.send = async (b: unknown) => { sent.push(b); };
-    await telegramWebhook(post(u), h.env);
-    expect(sent).toHaveLength(0); // too soon: maybe it is still in flight
-    h.sql(`UPDATE inbound_messages SET received_at = received_at - 120000`);
-    await telegramWebhook(post(u), h.env);
-    expect(sent).toHaveLength(1);
+    expect((await telegramWebhook(post(u), h.env)).status).toBe(200); // stored = safe
+    (h.env as any).INBOUND.send = send;
+    expect(await reconcile(h.env)).toEqual({ inbound: 0, outbox: 0 }); // too fresh: may still be in flight
+    expect(await reconcile(h.env, Date.now() + 120_000)).toEqual({ inbound: 1, outbox: 0 });
+    await processInbound(h.env, h.inbound[0]!.body.inboundId);
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(await reconcile(h.env, Date.now() + 120_000)).toEqual({ inbound: 0, outbox: 0 }); // done rows stay done
   });
 
   it("a consumer that crashed mid-message is retried once its lease runs out", async () => {

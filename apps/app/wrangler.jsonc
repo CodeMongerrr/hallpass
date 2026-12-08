@@ -29,6 +29,6 @@
   "ai": { "binding": "AI" },
   // Semantic search over school policy and assignment material.
   "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs" }],
-  // Reminder sweep and morning briefings.
-  "triggers": { "crons": ["*/15 * * * *"] }
+  // Every minute: reconciler (re-enqueue rows a queue lost). Every 15: reminder sweep, morning briefings, stale check-ins.
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] }
 }

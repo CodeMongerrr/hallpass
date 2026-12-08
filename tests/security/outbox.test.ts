@@ -1,0 +1,91 @@
+// Outbox: no double sends, 429 back-off, permanent failures stop, quiet hours hold.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deliver, enqueue, MAX_SEND_ATTEMPTS } from "../../apps/app/worker/channels/outbox";
+import { reconcile } from "../../apps/app/worker/jobs/reconcile";
+import { fakeTelegram, makeEnv, queueMsg } from "./harness";
+
+let h: ReturnType<typeof makeEnv>;
+beforeEach(() => { h = makeEnv(); });
+afterEach(() => vi.unstubAllGlobals());
+
+const put = (idemKey = "k1", notBefore?: number) =>
+  enqueue(h.env, { idemKey, schoolId: "schA", correlationId: "c1", chatId: "501", payload: { kind: "text", text: "hi" }, notBefore });
+const row = (id: string) => h.sql(`SELECT status, attempts, error, provider_message_id, not_before FROM outbox WHERE id = ?`, id)[0];
+
+describe("outbox", () => {
+  it("the same idempotency key is one row and one send, even when delivered twice", async () => {
+    const api = fakeTelegram();
+    const id = await put(); expect(await put()).toBe(id);
+    expect(h.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(1);
+    const m1 = queueMsg({ outboxId: id }), m2 = queueMsg({ outboxId: id });
+    await deliver(h.env, m1 as any); await deliver(h.env, m2 as any);
+    expect(api.sends()).toHaveLength(1);
+    expect(m1.acked && m2.acked).toBe(true);
+    expect(row(id)).toMatchObject({ status: "sent", provider_message_id: "1000" });
+    await put(); expect(h.outbox).toHaveLength(2); // a sent row is not queued again
+  });
+
+  it("a concurrent delivery holding the lease is not doubled", async () => {
+    const api = fakeTelegram();
+    const id = await put();
+    h.sql(`UPDATE outbox SET locked_until = ? WHERE id = ?`, Date.now() + 30_000, id);
+    const m = queueMsg({ outboxId: id });
+    await deliver(h.env, m as any);
+    expect(api.sends()).toHaveLength(0);
+    expect(m.retried).toEqual({ delaySeconds: 30 });
+  });
+
+  it("429 waits exactly what Telegram says", async () => {
+    fakeTelegram((method) => (method === "sendMessage" ? { status: 429, json: { ok: false, description: "Too Many Requests", parameters: { retry_after: 17 } } } : undefined));
+    const id = await put(); const m = queueMsg({ outboxId: id });
+    await deliver(h.env, m as any);
+    expect(m.retried).toEqual({ delaySeconds: 17 });
+    expect(row(id)).toMatchObject({ status: "pending", error: "429 Too Many Requests" });
+    expect(await reconcile(h.env, Date.now() + 5_000)).toEqual({ inbound: 0, outbox: 0 }); // reconciler leaves backoff alone
+  });
+
+  it("403 (blocked the bot) fails for good, is audited, and is not retried", async () => {
+    fakeTelegram((method) => (method === "sendMessage" ? { status: 403, json: { ok: false, description: "Forbidden: bot was blocked by the user" } } : undefined));
+    const id = await put(); const m = queueMsg({ outboxId: id });
+    await deliver(h.env, m as any);
+    expect(m.acked).toBe(true); expect(m.retried).toBeUndefined();
+    expect(row(id).status).toBe("failed");
+    expect(h.sql(`SELECT action, outcome FROM audit_events`)).toEqual([{ action: "send_failure", outcome: "failed" }]);
+  });
+
+  it("5xx backs off, then goes dead after the last attempt", async () => {
+    fakeTelegram((method) => (method === "sendMessage" ? { status: 502, json: { ok: false, description: "Bad Gateway" } } : undefined));
+    const id = await put();
+    const m = queueMsg({ outboxId: id }); await deliver(h.env, m as any);
+    expect(m.retried).toEqual({ delaySeconds: 10 });
+    h.sql(`UPDATE outbox SET attempts = ?, not_before = NULL WHERE id = ?`, MAX_SEND_ATTEMPTS - 1, id);
+    const last = queueMsg({ outboxId: id }); await deliver(h.env, last as any);
+    expect(row(id).status).toBe("dead"); expect(last.acked).toBe(true);
+  });
+
+  it("a network timeout is retryable, not a crash", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new DOMException("timed out", "TimeoutError"); }));
+    const id = await put(); const m = queueMsg({ outboxId: id });
+    await deliver(h.env, m as any);
+    expect(m.retried).toBeDefined();
+    expect(row(id).error).toMatch(/599 network: TimeoutError/);
+  });
+
+  it("quiet hours: held until not_before without using up retries", async () => {
+    const api = fakeTelegram();
+    const at = Date.now() + 9 * 3_600_000;
+    const id = await put("quiet", at);
+    expect(h.outbox[0]!.delaySeconds).toBeGreaterThan(9 * 3600 - 5);
+    const m = queueMsg({ outboxId: id }); await deliver(h.env, m as any); // delivered early (or a 12 h cap)
+    expect(api.sends()).toHaveLength(0);
+    expect(m.acked).toBe(true); expect(m.retried).toBeUndefined();
+    expect(h.outbox.at(-1)!.delaySeconds).toBeGreaterThan(9 * 3600 - 5);
+  });
+
+  it("message text never lands in the error column", async () => {
+    fakeTelegram((method) => (method === "sendMessage" ? { status: 400, json: { ok: false, description: "Bad Request: chat not found" } } : undefined));
+    const id = await enqueue(h.env, { idemKey: "pii", schoolId: "schA", correlationId: "c", chatId: "1", payload: { kind: "text", text: "Riya's phone 98450 12345" } });
+    await deliver(h.env, queueMsg({ outboxId: id }) as any);
+    expect(row(id).error).toBe("400 Bad Request: chat not found");
+  });
+});

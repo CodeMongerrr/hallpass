@@ -1,0 +1,115 @@
+// Reminder ladder: state-aware, quiet hours, guardian only if opted in, one decision row per rule, never two sends.
+import { beforeEach, describe, expect, it } from "vitest";
+import { decide, quietUntil, reminderSweep, morningBriefing, DEFAULT_LADDER } from "../../apps/app/worker/jobs/reminders";
+import { makeEnv, seed } from "./harness";
+
+const H = 3_600_000;
+// 2026-12-08 10:00 IST = 04:30 UTC, outside quiet hours
+const NOON = Date.UTC(2026, 11, 8, 4, 30);
+
+describe("decide", () => {
+  const rules = (state: Parameters<typeof decide>[0], hoursLeft: number, idleH = 0) =>
+    decide(state, NOON + hoursLeft * H, NOON - idleH * H, NOON).map((d) => `${d.rule}:${d.decision}${d.audience ? `:${d.audience}` : ""}`);
+
+  it.each([
+    ["assigned", 60, 0, []],
+    ["assigned", 40, 0, ["first_nudge:send:student"]],
+    ["assigned", 10, 0, ["second_nudge:send:student"]],
+    ["assigned", -1, 0, ["overdue:send:student", "overdue_teacher:send:teacher"]],
+    ["assigned", -50, 0, ["overdue:send:student", "overdue_teacher:send:teacher", "overdue_guardian:escalate:guardian"]],
+    ["in_progress", 40, 0, ["first_nudge:skip_state"]],
+    ["in_progress", 10, 0, ["second_nudge:send:student"]],
+    ["in_progress", -50, 0, ["overdue:skip_state"]],
+    ["blocked", 10, 2, ["blocked:skip_state"]],
+    ["blocked", 10, 30, ["blocked_guardian:escalate:guardian"]],
+    ["submitted", -5, 0, ["done:skip_state"]],
+    ["completed", 10, 0, ["done:skip_state"]],
+    ["revision_requested", 10, 0, ["second_nudge:send:student"]],
+    ["revision_requested", -1, 0, ["overdue:skip_state", "overdue_teacher:send:teacher"]],
+  ] as const)("%s, %sh left, idle %sh", (state, left, idle, want) => {
+    expect(rules(state, left, idle)).toEqual(want);
+  });
+
+  it("every step is a policy field", () => {
+    expect(decide("assigned", NOON + 60 * H, null, NOON, { ...DEFAULT_LADDER, firstNudgeH: 72 }).map((d) => d.rule)).toEqual(["first_nudge"]);
+  });
+});
+
+describe("quiet hours", () => {
+  it("21:00-07:00 IST holds a 22:00 message until 07:00", () => {
+    const t = Date.UTC(2026, 11, 8, 16, 30); // 22:00 IST
+    expect(quietUntil(t, "Asia/Kolkata", "21:00", "07:00")).toBe(Date.UTC(2026, 11, 9, 1, 30));
+  });
+  it("lets a 10:00 message through, and handles a window that does not wrap midnight", () => {
+    expect(quietUntil(NOON, "Asia/Kolkata", "21:00", "07:00")).toBeNull();
+    expect(quietUntil(NOON, "Asia/Kolkata", "09:00", "11:00")).toBe(Date.UTC(2026, 11, 8, 5, 30));
+  });
+});
+
+describe("sweep", () => {
+  let h: ReturnType<typeof makeEnv>;
+  beforeEach(() => {
+    h = makeEnv(); seed(h.sql);
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('asg', 'schA', 'clsA', 'tchA', 'Essay', 'x', ?, 'published', 0)`, NOON - 50 * H);
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wi', 'schA', 'asg', 'stuA', 'assigned')`);
+    // the same assignment id pattern in school B must never be touched by a school A run
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('asgB', 'schB', 'clsB', 'tchB', 'Essay', 'x', ?, 'published', 0)`, NOON - 50 * H);
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiB', 'schB', 'asgB', 'stuB', 'assigned')`);
+  });
+
+  it("logs every decision, skips included; a guardian who has not opted in is never messaged", async () => {
+    h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('gA', 'schA', 'guardian', 'Parent', 'en', 0)`);
+    h.sql(`INSERT INTO student_guardians (school_id, student_id, guardian_id) VALUES ('schA', 'stuA', 'gA')`); // not opted in
+    h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '777', 'gA', 'schA', 0)`);
+    await reminderSweep(h.env, NOON, "schA");
+    expect(h.sql(`SELECT rule, decision FROM reminder_decisions ORDER BY rule`)).toEqual([
+      { rule: "overdue", decision: "send" }, { rule: "overdue_guardian", decision: "skip_optout" }, { rule: "overdue_teacher", decision: "send" },
+    ]);
+    expect(h.sql(`SELECT chat_id FROM outbox ORDER BY chat_id`).map((r) => r.chat_id)).toEqual(["501", "502"]); // student, teacher digest
+    expect(h.sql(`SELECT count(*) AS n FROM outbox WHERE chat_id = '777'`)[0].n).toBe(0);
+  });
+
+  it("opted-in guardian gets the escalation, with no grades and no other children", async () => {
+    h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('gA', 'schA', 'guardian', 'Parent', 'en', 0)`);
+    h.sql(`INSERT INTO student_guardians (school_id, student_id, guardian_id, opted_in_at) VALUES ('schA', 'stuA', 'gA', 1)`);
+    h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '777', 'gA', 'schA', 0)`);
+    await reminderSweep(h.env, NOON, "schA");
+    const text = JSON.parse(h.sql(`SELECT payload FROM outbox WHERE chat_id = '777'`)[0].payload).text as string;
+    expect(text).toContain("Riya");
+    expect(text).not.toMatch(/Riya B|grade|marks/i);
+  });
+
+  it("running twice (cron + demo button) sends nothing new", async () => {
+    await reminderSweep(h.env, NOON, "schA");
+    const n = h.sql(`SELECT count(*) AS n FROM outbox`)[0].n;
+    const q = h.outbox.length;
+    await reminderSweep(h.env, NOON + 60_000, "schA");
+    expect(h.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(n);
+    expect(h.outbox.length).toBe(q);
+  });
+
+  it("a school-scoped run leaves other schools alone", async () => {
+    await reminderSweep(h.env, NOON, "schA");
+    expect(h.sql(`SELECT DISTINCT school_id FROM reminder_decisions`)).toEqual([{ school_id: "schA" }]);
+    expect(h.sql(`SELECT DISTINCT school_id FROM outbox`)).toEqual([{ school_id: "schA" }]);
+  });
+
+  it("at 22:00 the reminder is queued for 07:00, not sent and not dropped", async () => {
+    const night = Date.UTC(2026, 11, 8, 16, 30);
+    await reminderSweep(h.env, night, "schA");
+    expect(h.sql(`SELECT DISTINCT not_before FROM outbox`)).toEqual([{ not_before: Date.UTC(2026, 11, 9, 1, 30) }]);
+  });
+
+  it("a new due date re-arms the ladder", async () => {
+    await reminderSweep(h.env, NOON, "schA");
+    h.sql(`UPDATE assignments SET due_at = ? WHERE id = 'asg'`, NOON + 10 * H);
+    await reminderSweep(h.env, NOON, "schA");
+    expect(h.sql(`SELECT rule FROM reminder_decisions WHERE rule = 'second_nudge'`)).toHaveLength(1);
+  });
+
+  it("morning briefing goes once per teacher per day", async () => {
+    await morningBriefing(h.env, NOON, true, "schA");
+    await morningBriefing(h.env, NOON, true, "schA");
+    expect(h.sql(`SELECT chat_id FROM outbox`)).toEqual([{ chat_id: "502" }]);
+  });
+});

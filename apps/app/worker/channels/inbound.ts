@@ -1,6 +1,6 @@
 // Inbound consumer: claim -> resolve who and where (links only, never message text) -> link commands ->
 // files to R2 -> classify -> handler. Unlinked people get onboarding only; their messages are redacted.
-import { can, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
+import { AppError, can, type Action, type Actor, type Envelope, type Role } from "@hallpass/core";
 import { checkUpload, sha256Hex, MAX_UPLOAD_BYTES, type Inbound } from "@hallpass/channels";
 import { deps, type IntentCtx, type Reply } from "./deps";
 import { enqueue, tg } from "./outbox";
@@ -10,7 +10,7 @@ const LEASE_MS = 120_000;
 export const MAX_INBOUND_ATTEMPTS = 5;
 const LINK_ATTEMPTS_PER_HOUR = 5;
 
-export async function processInbound(env: Env, inboundId: string): Promise<"done" | "skipped"> {
+export async function processInbound(env: Env, inboundId: string): Promise<"done" | "skipped" | "dead"> {
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE inbound_messages SET status = 'processing', attempts = attempts + 1, locked_until = ?
@@ -28,9 +28,12 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
       .bind(e.schoolId ?? null, JSON.stringify(stored), inboundId).run();
     return "done";
   } catch (err) {
-    const status = row.attempts >= MAX_INBOUND_ATTEMPTS ? "dead" : "failed";
+    // A 4xx-type error will fail the same way again: park it as dead instead of looping.
+    const permanent = err instanceof AppError && err.status < 500;
+    const status = permanent || row.attempts >= MAX_INBOUND_ATTEMPTS ? "dead" : "failed";
     await env.DB.prepare(`UPDATE inbound_messages SET status = ?, error = ?, locked_until = NULL WHERE id = ?`)
       .bind(status, String((err as Error)?.message ?? err).slice(0, 300), inboundId).run();
+    if (permanent) return "dead";
     throw err;
   }
 }
@@ -92,9 +95,11 @@ async function route(env: Env, e: Envelope, meta: Meta): Promise<boolean> {
   }
 
   const open = await openAssignments(env, actor, e);
-  const result = await deps.classify(env, e, { role: who.role, openAssignments: open });
+  const school = await env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(who.schoolId).first<{ timezone: string }>();
+  const classLabel = cc ? (await env.DB.prepare(`SELECT name FROM classes WHERE id = ?`).bind(cc.classId).first<{ name: string }>())?.name : undefined;
+  const c = await deps.classify(env, e, { role: who.role, openAssignments: open, classLabel, timezone: school?.timezone });
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
-  await deps.handle(dmCtx, result);
+  await deps.handle(dmCtx, c);
   return true;
 }
 
@@ -141,7 +146,7 @@ async function openAssignments(env: Env, a: Actor, e: Envelope) {
   const list = rows.results;
   const i = e.chat.topicId ? list.findIndex((x) => x.topic === e.chat.topicId) : -1;
   if (i > 0) list.unshift(...list.splice(i, 1));
-  return list.map(({ id, title }) => ({ id, title }));
+  return list.map(({ id, title, topic }) => ({ id, title, topicId: topic ?? undefined }));
 }
 
 // /start and /link are where codes get guessed. Count attempts from this Telegram user in the last hour.
@@ -240,15 +245,27 @@ async function onButton(env: Env, ctx: IntentCtx) {
     return ctx.reply("You can't approve this one.", { dm: true });
   }
   const state = b.choice === "approve" ? "approved" : "rejected";
-  const r = await env.DB.prepare(`UPDATE proposals SET state = ?, decided_by = ? WHERE id = ? AND state IN ('pending', 'needs_clarification')`).bind(state, ctx.actor.userId, p.id).run();
-  if (r.meta.changes !== 1) return; // second tap, or someone else decided first: nothing to do
-  await audit(env, ctx.envelope, ctx.actor.userId, `proposal.${b.choice}`, "ok", { proposalId: p.id });
+  const r = await env.DB.batch([
+    env.DB.prepare(`UPDATE proposals SET state = ?, decided_by = ? WHERE id = ? AND state IN ('pending', 'needs_clarification')`).bind(state, ctx.actor.userId, p.id),
+    auditStmt(env, ctx.envelope, ctx.actor.userId, `proposal.${b.choice}`, "ok", { proposalId: p.id }, true)!,
+  ]);
+  // Lost the race or a second tap: stop. If this very message already won (our audit row exists), this is a
+  // retry after a crash between the batch and sendEvent: send it again; a workflow no longer waiting ignores it.
+  const won = r[0]!.meta.changes === 1 || !!(await env.DB.prepare(`SELECT 1 AS x FROM audit_events WHERE correlation_id = ? AND action = ? AND outcome = 'ok'`)
+    .bind(ctx.envelope.correlationId, `proposal.${b.choice}`).first());
+  if (!won) return;
   if (p.workflowId) await env.PARSE_DOC.get(p.workflowId).then((w) => w.sendEvent({ type: "approval", payload: { decision: state, by: ctx.actor.userId } }));
   await ctx.reply(state === "approved" ? "Approved." : "Rejected.", { dm: ctx.envelope.chat.type === "group" });
 }
 
-export async function audit(env: Env, e: Envelope, actorId: string | null, action: string, outcome: "ok" | "denied" | "failed" | "skipped", detail?: unknown) {
-  if (!e.schoolId) return; // nothing to attach it to; the inbound row still has the correlation id
-  await env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, outcome, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(crypto.randomUUID(), e.schoolId, e.correlationId, actorId, actorId ? "user" : "system", action, outcome, detail ? JSON.stringify(detail) : null, Date.now()).run();
+type Outcome = "ok" | "denied" | "failed" | "skipped";
+// ifChanged: in a batch, write only if the statement before it changed a row (D1 batches run in one transaction).
+export function auditStmt(env: Env, e: Envelope, actorId: string | null, action: string, outcome: Outcome, detail?: unknown, ifChanged = false) {
+  if (!e.schoolId) return null; // nothing to attach it to; the inbound row still has the correlation id
+  return env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, outcome, detail, created_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ifChanged ? "changes() = 1" : "1"}`)
+    .bind(crypto.randomUUID(), e.schoolId, e.correlationId, actorId, actorId ? "user" : "system", action, outcome, detail ? JSON.stringify(detail) : null, Date.now());
+}
+export async function audit(env: Env, e: Envelope, actorId: string | null, action: string, outcome: Outcome, detail?: unknown) {
+  await auditStmt(env, e, actorId, action, outcome, detail)?.run();
 }

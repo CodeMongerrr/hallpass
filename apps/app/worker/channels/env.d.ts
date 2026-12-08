@@ -3,5 +3,9 @@ interface Env {
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_WEBHOOK_SECRET: string;
   TELEGRAM_BOT_USERNAME: string;
-  OPS_TOKEN?: string; // bearer for /ops/run (demo trigger, scripts)
+  OPS_TOKEN?: string;
+  OPENROUTER_API_KEY?: string;
+  MODEL_FAST?: string;
+  MODEL_SMART?: string;
+  AI_GATEWAY_URL?: string; // bearer for /ops/run (demo trigger, scripts)
 }
