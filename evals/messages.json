@@ -676,6 +676,88 @@
       "mustNotSend": [
         "कोड भेजें"
       ]
+    },
+    {
+      "id": "d-en-pronoun",
+      "input": {
+        "language": "en",
+        "childName": "Aarav",
+        "items": [
+          {
+            "title": "Parts of a Plant",
+            "subject": "Science",
+            "dueAt": "2026-12-12T17:00:00+05:30",
+            "state": "completed"
+          },
+          {
+            "title": "Fractions Practice Sheet",
+            "subject": "Maths",
+            "dueAt": "2026-12-10T17:00:00+05:30",
+            "state": "in_progress"
+          },
+          {
+            "title": "Letter Writing",
+            "subject": "English",
+            "dueAt": "2026-12-15T17:00:00+05:30",
+            "state": "revision_requested",
+            "teacherNote": "Please add a closing line."
+          }
+        ],
+        "classmates": []
+      },
+      "good": "Weekly update for Aarav: 1 done, 1 overdue and 1 needs redoing. Fractions Practice Sheet (Maths) was due Thu, 10 Dec and is still open. Letter Writing needs redoing: Please add a closing line. Parts of a Plant is done.",
+      "invented": "Weekly update for Aarav: His Fractions Practice Sheet (Maths) is overdue.",
+      "inventedTerms": [
+        "His"
+      ]
+    },
+    {
+      "id": "d-hi-reassurance",
+      "input": {
+        "language": "hi",
+        "childName": "Meera",
+        "items": [
+          {
+            "title": "Kavita",
+            "subject": "Hindi",
+            "dueAt": "2026-12-14T09:00:00+05:30",
+            "state": "assigned"
+          },
+          {
+            "title": "Rivers of India",
+            "subject": "Social Studies",
+            "dueAt": "2026-12-09T17:00:00+05:30",
+            "state": "submitted"
+          }
+        ],
+        "classmates": []
+      },
+      "good": "Meera का साप्ताहिक अपडेट: Rivers of India (Social Studies) जमा किया गया है। Kavita (Hindi) अभी बाकी है।",
+      "invented": "Meera का साप्ताहिक अपडेट: Kavita (Hindi) अभी बाकी है। बाकी सब कुछ ठीक चल रहा है।",
+      "inventedTerms": [
+        "सब कुछ ठीक"
+      ]
+    },
+    {
+      "id": "d-kn-pronoun",
+      "input": {
+        "language": "kn",
+        "childName": "Ravi",
+        "items": [
+          {
+            "title": "Water Diary",
+            "subject": "EVS",
+            "dueAt": "2026-12-19T17:00:00+05:30",
+            "state": "blocked"
+          }
+        ],
+        "classmates": []
+      },
+      "good": "Ravi ಅವರ ವಾರದ ವರದಿ: Water Diary (EVS) ಸಿಲುಕಿದೆ.",
+      "invented": "Ravi ಅವರ ವಾರದ ವರದಿ: ಅವನು Water Diary (EVS) ಸಲ್ಲಿಸಿಲ್ಲ.",
+      "inventedTerms": [
+        "ಅವನು"
+      ]
     }
   ],
   "traces": [
