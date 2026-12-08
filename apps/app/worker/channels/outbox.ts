@@ -81,6 +81,9 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
       await env.DB.batch([
         env.DB.prepare(`UPDATE outbox SET status = 'cancelled', error = ?, locked_until = NULL WHERE id = ?`).bind(`suppressed: ${stale}`, row.id),
         env.DB.prepare(`UPDATE reminder_decisions SET decision = 'suppressed' WHERE outbox_id = ?`).bind(row.id),
+        // Activity: under the message's reference (the assignment's story for reminders), with the reason, never the text.
+        ...(row.school_id ? [env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'reminder.suppressed', 'outbox', ?, 'skipped', ?, ?)`)
+          .bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ reason: stale }), Date.now())] : []),
       ]);
       return msg.ack();
     }

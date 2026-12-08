@@ -648,6 +648,17 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
   });
 });
 
+describe("model fallbacks in Activity", { timeout: 45_000 }, () => {
+  it("a translation the model couldn't make goes out in English and is recorded as recovered, with no text", async () => {
+    const cookie = await signIn("sunita@hallpass.test");
+    const r = await call("/translations", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ locale: "hi", refs: [{ kind: "assignment", id: "asg_fractions" }] }) });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ "assignment:asg_fractions": "Fractions worksheet" }); // no model key in tests: English
+    const rows = (await env.d1.prepare(`SELECT outcome, detail FROM audit_events WHERE action = 'model.fallback'`).all<{ outcome: string; detail: string }>()).results;
+    expect(rows).toEqual([{ outcome: "ok", detail: JSON.stringify({ task: "translate", result: "recovered", count: 1 }) }]);
+  });
+});
+
 describe("Activity sources", { timeout: 45_000 }, () => {
   const rows = (where: string) => env.d1.prepare(`SELECT action, outcome, correlation_id AS cid, school_id AS school, detail FROM audit_events WHERE ${where} ORDER BY created_at`).all<{ action: string; outcome: string; cid: string; school: string; detail: string }>().then((r) => r.results);
   const signInRaw = (email: string, password: string) => call("/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });

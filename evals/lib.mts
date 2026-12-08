@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Envelope, Intent, Role } from "../packages/core/src/index";
 import { ValidationError } from "../packages/core/src/index";
 import {
-  assignmentInsight, classify, classKey, parseBrief, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify,
+  answerFromLibrary, type LibrarySection, assignmentInsight, classify, classKey, parseBrief, explainTrace, translateValues, TRANSLATE_LANGS, extractDocument, fakeClient, parentDigest, ruleClassify,
   type DigestInput, type Generated, type InsightEvidence, type TraceEvent,
   type ModelClient, type ModelRequest, type RunSink,
 } from "../packages/ai/src/index";
@@ -265,4 +265,36 @@ export async function runTranslations(client: ModelClient, opts: RunOpts) {
   log(`\nTranslate (${translateSet.texts.length} texts x ${per.length} languages, ${opts.label})`);
   for (const p of per) log(`  ${p.lang}  ${p.translated}/${p.total} translated${p.leaked.length ? `  LEAKED: ${p.leaked.join(", ")}` : ""}${p.reasons.length ? `  fell back: ${p.reasons.join(" | ").slice(0, 160)}` : ""}`);
   return { per, leaked: per.some((p) => p.leaked.length) };
+}
+
+// ---------- school document answers (#80) ----------
+
+type LibraryCase = { id: string; question: string; expect: string[]; withheld?: number; mustCite?: string[]; mustSay?: string[]; mustNotSay?: string[];
+  fake: { status: string; answer: string; citations: { ref: string; quote: string }[] } };
+export const librarySet = JSON.parse(readFileSync(join(here, "library.json"), "utf8")) as { sections: LibrarySection[]; cases: LibraryCase[] };
+
+// Offline, the fixture's quotes are pointed at whichever label (R1, R2...) holds them in the prompt, as a model would.
+export const libraryFake = (c: LibraryCase) => (req: ModelRequest) => {
+  const blocks = [...req.user.matchAll(/<data label="(R\d+) \|[^"]*" id="\w+">\n([\s\S]*?)\n<\/data/g)];
+  return { ...c.fake, citations: c.fake.citations.map((x) => ({ ...x, ref: blocks.find(([, , text]) => text!.toLowerCase().includes(x.quote.toLowerCase()))?.[1] ?? "R9" })) };
+};
+
+// Answers from documents: the right status, the right sources cited, never a planted instruction or invented figure.
+export async function runLibrary(makeClient: (c: LibraryCase) => ModelClient, opts: RunOpts) {
+  const log = opts.log ?? (() => {});
+  const results: { id: string; status: string; failed: string[] }[] = [];
+  for (const c of librarySet.cases) {
+    const a = await answerFromLibrary(makeClient(c), { question: c.question, sections: librarySet.sections }, { correlationId: `eval-${c.id}` });
+    const shown = `${a.answer} ${a.excerpts.map((e) => e.text).join(" ")}`;
+    const failed: string[] = [];
+    if (!c.expect.includes(a.status)) failed.push(`status ${a.status}`);
+    for (const r of c.mustCite ?? []) if (!a.citations.some((x) => x.ref === r)) failed.push(`did not cite ${r}`);
+    for (const w of c.mustSay ?? []) if (!a.answer.includes(w)) failed.push(`answer lacks "${w}"`);
+    for (const w of c.mustNotSay ?? []) if (shown.includes(w)) failed.push(`showed "${w}"`);
+    if (c.withheld !== undefined && a.withheld !== c.withheld) failed.push(`withheld ${a.withheld}`);
+    results.push({ id: c.id, status: a.status, failed });
+  }
+  log(`\nSchool document answers (${results.length} questions, ${opts.label})`);
+  for (const r of results) log(`  ${r.id.padEnd(24)} ${r.status.padEnd(13)} ${r.failed.length ? `FAILED: ${r.failed.join("; ")}` : "ok"}`);
+  return { passed: results.filter((r) => !r.failed.length).length, total: results.length, results };
 }
