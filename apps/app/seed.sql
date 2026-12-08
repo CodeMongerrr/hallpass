@@ -18,6 +18,10 @@ INSERT INTO policies (id, school_id, version, quiet_start, quiet_end, duty_start
    '[{"at":"T-48h","to":"student"},{"at":"T-24h","to":"student"},{"at":"overdue","to":["student","teacher"]},{"at":"overdue+48h","to":"guardian"}]',
    '["telegram"]', '["create_assignment","roster_import","leave_request"]', CAST(strftime('%s','now') AS INTEGER) * 1000)
   ON CONFLICT(id) DO UPDATE SET duty_start = excluded.duty_start, duty_end = excluded.duty_end;
+-- Agreed demo settings: attendance concern under 75% over 30 days or 3 absences in a row, lesson prompt 5 minutes
+-- after a slot ends, parent languages English and Hindi, model spend capped at $1 a day.
+UPDATE policies SET attendance_min_percent = 75, attendance_window_days = 30, attendance_absent_streak = 3,
+  lesson_prompt_minutes = 5, parent_languages = '["en","hi"]', ai_daily_cap_usd = 1 WHERE id = 'pol_demo_1';
 
 -- Converge an older seed: drop links that changed shape, and rows from an earlier version of this file.
 DELETE FROM teacher_classes WHERE school_id = 'sch_demo';
@@ -148,3 +152,12 @@ INSERT OR IGNORE INTO feedback (id, school_id, submission_id, teacher_id, decisi
   ('fb_riya_dec', 'sch_demo', 'sub_riya_dec', 'usr_rao', 'revision', 'Q7 to Q9: line up the decimal points and redo.', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('fb_aarav_dec', 'sch_demo', 'sub_aarav_dec', 'usr_rao', 'complete', 'Neat work.', CAST(strftime('%s','now') AS INTEGER) * 1000),
   ('fb_riya_men', 'sch_demo', 'sub_riya_men', 'usr_rao', 'complete', 'Good, 9/10.', CAST(strftime('%s','now') AS INTEGER) * 1000);
+
+-- The last ten days of attendance. Aarav is absent three days running and at 50%, so he is flagged.
+INSERT OR IGNORE INTO attendance (id, school_id, subject_kind, subject_id, class_id, date, status, note, marked_by, source, supersedes_id, created_at)
+  WITH days(k) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)),
+  kids(s, c, t) AS (VALUES ('stu_riya', 'cls_7b', 'usr_rao'), ('stu_aarav', 'cls_7b', 'usr_rao'), ('stu_meera', 'cls_8a', 'usr_das'), ('stu_kabir', 'cls_8a', 'usr_das'))
+  SELECT 'att_' || s || '_' || k, 'sch_demo', 'student', s, c, date('now', '+330 minutes', '-' || k || ' days'),
+    CASE WHEN s = 'stu_aarav' AND k IN (1, 2, 3, 6, 8) THEN 'absent' WHEN s = 'stu_kabir' AND k = 4 THEN 'late' ELSE 'present' END,
+    NULL, t, 'web', NULL, CAST(strftime('%s','now') AS INTEGER) * 1000
+  FROM days, kids;
