@@ -4,6 +4,7 @@
 import { ForbiddenError, NotFoundError, can, type Action, type Actor, type WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
 import { actsAs } from "../channels/persona";
+import type { ReminderSettings } from "../api/types";
 
 const H = 3_600_000;
 
@@ -58,16 +59,31 @@ export function quietUntil(now: number, tz: string, start: string, end: string):
 }
 
 type School = { id: string; timezone: string };
-type Policy = { version: number; quietStart: string; quietEnd: string; ladder: Ladder };
+type Policy = ReminderSettings & { version: number };
 type Item = { id: string; studentId: string; state: WorkState; lastActivityAt: number | null; assignmentId: string; title: string; dueAt: number; classId: string; className: string; teacherId: string; studentName: string };
+
+export function reminderSettings(quietStart = "21:00", quietEnd = "07:00", stored: unknown = {}): ReminderSettings {
+  const row = stored && typeof stored === "object" && !Array.isArray(stored)
+    ? stored as Partial<Ladder> & { telegramReminders?: boolean } : {};
+  const hours = (key: Exclude<keyof Ladder, "guardian" | "guardianApproval">) => {
+    const value = row[key];
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 720 ? value : DEFAULT_LADDER[key];
+  };
+  return { quietStart, quietEnd, telegramReminders: row.telegramReminders !== false,
+    ladder: {
+      firstNudgeH: hours("firstNudgeH"), secondNudgeH: hours("secondNudgeH"),
+      guardianOverdueH: hours("guardianOverdueH"), guardianBlockedH: hours("guardianBlockedH"), guardian: row.guardian !== false, guardianApproval: row.guardianApproval !== false,
+    },
+  };
+}
 
 export async function policyFor(env: Env, schoolId: string): Promise<Policy> {
   const p = await env.DB.prepare(`SELECT version, quiet_start, quiet_end, ladder FROM policies WHERE school_id = ? ORDER BY version DESC LIMIT 1`).bind(schoolId)
     .first<{ version: number; quiet_start: string; quiet_end: string; ladder: string }>();
-  if (!p) return { version: 0, quietStart: "21:00", quietEnd: "07:00", ladder: DEFAULT_LADDER };
-  let ladder: Partial<Ladder> = {};
+  if (!p) return { version: 0, ...reminderSettings() };
+  let ladder: unknown = {};
   try { ladder = JSON.parse(p.ladder ?? "{}"); } catch { /* bad policy json: defaults */ }
-  return { version: p.version, quietStart: p.quiet_start, quietEnd: p.quiet_end, ladder: { ...DEFAULT_LADDER, ...ladder } };
+  return { version: p.version, ...reminderSettings(p.quiet_start, p.quiet_end, ladder) };
 }
 
 async function telegramChat(env: Env, userId: string, schoolId: string) {
@@ -99,6 +115,7 @@ export async function reminderSweep(env: Env, now = Date.now(), onlySchool?: str
 async function sweepSchool(env: Env, s: School, now: number, correlationId: string, out: SweepResult, opts: SweepOpts) {
   {
     const pol = await policyFor(env, s.id);
+    if (!pol.telegramReminders) return;
     const quiet = quietUntil(now, s.timezone, pol.quietStart, pol.quietEnd);
     // A message to a family waits for a teacher's approval unless the school's policy turns that off.
     const approval = pol.ladder.guardianApproval !== false;

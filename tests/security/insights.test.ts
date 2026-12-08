@@ -36,7 +36,8 @@ describe("insight batch", () => {
     expect(await insightBatch(h.env, NOW + 15 * 60_000, harness())).toMatchObject({ refreshed: 0 });
     expect(calls).toHaveLength(1);
     // the model sees labels, not names or ids, and nothing from school B
-    expect(calls[0]!.user).not.toMatch(/Kid1|st1|d1|stuB|Riya/);
+    // Whole words only: a hash in the prompt can contain "d1" or "st1" by chance.
+    expect(calls[0]!.user).not.toMatch(/\bKid1\b|\bst1\b|\bd1\b|stuB|Riya/);
     expect(h.sql(`SELECT assignment_id, school_id FROM assignment_insights`)).toEqual([{ assignment_id: "asgA", school_id: "schA" }]);
   });
 
