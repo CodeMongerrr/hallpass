@@ -40,10 +40,17 @@ function StatusButtons({ value, onPick, who }: { value?: AttendanceStatus; onPic
 export function ClassAttendance({ classId }: { classId: string }) {
   const s = useStore();
   const [date, setDate] = useState(() => today(s));
-  const [draft, setDraft] = useState<Record<string, AttendanceStatus>>({});
+  // Unsaved marks live in this browser until they're saved, so a dropped connection or a reload loses nothing.
+  const draftKey = `hallpass.rollcall.${classId}.${date}`;
+  const readDraft = (key: string): Record<string, AttendanceStatus> => { try { return JSON.parse(localStorage.getItem(key) ?? "{}"); } catch { return {}; } };
+  const [draft, setDraftRaw] = useState<Record<string, AttendanceStatus>>(() => readDraft(draftKey));
+  const [restored, setRestored] = useState(() => Object.keys(readDraft(draftKey)).length);
+  const setDraft = (d: Record<string, AttendanceStatus>) => { setDraftRaw(d); if (Object.keys(d).length) localStorage.setItem(draftKey, JSON.stringify(d)); else localStorage.removeItem(draftKey); };
   const [saved, setSaved] = useState("");
+  const [reason, setReason] = useState("");
   const m = useMutation(write(
-    (k, marks: Parameters<typeof actions.markAttendance>[0]) => remote.markStudents(k, { classId, date: marks[0]!.date, exceptions: marks.map((x) => ({ studentId: x.subjectId, status: x.status })) }),
+    (k, marks: Parameters<typeof actions.markAttendance>[0]) => remote.markStudents(k, { classId, date: marks[0]!.date, only: true,
+      exceptions: marks.map((x) => ({ studentId: x.subjectId, status: x.status, ...(currentOn(s.attendance, x.subjectId, x.date) && reason.trim() ? { note: reason.trim() } : {}) })) }),
     actions.markAttendance,
   ));
   const students = s.students.filter((x) => x.classId === classId);
@@ -55,21 +62,24 @@ export function ClassAttendance({ classId }: { classId: string }) {
   const changed = students.filter((st) => draft[st.id] && draft[st.id] !== current(st.id)?.status);
   const unmarked = students.filter((st) => !value(st.id)).length;
   const pick = (id: string, st: AttendanceStatus) => { setDraft({ ...draft, [id]: st }); setSaved(""); };
+  const corrections = changed.filter((st) => current(st.id)).length;
   const save = async () => {
-    const corrections = changed.filter((st) => current(st.id)).length;
     if (await m.run(changed.map((st) => ({ subjectKind: "student" as const, subjectId: st.id, classId, date, status: draft[st.id]! })))) {
       const tally = STATUSES.map((k) => [k, changed.filter((st) => draft[st.id] === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${STATUS_LABEL[k].toLowerCase()}`).join(", ");
       setSaved(`Saved for ${fmtDay(date)}: ${tally}.${corrections ? ` ${corrections} correction${corrections > 1 ? "s" : ""} kept in the history.` : ""}`);
       setDraft({});
+      setReason("");
+      setRestored(0);
     }
   };
   return (
     <>
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="Day"><Input type="date" value={date} max={today(s)} onChange={(e) => { setDate(e.target.value); setDraft({}); setSaved(""); }} /></Field>
+        <Field label="Day"><Input type="date" value={date} max={today(s)} onChange={(e) => { const d = readDraft(`hallpass.rollcall.${classId}.${e.target.value}`); setDate(e.target.value); setDraftRaw(d); setRestored(Object.keys(d).length); setSaved(""); }} /></Field>
         <Button tone="ghost" onClick={() => { setDraft(Object.fromEntries(students.map((st) => [st.id, "present" as const]))); setSaved(""); }}>Mark all present</Button>
         <p className="pb-2 text-sm text-ink-2">{unmarked ? `${unmarked} not marked yet` : "Everyone marked"}</p>
       </div>
+      {restored > 0 && changed.length > 0 && <p role="status" className="mb-3 rounded-md border-2 border-bus bg-bus-soft p-3 text-sm font-semibold">Picked up where you left off: {restored} unsaved {restored === 1 ? "mark" : "marks"} from this device. Check them, then save.</p>}
       <ul className="divide-y divide-rule rounded-lg border-2 border-ink bg-white">
         {students.map((st) => {
           const cur = current(st.id), flag = concern(s, st.id, days30[0]!, days30.at(-1)!);
@@ -89,7 +99,8 @@ export function ClassAttendance({ classId }: { classId: string }) {
         })}
       </ul>
       <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] mt-4 flex flex-wrap items-center gap-3 rounded-lg border-2 border-ink bg-paper p-3 shadow-slip lg:bottom-4">
-        <Button tone="bus" disabled={!changed.length || m.pending} onClick={() => void save()}>{m.pending ? "Saving…" : changed.length ? `Save ${changed.length} mark${changed.length > 1 ? "s" : ""}` : "Nothing to save"}</Button>
+        {corrections > 0 && <Field label={`Why ${corrections === 1 ? "this mark changes" : "these marks change"}`}><Input value={reason} maxLength={300} placeholder="Came in late, marked by mistake…" onChange={(e) => setReason(e.target.value)} /></Field>}
+        <Button tone="bus" disabled={!changed.length || m.pending || (corrections > 0 && !reason.trim())} onClick={() => void save()}>{m.pending ? "Saving…" : changed.length ? `Save ${changed.length} mark${changed.length > 1 ? "s" : ""}` : "Nothing to save"}</Button>
         <p role="status" className="text-sm font-semibold text-go">{saved}</p>
       </div>
       {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}

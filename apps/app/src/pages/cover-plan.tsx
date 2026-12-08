@@ -9,7 +9,7 @@ import { useStore } from "../lib/store";
 import { Button, Field, ProblemNotice, Select, cx } from "../ui/kit";
 
 /** Unmarked is not absent: a class shows here until every learner has a mark for the day. */
-export function MissingMarksList() {
+export function MissingMarksList({ classIds }: { classIds?: string[] }) {
   const s = useStore();
   const date = schoolDate(s.school.timezone);
   const [rows, setRows] = useState<MissingMarks[]>();
@@ -18,13 +18,14 @@ export function MissingMarksList() {
     (e) => setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load missing marks.", 0, "unknown")));
   useEffect(() => { if (!DEMO) void load(); }, [date, s.sync.at]);
   if (DEMO) return null;
+  const shown = classIds ? rows?.filter((r) => classIds.includes(r.classId)) : rows;
   return (
-    <section className={cx("mt-6 rounded-lg border-2 bg-white p-5 shadow-slip", rows?.length ? "border-pen" : "border-ink")} aria-labelledby="missing-h">
-      <h2 id="missing-h" className="text-lg font-extrabold">Missing marks{rows ? ` · ${rows.length}` : ""}</h2>
+    <section className={cx("mt-6 rounded-lg border-2 bg-white p-5 shadow-slip", shown?.length ? "border-pen" : "border-ink")} aria-labelledby="missing-h">
+      <h2 id="missing-h" className="text-lg font-extrabold">Missing marks{shown ? ` · ${shown.length}` : ""}</h2>
       {error ? <ProblemNotice problem={error} compact onRetry={() => void load()} />
-        : !rows ? <p className="mt-2 text-sm text-ink-2">Checking roll calls…</p>
-        : rows.length === 0 ? <p className="mt-2 text-sm text-ink-2">Every class has a roll call for today.</p>
-        : <ul className="mt-3 divide-y divide-rule">{rows.map((r) => (
+        : !shown ? <p className="mt-2 text-sm text-ink-2">Checking roll calls…</p>
+        : shown.length === 0 ? <p className="mt-2 text-sm text-ink-2">Every class has a roll call for today.</p>
+        : <ul className="mt-3 divide-y divide-rule">{shown.map((r) => (
           <li key={r.classId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
             <span><strong>{r.className}</strong> · {r.marked ? `${r.students - r.marked} of ${r.students} learners unmarked` : "no roll call yet"}</span>
             <Link to={`/coordinator/classes`} className="inline-flex min-h-11 items-center rounded-md border-2 border-ink px-3 font-semibold">Open class</Link>
