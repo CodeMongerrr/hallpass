@@ -41,6 +41,14 @@ describe("insight batch", () => {
     expect(h.sql(`SELECT assignment_id, school_id FROM assignment_insights`)).toEqual([{ assignment_id: "asgA", school_id: "schA" }]);
   });
 
+  it("a refresh the model fails is recorded in Activity under the assignment's story, and the batch goes on", async () => {
+    for (const n of [1, 2, 3]) doubt(`d${n}`, "schA", `st${n}`, "asgA", "Q3?");
+    const failing = createHarness(h.env as never, { client: fakeClient(() => { throw new Error("model down"); }) });
+    expect(await insightBatch(h.env, NOW, failing)).toMatchObject({ refreshed: 0 });
+    expect(h.sql(`SELECT correlation_id AS cid, outcome, resource_id AS id, detail FROM audit_events WHERE action = 'model.fallback'`))
+      .toEqual([{ cid: "assignment:asgA", outcome: "failed", id: "asgA", detail: JSON.stringify({ task: "insight", result: "failed" }) }]);
+  });
+
   it("one more item waits for a day; three more go at once", async () => {
     for (const n of [1, 2, 3]) doubt(`d${n}`, "schA", `st${n}`, "asgA", "Q3?");
     await insightBatch(h.env, NOW, harness());
