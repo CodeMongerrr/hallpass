@@ -216,3 +216,13 @@ describe("review fixes", () => {
     expect(outboxRows().at(-1)!.payload.text).toMatch(/expired/);
   });
 });
+
+describe("location privacy", () => {
+  it("coordinates are never kept once the message is handled", async () => {
+    await deliver({ update_id: 9901, message: { message_id: 61, date: 1, from: { id: 502, is_bot: false, first_name: "T" }, chat: { id: 502, type: "private" }, location: { latitude: 12.97, longitude: 77.59 } } });
+    expect(seen[0]!.envelope.location).toMatchObject({ lat: 12.97 }); // the handler still gets it, to match a room
+    const stored = h.sql(`SELECT envelope FROM inbound_messages`)[0].envelope as string;
+    expect(stored).not.toContain("12.97");
+    expect(JSON.parse(stored).location).toBeUndefined();
+  });
+});

@@ -332,4 +332,33 @@ describe("second review fixes", () => {
     await gw.onPayload({ op: 0, t: "MESSAGE_CREATE", s: 3, d: msg("s3") });
     expect(store.get("state")).toMatchObject({ seq: 3 }); // a stored message moves it at once
   });
+
+  it("a message's pass through the rate limit is counted exactly once, even if its first try failed before the check", async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    (h.env as any).RATE_LIMIT = { limit };
+    deps.handle = async () => { throw new Error("handler down"); };
+    const gw = gateway();
+    await gw.onPayload({ op: 0, t: "MESSAGE_CREATE", s: 1, d: msg("rl1") });
+    const id = h.inbound[0]!.body.inboundId;
+    // first try: fails before the limiter (the identity read throws)
+    const prepare = h.env.DB.prepare.bind(h.env.DB);
+    (h.env.DB as any).prepare = (sql: string) => { if (sql.includes("FROM channel_identities ci JOIN users")) throw new Error("D1 busy"); return prepare(sql); };
+    await processInbound(h.env, id).catch(() => undefined);
+    (h.env.DB as any).prepare = prepare;
+    expect(limit).toHaveBeenCalledTimes(0);
+    await processInbound(h.env, id).catch(() => undefined); // retry: counted now, handler fails after
+    await processInbound(h.env, id).catch(() => undefined); // another retry: not counted again
+    expect(limit).toHaveBeenCalledTimes(1);
+  });
+
+  it("skipping a stuck event moves the resume point forward and the heartbeat can't move it back", async () => {
+    const gw = gateway();
+    store.set("state", { enabled: true, sessionId: "S1", seq: 4 });
+    gw.lastSeq = 4;
+    await (gw as any).giveUp({ op: 0, t: "MESSAGE_CREATE", s: 9, d: msg("stuck9") });
+    await (gw as any).save({ seq: 9 }); // what the chain does right after giveUp
+    await gw.alarm();
+    expect(store.get("state")).toMatchObject({ seq: 9 });
+    expect(sent.at(-1)).toEqual({ op: 1, d: 9 });
+  });
 });

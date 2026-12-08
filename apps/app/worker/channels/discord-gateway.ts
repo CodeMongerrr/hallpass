@@ -45,7 +45,7 @@ export class DiscordGateway extends DurableObject<Env> {
   // a resume from an older seq just replays events that were never stored, and the unique index drops repeats.
   lastSeq: number | null = null;
   private async save(patch: Partial<State>) {
-    if ("seq" in patch && patch.seq === null) this.lastSeq = null; // a new session starts its own count
+    if ("seq" in patch) this.lastSeq = patch.seq ?? null; // keep memory and storage in step, so neither moves the other back
     await this.ctx.storage.put("state", { ...(await this.state()), ...patch });
   }
   private async seqNow() { return this.lastSeq ?? (await this.state()).seq ?? null; }

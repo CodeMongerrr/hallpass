@@ -7,16 +7,20 @@ import { enqueue, tg } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs } from "./persona";
 
-type Meta = Omit<Inbound, "envelope">;
+// rateOk: this message already passed the per-person cap; recorded so retries don't count it again.
+type Meta = Omit<Inbound, "envelope"> & { rateOk?: boolean };
 // Longer than the worst route: a 30 s download plus model calls with fallback. Finishing writes check the lease is still ours.
 const LEASE_MS = 300_000;
 export const MAX_INBOUND_ATTEMPTS = 5;
 const LINK_ATTEMPTS_PER_HOUR = 5;
 
-// Keep the attempt counter working (it matches "/start %") but never keep a code in plain text.
+// What is kept of a message once it has been handled. The attempt counter still works (it matches "/start %"), but a
+// code is never kept in plain text, and coordinates never are: a location is only used, while handling, to match a
+// room (PLAN 5), so the stored row says "location" and nothing more.
 const scrub = (e: Envelope, kept: boolean): Envelope => {
   const text = e.kind === "command" ? e.text?.replace(/^(\/(?:start|link))\s+\S+/, "$1 ***") : e.text;
-  return kept ? { ...e, text } : { ...e, text: undefined, from: { channelUserId: e.from.channelUserId } };
+  const { location: _drop, ...rest } = e;
+  return kept ? { ...rest, text } : { ...rest, text: undefined, from: { channelUserId: e.from.channelUserId } };
 };
 
 export async function processInbound(env: Env, inboundId: string): Promise<"done" | "skipped" | "dead"> {
@@ -32,7 +36,7 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
   const e = JSON.parse(row.envelope) as Envelope;
   const meta = JSON.parse(row.meta ?? "{}") as Meta;
   try {
-    const kept = await route(env, e, meta, row.attempts >= MAX_INBOUND_ATTEMPTS, row.attempts === 1);
+    const kept = await route(env, e, meta, row.attempts >= MAX_INBOUND_ATTEMPTS);
     // Messages from people we do not know are not kept: drop text and name, keep ids for dedupe.
     // The Discord interaction token (a 15-minute credential) is not kept once the message is handled.
     await env.DB.prepare(`UPDATE inbound_messages SET status = 'done', school_id = ?, envelope = ?, error = NULL, locked_until = NULL,
@@ -69,7 +73,7 @@ class ModelGaveUp extends AppError { readonly status = 503; readonly code = "mod
 export const MODEL_BUSY_REPLY = "I couldn't process that just now. Your message is saved and a teacher will see it.";
 export const MODEL_UNREADABLE_REPLY = "I couldn't read that. Please send it again as plain text, a PDF or a clear photo.";
 
-async function route(env: Env, e: Envelope, meta: Meta, lastTry = false, firstTry = true): Promise<boolean> {
+async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promise<boolean> {
   const api = tg(env);
   let who = await env.DB.prepare(
     `SELECT u.id AS userId, u.school_id AS schoolId, u.role AS role FROM channel_identities ci JOIN users u ON u.id = ${actsAs(env)}
@@ -106,11 +110,13 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false, firstTr
   // strangers included, before any of that. Over the cap a linked person's message is kept and audited; a
   // stranger's is dropped like any other stranger's.
   const limiter: RateLimit | undefined = env.RATE_LIMIT;
-  // Counted once per message: a queue retry of a message that already passed is not a new message.
-  if (firstTry && limiter && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
+  // Counted once per message: a retry of a message that already passed is not a new message. The pass is stored on the
+  // row, so a first try that failed before reaching this point still gets counted on its retry.
+  if (limiter && !meta.rateOk && !(await limiter.limit({ key: `msg:${e.channel}:${e.from.channelUserId}` })).success) {
     if (who) await audit(env, e, who.userId, "message.rate_limited", "skipped");
     return !!who;
   }
+  if (limiter && !meta.rateOk) await env.DB.prepare(`UPDATE inbound_messages SET meta = json_set(COALESCE(meta, '{}'), '$.rateOk', json('true')) WHERE id = ?`).bind(e.id).run();
   if (meta.callbackId) await api.answerCallback(meta.callbackId).catch(() => undefined); // stops the spinner; best effort
 
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
@@ -392,7 +398,8 @@ async function onHallpass(env: Env, e: Envelope, who: Identity | null, sub: stri
   const guildId = meta.discord?.guildId;
   if (!guildId) return reply("Run this inside your school's Discord server.");
   if (!who || who.role !== "admin" || !meta.discord?.isAdmin) {
-    if (who) await audit(env, e, who.userId, `discord.${sub ?? "hallpass"}`, "denied", { guildId });
+    // The action name is ours, never the word the person typed: audit actions feed the admin trace view and its model.
+    if (who) await audit(env, e, who.userId, sub === "setup" || sub === "sync" ? `discord.${sub}` : "discord.hallpass", "denied", { guildId });
     return reply("Only a school admin who is also a server admin can do this.");
   }
   if (sub === "setup") {
