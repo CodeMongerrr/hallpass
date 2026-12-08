@@ -6,7 +6,7 @@ import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, Rate
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
-import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
+import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -147,6 +147,12 @@ api.post("/demo-requests", async (c, next) => { await limit(c, "demo"); await ne
   return c.json(await submitDemoRequest(makeDb(c.env.DB), req, c.get("correlationId")), 201);
 });
 
+// What an invite link is for, before sign-in. Public, so rate limited per IP; no names in the answer.
+api.get("/invites/preview", async (c) => {
+  await limit(c, "invite-preview");
+  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code"))));
+});
+
 // ---------- everything below needs a session ----------
 api.use("*", async (c, next) => {
   const s = await makeAuth(c.env).api.getSession({ headers: c.req.raw.headers });
@@ -157,6 +163,8 @@ api.use("*", async (c, next) => {
   c.set("actor", actor);
   c.set("repo", repo(db, actor, {
     correlationId: c.get("correlationId"), files: c.env.FILES,
+    // The same call as live/school-live's dropLiveUser, inlined: that module imports cloudflare:workers.
+    dropLive: (userId) => c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).closeUser(userId),
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
       // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
@@ -200,6 +208,16 @@ api.post("/invites", async (c) => {
   ]));
   return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME), 201);
 });
+
+// ---------- setup, invitations and access changes ----------
+api.get("/setup", async (c) => c.json(await c.var.repo.setupStatus()));
+api.get("/invites", async (c) => c.json(await c.var.repo.listInvites(z.object({ state: z.enum(["pending", "accepted", "expired", "revoked"]).optional() }).parse(c.req.query()))));
+api.post("/invites/:id/revoke", async (c) => c.json(await c.var.repo.revokeInvite(param(c, "id"))));
+api.post("/invites/accept", async (c) => { await limit(c, "invite-accept"); return c.json(await c.var.repo.acceptInvite((await body(c, z.object({ code: z.string().trim().min(6).max(16) }))).code)); });
+api.post("/students/:id/move", async (c) => c.json(await c.var.repo.moveStudent(param(c, "id"), await body(c, z.object({ classId: id, preview: z.boolean().optional() })))));
+api.post("/classes/:id/teachers/:teacherId/remove", async (c) => c.json(await c.var.repo.removeTeacher(param(c, "id"), param(c, "teacherId"), await body(c, z.object({ preview: z.boolean().optional() })))));
+api.put("/coordinators/:id/grades", async (c) => { await c.var.repo.setCoordinatorGrades(param(c, "id"), (await body(c, z.object({ gradeIds: z.array(id).max(50) }))).gradeIds); return c.body(null, 204); });
+api.patch("/users/:id/role", async (c) => { await c.var.repo.setRole(param(c, "id"), (await body(c, z.object({ role: z.enum(["admin", "coordinator", "teacher"]) }))).role); return c.body(null, 204); });
 
 api.get("/grades", async (c) => c.json(await c.var.repo.listGrades()));
 api.post("/grades", async (c) => c.json(await c.var.repo.createGrade((await body(c, z.object({ name: z.string().trim().min(1).max(60) }))).name), 201));
