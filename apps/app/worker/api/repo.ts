@@ -4,6 +4,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
+import { reminderSettings } from "../jobs/reminders";
 import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
@@ -673,6 +674,33 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await batch(db, ops);
       live({ type: "roster.changed", classId });
       return { created, skipped, merged, correlationId: ctx.correlationId };
+    },
+
+    async authorizePolicyEdit() {
+      await guard("policy.upload", {});
+    },
+    async reminderPolicies(): Promise<T.ReminderPolicy[]> {
+      await self.authorizePolicyEdit();
+      const rows = await db.select().from(t.policies).where(eq(t.policies.schoolId, S)).orderBy(desc(t.policies.version)).limit(50);
+      if (!rows.length) return [{ version: 0, ...reminderSettings(), createdAt: null }];
+      return rows.map((row) => ({ version: row.version,
+        ...reminderSettings(row.quietStart, row.quietEnd, row.ladder), createdAt: iso(row.createdAt),
+      }));
+    },
+    async publishReminderPolicy(input: T.ReminderPolicyInput): Promise<T.ReminderPolicy> {
+      await self.authorizePolicyEdit();
+      const latest = await db.query.policies.findFirst({ where: eq(t.policies.schoolId, S), orderBy: desc(t.policies.version) });
+      if ((latest?.version ?? 0) !== input.baseVersion) throw new ConflictError("Policy changed. Reload the current version.");
+      const { baseVersion, telegramReminders, ...settings } = input;
+      const policy = { id: uid(), schoolId: S, version: baseVersion + 1, ...settings,
+        ladder: { ...settings.ladder, telegramReminders }, channels: latest?.channels ?? ["telegram"],
+        approvals: latest?.approvals ?? ["create_assignment", "roster_import", "leave_request"], createdAt: now() };
+      const result = await batch(db, [
+        db.insert(t.policies).values(policy).onConflictDoNothing({ target: [t.policies.schoolId, t.policies.version] }),
+        insertIfChanged(db, t.auditEvents, auditRow("policy.published", "policy", policy.id, "ok", { version: policy.version })),
+      ]);
+      if (!changed(result[0])) throw new ConflictError("Policy changed. Reload the current version.");
+      return { ...settings, telegramReminders, version: policy.version, createdAt: policy.createdAt.toISOString() };
     },
 
     // ===== assignments =====

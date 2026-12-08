@@ -210,6 +210,26 @@ api.post("/classes/:id/roster/commit", async (c) => {
   return c.json(await c.var.repo.rosterCommit(param(c, "id"), r.rows));
 });
 
+const policyTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
+const policyHours = z.number().int().min(1).max(720);
+const settings = z.object({
+  quietStart: policyTime, quietEnd: policyTime, telegramReminders: z.boolean(),
+  ladder: z.strictObject({ firstNudgeH: policyHours, secondNudgeH: policyHours, guardianOverdueH: policyHours, guardianBlockedH: policyHours, guardian: z.boolean() }),
+});
+const validReminderSettings = (policy: T.ReminderSettings) => policy.quietStart !== policy.quietEnd && policy.ladder.firstNudgeH > policy.ladder.secondNudgeH;
+const reminderPolicy = z.strictObject({ ...settings.shape, baseVersion: z.number().int().nonnegative() }).refine(validReminderSettings);
+api.get("/policies", async (c) => c.json(await c.var.repo.reminderPolicies()));
+api.post("/policies/preview", async (c) => {
+  await c.var.repo.authorizePolicyEdit();
+  const { document } = await body(c, z.object({ document: z.string().min(1).max(16_384) }));
+  let parsed: unknown;
+  try { parsed = JSON.parse(document); } catch { throw new ValidationError("Upload a valid JSON policy file."); }
+  const valid = z.strictObject(settings.shape).refine(validReminderSettings).safeParse(parsed);
+  if (!valid.success) throw new ValidationError("The policy file does not match the reminder settings template.");
+  return c.json(valid.data);
+});
+api.post("/policies", async (c) => c.json(await c.var.repo.publishReminderPolicy(await body(c, reminderPolicy)), 201));
+
 api.get("/assignments", async (c) => c.json(await c.var.repo.listAssignments(c.req.query("classId"))));
 api.post("/assignments", async (c) => c.json(await c.var.repo.createAssignment(await body(c, z.object({
   classId: id, title: z.string().trim().min(1).max(200), subject: z.string().max(60).optional(), instructions: z.string().max(20_000),

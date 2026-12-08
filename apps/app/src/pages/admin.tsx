@@ -1,3 +1,4 @@
+import { LivePolicy } from "./reminder-policy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { actions, useStore, type State } from "../lib/store";
@@ -482,7 +483,7 @@ const policyDiff = (a: Policy, b: Policy) => {
 };
 
 export function AdminPolicy() {
-  if (!DEMO) return <><SettingsHeader /><NotYet what="The policy editor" needs={MISSING.policy} /></>;
+  if (!DEMO) return <><SettingsHeader /><LivePolicy /></>;
   return <PolicyEditor />;
 }
 function PolicyEditor() {
