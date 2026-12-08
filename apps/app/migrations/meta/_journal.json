@@ -50,6 +50,13 @@
       "when": 1796711719415,
       "tag": "0006_handy_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796713670128,
+      "tag": "0007_useful_tana_nile",
+      "breakpoints": true
     }
   ]
 }

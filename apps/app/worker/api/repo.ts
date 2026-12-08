@@ -1,7 +1,7 @@
 // Owner: Backend. The only code that reads or writes school data in D1.
 // repo(db, actor) pins every query to actor.schoolId and calls can() before every write and scoped read.
 // Every denial writes an audit_events row with ids and a reason, never names or message bodies.
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { ASSIGNMENT, WORK, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
@@ -209,6 +209,39 @@ export async function submitDemoRequest(db: DB, r: { name: string; school: strin
   return { id };
 }
 
+// ---------- Idempotency-Key store ----------
+// Not tenant data in itself, but responses hold school data, so a row is only ever read back by the same
+// caller (scope), route and key.
+export const IDEM_TTL_MS = 24 * 3600_000;
+const IDEM_PENDING_MS = 60_000; // a claim with no result after this is treated as abandoned (isolate died mid-request)
+type IdemRef = { scope: string; route: string; key: string };
+const idemWhere = (r: IdemRef) => and(eq(t.idempotencyKeys.scope, r.scope), eq(t.idempotencyKeys.route, r.route), eq(t.idempotencyKeys.key, r.key));
+export type IdemClaim = { kind: "new" } | { kind: "replay"; status: number; contentType: string | null; response: string } | { kind: "mismatch" } | { kind: "in_progress" };
+
+export async function claimIdempotency(db: DB, r: IdemRef & { bodyHash: string; now: Date }): Promise<IdemClaim> {
+  await db.delete(t.idempotencyKeys).where(and(idemWhere(r), or(
+    lt(t.idempotencyKeys.createdAt, new Date(r.now.getTime() - IDEM_TTL_MS)),
+    and(isNull(t.idempotencyKeys.status), lt(t.idempotencyKeys.createdAt, new Date(r.now.getTime() - IDEM_PENDING_MS))),
+  )));
+  const ins = await db.insert(t.idempotencyKeys).values({ scope: r.scope, route: r.route, key: r.key, bodyHash: r.bodyHash, createdAt: r.now }).onConflictDoNothing().run();
+  if (changed(ins)) return { kind: "new" };
+  const row = await db.query.idempotencyKeys.findFirst({ where: idemWhere(r) });
+  if (!row || row.status === null) return { kind: "in_progress" };
+  if (row.bodyHash !== r.bodyHash) return { kind: "mismatch" };
+  return { kind: "replay", status: row.status, contentType: row.contentType, response: row.response ?? "" };
+}
+
+// For the cron: drop everything past the 24 h window.
+export async function purgeIdempotency(db: DB, now = new Date()) {
+  await db.delete(t.idempotencyKeys).where(lt(t.idempotencyKeys.createdAt, new Date(now.getTime() - IDEM_TTL_MS)));
+}
+
+// Stores the outcome, or frees the key (res null) so a retry after a server error runs again.
+export async function finishIdempotency(db: DB, r: IdemRef, res: { status: number; contentType: string | null; response: string } | null) {
+  if (!res) await db.delete(t.idempotencyKeys).where(idemWhere(r));
+  else await db.update(t.idempotencyKeys).set(res).where(idemWhere(r));
+}
+
 // ---------- roster matching (pure) ----------
 export const normName = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 export const normPhone = (s?: string | null) => (s ?? "").replace(/\D/g, "").slice(-10);
@@ -267,20 +300,22 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
   const school = async () => (await db.query.schools.findFirst({ where: eq(t.schools.id, S) }))!;
 
   const toWorkItem = (r: Awaited<ReturnType<typeof getWork>>): T.WorkItem => ({
-    id: r.w.id, assignmentId: r.w.assignmentId, studentId: r.w.studentId, studentName: r.studentName, state: r.w.state,
+    view: "full", id: r.w.id, assignmentId: r.w.assignmentId, studentId: r.w.studentId, studentName: r.studentName, state: r.w.state,
     blockedReason: r.w.blockedReason, lastActivityAt: iso(r.w.lastActivityAt), overdue: isOverdue(r.dueAt, r.w.state, now()),
   });
 
   async function summaries(rows: (typeof t.assignments.$inferSelect)[]): Promise<T.AssignmentSummary[]> {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.id);
+    const authors = await db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), inArray(t.users.id, [...new Set(rows.map((r) => r.createdBy))])));
     const counts = await db.select({ a: t.workItems.assignmentId, s: t.workItems.state, n: sql<number>`count(*)` }).from(t.workItems)
       .where(and(eq(t.workItems.schoolId, S), inArray(t.workItems.assignmentId, ids))).groupBy(t.workItems.assignmentId, t.workItems.state);
     return rows.map((a) => {
       const c = Object.fromEntries(WORK_STATES.map((s) => [s, 0])) as T.WorkCounts;
       for (const x of counts) if (x.a === a.id) c[x.s] = Number(x.n);
       const open = WORK_STATES.filter((s) => s !== "submitted" && s !== "completed").reduce((n, s) => n + c[s], 0);
-      return { id: a.id, classId: a.classId, title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: a.state, counts: c, overdue: a.dueAt < now() ? open : 0 };
+      return { id: a.id, classId: a.classId, title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: a.state,
+        createdBy: { id: a.createdBy, name: authors.find((u) => u.id === a.createdBy)?.name ?? "Unknown" }, counts: c, overdue: a.dueAt < now() ? open : 0 };
     });
   }
 
@@ -508,10 +543,21 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== student work =====
-    async getWorkItem(id: string): Promise<T.WorkItem> {
+    async getWorkItem(id: string): Promise<T.WorkItem | T.GuardianWorkItem> {
       const w = await getWork(id, "progress.view");
       await guard("progress.view", { classId: w.classId, studentId: w.w.studentId }, ["work_item", id]);
-      return toWorkItem(w);
+      if (actor.role !== "guardian") return toWorkItem(w);
+      // Guardians get the plain projection only: no blocked reason, submissions, files or feedback.
+      const a = (await getAssignment(w.w.assignmentId, "progress.view"));
+      return { view: "guardian", id: w.w.id, assignmentId: a.id, studentId: w.w.studentId, childFirstName: w.studentName.split(" ")[0] ?? w.studentName,
+        title: a.title, subject: a.subject, dueAt: a.dueAt.toISOString(), state: w.w.state, overdue: isOverdue(a.dueAt, w.w.state, now()) };
+    },
+    async guardianChildren(): Promise<T.GuardianChild[]> {
+      if (actor.role !== "guardian") { await audit("progress.view", "guardian_children", null, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      if (!actor.childIds?.length) return [];
+      const rows = await db.select({ id: t.students.id, name: t.students.name, classId: t.classes.id, className: t.classes.name }).from(t.students)
+        .innerJoin(t.classes, eq(t.classes.id, t.students.classId)).where(and(eq(t.students.schoolId, S), inArray(t.students.id, actor.childIds)));
+      return rows.map((r) => ({ studentId: r.id, firstName: r.name.split(" ")[0] ?? r.name, classId: r.classId, className: r.className }));
     },
     async transitionWork(id: string, event: WorkEvent, reason?: string): Promise<T.WorkItem> {
       const w = await getWork(id, "work.transition");
@@ -549,10 +595,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async listSubmissions(id: string): Promise<(T.Submission & { feedback: T.Feedback[] })[]> {
       const w = await getWork(id, "progress.view");
       await guard("progress.view", { classId: w.classId, studentId: w.w.studentId }, ["work_item", id]);
+      if (actor.role === "guardian") { await audit("progress.view", "work_item", id, "denied", { reason: "guardian_limited_view" }); throw new ForbiddenError("guardian_limited_view"); }
       const subs = await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), eq(t.submissions.workItemId, id))).orderBy(asc(t.submissions.attempt));
-      const fb = subs.length && actor.role !== "guardian" ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((s) => s.id)))).orderBy(asc(t.feedback.createdAt)) : [];
+      const fb = subs.length ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((s) => s.id)))).orderBy(asc(t.feedback.createdAt)) : [];
       return subs.map((s) => ({
-        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: actor.role === "guardian" ? null : s.text, fileKey: actor.role === "guardian" ? null : s.fileKey, mime: null, createdAt: s.createdAt.toISOString(),
+        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: s.text, fileKey: s.fileKey, mime: null, createdAt: s.createdAt.toISOString(),
         feedback: fb.filter((f) => f.submissionId === s.id).map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, createdAt: f.createdAt.toISOString() })),
       }));
     },

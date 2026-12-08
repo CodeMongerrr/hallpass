@@ -2,10 +2,10 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { hashPassword } from "better-auth/crypto";
-import { AppError, AuthError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
+import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
-import { loadActor, redeemInvite, registerSchool, repo, submitDemoRequest, type Repo } from "./repo";
+import { claimIdempotency, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, submitDemoRequest, type Repo } from "./repo";
 import type * as T from "./types";
 
 type Vars = { actor: Actor; repo: Repo; correlationId: string };
@@ -35,6 +35,61 @@ const ip = (c: C) => c.req.header("cf-connecting-ip") ?? null;
 const body = async <S extends z.ZodType>(c: C, s: S): Promise<z.infer<S>> => s.parse(await c.req.json().catch(() => { throw new ValidationError("invalid json"); }));
 const limit = async (c: C, bucket: string) => { if (await rateLimited(c.env, `${bucket}:${ip(c) ?? "?"}`)) throw new RateLimited("rate_limited", 60); };
 
+// ---------- Idempotency-Key ----------
+// Multipart retries carry a fresh boundary, so its bytes are zeroed in a copy before hashing.
+async function bodyHash(c: C) {
+  const raw = new Uint8Array(await c.req.arrayBuffer());
+  const boundary = /boundary=("?)([^";]+)\1/i.exec(c.req.header("content-type") ?? "")?.[2];
+  if (!boundary) return sha256Hex(raw);
+  const b = new TextEncoder().encode(boundary);
+  const copy = raw.slice();
+  for (let i = copy.indexOf(b[0]!); i !== -1 && i <= copy.length - b.length; i = copy.indexOf(b[0]!, i + 1)) {
+    let j = 1;
+    while (j < b.length && copy[i + j] === b[j]) j++;
+    if (j === b.length) copy.fill(0, i, i + b.length);
+  }
+  return sha256Hex(copy);
+}
+
+const MAX_UPLOAD_BODY = 21 * 1024 * 1024;
+const MAX_JSON_BODY = 512 * 1024; // the timetable CSV is the largest non-file body
+const MAX_STORED_RESPONSE = 512 * 1024;
+// Free the key on outcomes a retry should re-run: server errors, conflicts and rate limits.
+const RETRYABLE = (status: number) => status >= 500 || status === 409 || status === 429;
+
+// A repeat of a POST/PATCH with the same key replays the first response; the same key with another body is 422.
+class IdempotencyKeyReused extends AppError { readonly status = 422; readonly code = "idempotency_key_reused"; }
+const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise<void>) => {
+  const key = c.req.header("idempotency-key");
+  if (!key || (c.req.method !== "POST" && c.req.method !== "PATCH")) return next();
+  if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
+  // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
+  const len = Number(c.req.header("content-length"));
+  if (!len) throw new ValidationError("content_length_required");
+  if (len > (c.req.path.endsWith("/submissions") ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
+  const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}`, key };
+  const db = makeDb(c.env.DB);
+  const claim = await claimIdempotency(db, { ...ref, bodyHash: await bodyHash(c), now: new Date() });
+  if (claim.kind === "mismatch") throw new IdempotencyKeyReused("idempotency_key_reused");
+  if (claim.kind === "in_progress") throw new ConflictError("idempotency_key_in_progress");
+  if (claim.kind === "replay") {
+    const headers = new Headers({ "idempotent-replayed": "true" });
+    if (claim.contentType) headers.set("content-type", claim.contentType);
+    return new Response(claim.response || null, { status: claim.status, headers });
+  }
+  await next();
+  const res = c.res;
+  const text = RETRYABLE(res.status) ? null : await res.clone().text();
+  const keep = text !== null && text.length <= MAX_STORED_RESPONSE;
+  try {
+    await finishIdempotency(db, ref, keep ? { status: res.status, contentType: res.headers.get("content-type"), response: text } : null);
+  } catch (err) {
+    // The request itself succeeded; free the key so a retry is not stuck on 409, and say so in the log.
+    console.error(JSON.stringify({ correlationId: c.get("correlationId"), action: "idempotency.finish", outcome: "error", error: String(err).slice(0, 200) }));
+    await finishIdempotency(db, ref, null).catch(() => undefined);
+  }
+};
+
 // ---------- public: auth ----------
 const email = z.string().trim().email().max(200);
 const password = z.string().min(8).max(200);
@@ -50,8 +105,7 @@ async function signIn(c: C, e: string, p: string, payload: unknown) {
   return out;
 }
 
-api.post("/register", async (c) => {
-  await limit(c, "register");
+api.post("/register", async (c, next) => { await limit(c, "register"); await next(); }, idempotent((c) => `ip:${ip(c) ?? "?"}`), async (c) => {
   const r = await body(c, z.object({ schoolName: z.string().trim().min(2).max(120), timezone: z.string().max(64).optional(), adminName: z.string().trim().min(1).max(120), email, password, turnstileToken: z.string().max(4096) }));
   if (!(await verifyTurnstile(c.env, r.turnstileToken, ip(c)))) throw new ForbiddenError("turnstile");
   if (r.timezone) try { new Intl.DateTimeFormat("en", { timeZone: r.timezone }); } catch { throw new ValidationError("unknown timezone"); }
@@ -99,6 +153,7 @@ api.use("*", async (c, next) => {
   }));
   await next();
 });
+api.use("*", idempotent((c) => c.get("actor").userId));
 
 const at = (c: C) => { const v = c.req.query("at"); const d = v ? new Date(v) : new Date(); if (Number.isNaN(d.getTime())) throw new ValidationError("at must be ISO"); return d; };
 const id = z.string().min(1).max(64);
@@ -150,7 +205,9 @@ api.post("/work/:id/submissions", async (c) => {
   const len = Number(c.req.header("content-length"));
   if (!len) throw new ValidationError("content_length_required"); // a chunked body would dodge the cap
   if (len > 21 * 1024 * 1024) throw new ValidationError("too_large");
-  const form = await c.req.formData().catch(() => { throw new ValidationError("expected multipart/form-data"); });
+  // From the cached bytes: the Idempotency-Key check may already have read the body.
+  const form = await new Response(await c.req.arrayBuffer(), { headers: { "content-type": c.req.header("content-type") ?? "" } }).formData()
+    .catch(() => { throw new ValidationError("expected multipart/form-data"); });
   const text = form.get("text");
   const file = form.get("file");
   return c.json(await c.var.repo.submit(param(c, "id"), {
@@ -165,6 +222,7 @@ api.get("/files/*", async (c) => {
   if (!obj) throw new NotFoundError("file");
   return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-disposition": "attachment" } });
 });
+api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 api.get("/audit", async (c) => c.json(await c.var.repo.auditTimeline({ correlationId: c.req.query("correlationId"), limit: Number(c.req.query("limit") ?? 100) || 100 })));
 

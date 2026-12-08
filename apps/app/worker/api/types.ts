@@ -6,7 +6,12 @@ export type { AssignmentEvent, AssignmentState, Role, WorkEvent, WorkState };
 
 // Every non-2xx response is application/problem+json (toProblem in @hallpass/core).
 // On 403, `title` is the can() reason ("not_your_class", "cross_school", "turnstile"...).
-export type ApiError = { type: string; title: string; status: number; code: "validation" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rate_limited" | "upstream" | "internal"; correlationId: string };
+export type ApiError = { type: string; title: string; status: number; code: "validation" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "idempotency_key_reused" | "rate_limited" | "upstream" | "internal"; correlationId: string };
+
+// Idempotency: send `Idempotency-Key: <8-128 chars>` on any POST/PATCH. A repeat within 24 h returns the first
+// response with header `idempotent-replayed: true`; the same key with a different body is 422
+// (code "idempotency_key_reused"); a repeat while the first is still running is 409.
+// A replayed /register returns the body but no new session cookie.
 
 // ---------- auth ----------
 // Better Auth handles these natively (cookie session):
@@ -71,6 +76,7 @@ export type Target = { kind: "class" | "group" | "student"; id: string };
 export type WorkCounts = Record<WorkState, number>;
 export type AssignmentSummary = {
   id: string; classId: string; title: string; subject: string | null; dueAt: string; state: AssignmentState;
+  createdBy: { id: string; name: string };
   counts: WorkCounts; overdue: number;
 };
 // GET /api/assignments?classId= -> AssignmentSummary[]
@@ -86,16 +92,25 @@ export type Collision = { classId: string; date: string; items: { id: string; ti
 
 // ---------- work items, submissions, feedback ----------
 export type WorkItem = {
+  view: "full";
   id: string; assignmentId: string; studentId: string; studentName: string; state: WorkState;
   blockedReason: string | null; lastActivityAt: string | null; overdue: boolean;
 };
+// GET /api/work/:id -> WorkItem, or GuardianWorkItem when the caller is a guardian (never text, files or feedback).
+export type GuardianWorkItem = {
+  view: "guardian";
+  id: string; assignmentId: string; studentId: string; childFirstName: string;
+  title: string; subject: string | null; dueAt: string; state: WorkState; overdue: boolean;
+};
+// GET /api/guardian/children -> GuardianChild[]  (guardians only: their opted-in children)
+export type GuardianChild = { studentId: string; firstName: string; classId: string; className: string };
 // POST /api/work/:id/transition -> WorkItem   (student: progress|stuck|submit; teacher: unblock|request_revision|complete)
 export type WorkTransitionReq = { event: WorkEvent; reason?: string };
 
 export type Submission = { id: string; workItemId: string; attempt: number; text: string | null; fileKey: string | null; mime: string | null; createdAt: string };
 // POST /api/work/:id/submissions  multipart/form-data: text?, file? (max 20 MB; pdf, png, jpeg, webp, heic, ogg, mp3, m4a, mp4)
 //   -> Submission ; the work item moves to "submitted"
-// GET  /api/work/:id/submissions -> (Submission & { feedback: Feedback[] })[]
+// GET  /api/work/:id/submissions -> (Submission & { feedback: Feedback[] })[]   (not for guardians: 403)
 // GET  /api/files/:key -> the file bytes (same scoping as the submission)
 
 export type Feedback = { id: string; submissionId: string; teacherId: string; decision: "revision" | "complete" | "comment"; body: string; createdAt: string };

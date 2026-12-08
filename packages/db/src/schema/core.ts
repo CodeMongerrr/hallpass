@@ -172,3 +172,16 @@ export const authVerification = sqliteTable("auth_verification", {
   id: text("id").primaryKey(), identifier: text("identifier").notNull(), value: text("value").notNull(),
   expiresAt: text("expiresAt").notNull(), createdAt: text("createdAt"), updatedAt: text("updatedAt"),
 });
+
+// Idempotency-Key replay store. One row per (caller, route, key); a pending row (status null) blocks a
+// concurrent duplicate. Rows older than 24 h are ignored and replaced.
+export const idempotencyKeys = sqliteTable("idempotency_keys", {
+  scope: text("scope").notNull(), // user id, or "ip:<addr>" for public routes
+  route: text("route").notNull(), // method + path, ids included
+  key: text("key").notNull(),
+  bodyHash: text("body_hash").notNull(),
+  status: integer("status"), // null while the first request is running
+  contentType: text("content_type"),
+  response: text("response"),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("idem_pk").on(t.scope, t.route, t.key), index("idem_created").on(t.createdAt)]);
