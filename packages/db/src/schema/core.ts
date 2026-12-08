@@ -106,7 +106,7 @@ export const feedback = sqliteTable("feedback", {
 export const documents = sqliteTable("documents", {
   id: id(), schoolId: schoolId(), sha256: text("sha256").notNull(), fileKey: text("file_key").notNull(),
   mime: text("mime").notNull(), bytes: integer("bytes").notNull(),
-  type: text("type", { enum: ["assignment_brief", "roster", "policy", "submission", "timetable"] }).notNull(),
+  type: text("type", { enum: ["assignment_brief", "roster", "policy", "submission", "timetable", "notes"] }).notNull(),
   ownerKind: text("owner_kind", { enum: ["school", "class", "teacher", "assignment", "student"] }).notNull(),
   ownerId: text("owner_id").notNull(), uploadedBy: text("uploaded_by").notNull(), createdAt: createdAt(),
 }, (t) => [uniqueIndex("docs_school_sha").on(t.schoolId, t.sha256)]);
@@ -244,4 +244,14 @@ export const doubtGroups = sqliteTable("doubt_groups", {
   id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), assignmentId: text("assignment_id"),
   title: text("title").notNull(), createdAt: createdAt(),
 });
+
+// One row per timetable slot per day, created when first needed. Notes are a document shared with the class.
+export const lessons = sqliteTable("lessons", {
+  id: id(), schoolId: schoolId(), classId: text("class_id").notNull(), slotId: text("slot_id").notNull(), date: text("date").notNull(),
+  teacherId: text("teacher_id").notNull(),
+  status: text("status", { enum: ["planned", "completed", "partial", "not_held"] }).notNull().default("planned"),
+  topic: text("topic"), notesDocumentId: text("notes_document_id"),
+  askedAt: integer("asked_at", { mode: "timestamp_ms" }), answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("lessons_slot_date").on(t.slotId, t.date), index("lessons_class_date").on(t.schoolId, t.classId, t.date)]);
 

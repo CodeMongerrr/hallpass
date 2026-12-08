@@ -255,6 +255,24 @@ export type DoubtTransitionReq = { event: DoubtEvent; scheduledFor?: string; les
 // POST /api/doubt-groups { title, assignmentId?, doubtIds } teacher of the class -> { id }
 export type DoubtGroupReq = { title: string; assignmentId?: string; doubtIds: string[] };
 
+// ---------- lessons and class notes ----------
+export type LessonStatus = "planned" | "completed" | "partial" | "not_held";
+export type Lesson = {
+  id: string; classId: string; slotId: string; date: string; teacherId: string; start: string; end: string; subject: string | null;
+  status: LessonStatus; topic: string | null; notesDocumentId: string | null; answeredAt: string | null;
+  scheduledDoubtIds: string[]; // doubts scheduled for this lesson, open to be closed when it is marked
+};
+// POST /api/lessons { slotId, date } teacher of the class -> Lesson   created on first call; the same row after.
+//   A new lesson takes the topic of the last partial or not-held lesson in that class and subject.
+export type OpenLessonReq = { slotId: string; date: string };
+// POST /api/lessons/:id/complete -> Lesson   resolvedDoubtIds must be doubts scheduled for this lesson.
+export type CompleteLessonReq = { status: Exclude<LessonStatus, "planned">; topic?: string; notesDocumentId?: string; resolvedDoubtIds?: string[] };
+// POST /api/lessons/:id/notes  multipart file (pdf, image, audio; max 20 MB) -> Lesson   stores the file and attaches it
+// GET  /api/lessons?classId=&from=&to= -> Lesson[]  staff of the class
+// GET  /api/classes/:id/notes -> ClassNote[]  students of the class, its teachers, coordinator and admins.
+//   Download a note with GET /api/files/:fileKey.
+export type ClassNote = { lessonId: string; date: string; subject: string | null; topic: string | null; documentId: string; fileKey: string; mime: string };
+
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =
   | { type: "work.changed"; workItemId: string; assignmentId: string; classId: string; state: WorkState }
