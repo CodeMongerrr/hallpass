@@ -273,6 +273,20 @@ api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
 api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));
 api.get("/tracker/:teacherId", async (c) => c.json(await c.var.repo.whereIs(param(c, "teacherId"), at(c))));
 
+// ---------- doubts ----------
+const doubtState = z.enum(["open", "acknowledged", "answered", "scheduled", "resolved"]);
+api.post("/doubts", async (c) => c.json(await c.var.repo.createDoubt(await body(c, z.object({
+  assignmentId: id.optional(), questionRef: z.string().trim().max(120).optional(), chapterRef: z.string().trim().max(120).optional(),
+  documentId: id.optional(), body: z.string().trim().min(1).max(4000),
+}))), 201));
+api.get("/doubts", async (c) => c.json(await c.var.repo.listDoubts(z.object({ classId: id.optional(), assignmentId: id.optional(), state: doubtState.optional(), groupId: id.optional() }).parse(c.req.query()))));
+api.get("/doubts/:id", async (c) => c.json(await c.var.repo.getDoubt(param(c, "id"))));
+api.post("/doubts/:id/messages", async (c) => c.json(await c.var.repo.replyDoubt(param(c, "id"), await body(c, z.object({ body: z.string().trim().min(1).max(4000), internal: z.boolean().optional() }))), 201));
+api.post("/doubts/:id/transition", async (c) => c.json(await c.var.repo.transitionDoubt(param(c, "id"), await body(c, z.object({
+  event: z.enum(["acknowledge", "schedule", "resolve", "reopen"]), scheduledFor: date.optional(), lessonId: id.optional(),
+})))));
+api.post("/doubt-groups", async (c) => c.json(await c.var.repo.groupDoubts(await body(c, z.object({ title: z.string().trim().min(1).max(120), assignmentId: id.optional(), doubtIds: z.array(id).min(1).max(100) }))), 201));
+
 // ---------- attendance ----------
 const attStatus = z.enum(["present", "absent", "late", "leave"]);
 const note = z.string().trim().max(300).optional();

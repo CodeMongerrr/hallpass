@@ -227,6 +227,34 @@ export type AttendanceSummary = {
 //   in a row (default 75%, 30 days, 3).
 export type AttendanceConcern = { subjectKind: "student" | "teacher"; subjectId: string; subjectName: string; classId: string | null; reasons: ("low_percent" | "absent_streak")[]; percent: number | null; streak: number };
 
+// ---------- doubts ----------
+export type DoubtState = "open" | "acknowledged" | "answered" | "scheduled" | "resolved";
+export type DoubtEvent = "acknowledge" | "schedule" | "resolve" | "reopen";
+export type DoubtMessage = { id: string; authorId: string; authorRole: Role | null; body: string; fileKey: string | null; internal: boolean; at: string };
+export type Doubt = {
+  id: string; classId: string; studentId: string; studentName: string;
+  studentUserId: string | null; // the student's user id, to match DoubtMessage.authorId; null if they have no account yet
+  assignmentId: string | null; assignmentTitle: string | null;
+  questionRef: string | null; chapterRef: string | null; documentId: string | null;
+  state: DoubtState; scheduledFor: string | null; scheduledLessonId: string | null; groupId: string | null;
+  createdAt: string; updatedAt: string; lastMessage: string | null; messageCount: number;
+};
+export type DoubtDetail = Doubt & { messages: DoubtMessage[] }; // students never receive internal messages
+
+// POST /api/doubts  student (self). With an assignment, their work item becomes blocked on this doubt. -> DoubtDetail
+export type CreateDoubtReq = { assignmentId?: string; questionRef?: string; chapterRef?: string; documentId?: string; body: string };
+// GET  /api/doubts?classId=&assignmentId=&state=&groupId= -> Doubt[]  (student: own; teacher: own classes; coordinator: grades; admin: school)
+// GET  /api/doubts/:id -> DoubtDetail
+// POST /api/doubts/:id/messages { body, internal? } -> DoubtDetail
+//   A teacher's reply (not internal) marks it answered; a student's reply on an answered doubt reopens it.
+export type DoubtReplyReq = { body: string; internal?: boolean };
+// POST /api/doubts/:id/transition -> DoubtDetail
+//   acknowledge, schedule (needs scheduledFor YYYY-MM-DD or lessonId) and resolve: teacher of the class.
+//   resolve and reopen: also the student who asked. Resolving unblocks the work item it blocked.
+export type DoubtTransitionReq = { event: DoubtEvent; scheduledFor?: string; lessonId?: string };
+// POST /api/doubt-groups { title, assignmentId?, doubtIds } teacher of the class -> { id }
+export type DoubtGroupReq = { title: string; assignmentId?: string; doubtIds: string[] };
+
 // ---------- live events pushed through SchoolLive (WebSocket /live) ----------
 export type LiveEvent =
   | { type: "work.changed"; workItemId: string; assignmentId: string; classId: string; state: WorkState }
@@ -234,4 +262,5 @@ export type LiveEvent =
   | { type: "submission.created"; workItemId: string; submissionId: string; classId: string }
   | { type: "tracker.checkin"; teacherId: string; roomId: string | null; status: CheckinStatus }
   | { type: "cover.changed"; coverRequestId: string; state: CoverRequest["state"] }
-  | { type: "roster.changed"; classId: string };
+  | { type: "roster.changed"; classId: string }
+  | { type: "doubt.changed"; doubtId: string; classId: string; studentId: string; state: DoubtState };
