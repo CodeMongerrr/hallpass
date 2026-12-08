@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO, mockWrite, useMutation } from "../lib/api";
 import { MISSING } from "../lib/remote";
@@ -19,7 +20,8 @@ const HEADING: Record<string, (n: string) => string> = {
   en: (n) => `This week for ${n}`, hi: (n) => `${n} का यह सप्ताह`, kn: (n) => `${n} ಅವರ ಈ ವಾರ`, ta: (n) => `${n} இந்த வாரம்`, mr: (n) => `${n} चा हा आठवडा`, bn: (n) => `${n}-এর এই সপ্তাহ`,
 };
 
-export function GuardianHome() {
+/** Home: one line per child. Children: each child in full. Updates: the weekly note and its settings. */
+export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "updates" }) {
   const s = useStore();
   const me = s.me!;
   // Real mode has no guardian profile endpoint yet: build one from /api/me with the default digest settings.
@@ -32,9 +34,28 @@ export function GuardianHome() {
   const edit = (patch: Partial<typeof draft>) => { setDraft({ ...draft, ...patch }); setSaved(false); };
   return (
     <>
-      <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />
-      {kids.length === 0 && <Empty title="No child linked yet">Enter the code from your child's school on the <a className="underline" href="/join">join page</a>, or send it to @hallpass_aibot in Telegram.</Empty>}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      {view === "home" && <PageHeader kicker="Only your own children are shown here" title={`Hello, ${g.name.split(" ")[0]}`} />}
+      {view === "children" && <PageHeader kicker="Only your own children are shown here" title="Children" />}
+      {view === "updates" && <PageHeader title="Updates" />}
+      {view !== "updates" && kids.length === 0 && <Empty title="No child linked yet">Enter the code from your child's school on the <a className="underline" href="/join">join page</a>, or send it to @hallpass_aibot in Telegram.</Empty>}
+      {view === "home" && kids.length > 0 && (
+        <ul className="space-y-3">
+          {kids.map((k) => {
+            const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
+            const late = items.filter(({ w, a }) => a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted").length;
+            const first = k.name.split(" ")[0];
+            return (
+              <li key={k.id}>
+                <Link to="/guardian/children" className={cx("block rounded-lg border-2 border-ink p-5 text-lg shadow-slip hover:brightness-95", late ? "bg-pen-soft" : "bg-go-soft")}>
+                  <strong>{first}</strong>: {late ? `${late} piece${late > 1 ? "s" : ""} of work past the due date. The teacher already knows.` : "on track, nothing overdue."}
+                </Link>
+              </li>
+            );
+          })}
+          <li><Link to="/guardian/updates" className="inline-flex min-h-11 items-center font-semibold underline">Weekly note and its settings</Link></li>
+        </ul>
+      )}
+      {view === "children" && <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {kids.map((k) => {
           const items = s.workItems.filter((w) => w.studentId === k.id).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! })).sort((x, y) => x.a.dueAt - y.a.dueAt);
           const late = items.filter(({ w, a }) => a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted");
@@ -62,9 +83,10 @@ export function GuardianHome() {
             </Card>
           );
         })}
-      </div>
+      </div>}
 
-      <h2 className="mt-10 mb-3 text-2xl font-black">Weekly note</h2>
+      {view === "updates" && <>
+      <h2 className="mb-3 text-2xl font-black">Weekly note</h2>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <form className="space-y-4 rounded-lg border-2 border-ink bg-white p-5 shadow-slip" onSubmit={async (e) => { e.preventDefault(); if (await m.run(g.id, draft)) setSaved(true); }}>
           <Field label="Language"><Select value={draft.locale} onChange={(e) => edit({ locale: e.target.value })}>{LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
@@ -96,6 +118,7 @@ export function GuardianHome() {
           </div>
         </div>
       </div>
+      </>}
     </>
   );
 }

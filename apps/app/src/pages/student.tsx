@@ -5,7 +5,7 @@ import { remote } from "../lib/remote";
 import { useMutation } from "../lib/api";
 
 import { ago } from "../lib/tracker";
-import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, LinkButton, NotYet, PageHeader, ProblemNotice, StatePill, Tag, Textarea, cx, fmtDue } from "../ui/kit";
 
 const SUBJECT_COLOR: Record<string, string> = { Maths: "bg-sky", Science: "bg-go", English: "bg-plum", Hindi: "bg-[#f08a4b]", Social: "bg-ink-2", Computer: "bg-bus" };
 const myWork = (s: State) => s.workItems.filter((w) => w.studentId === (s.me?.studentId ?? s.me?.userId ?? "s_0")).map((w) => ({ w, a: s.assignments.find((a) => a.id === w.assignmentId)! }));
@@ -60,7 +60,8 @@ function OnIt({ workId }: { workId: string }) {
   );
 }
 
-export function StudentHome() {
+/** Home: what is due soon. My learning: everything, with feedback. Same cards, two places (plan section 3). */
+export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
   const s = useStore();
   const items = myWork(s).sort((x, y) => x.a.dueAt - y.a.dueAt);
   const open = items.filter(({ w }) => w.state !== "completed" && w.state !== "submitted");
@@ -71,6 +72,7 @@ export function StudentHome() {
 
   return (
     <>
+      {view === "learning" ? <PageHeader title="My learning" /> : <>
       <PageHeader kicker={s.classes.find((c) => c.id === s.students.find((x) => x.id === s.me?.studentId)?.classId)?.name} title={`Hi ${first}`} />
       <Card className={cx("mb-6 p-5", overdue.length ? "bg-pen-soft" : "bg-bus-soft")} as="div">
         <p className="text-lg font-semibold">
@@ -79,10 +81,12 @@ export function StudentHome() {
       </Card>
       <h2 className="mb-2 text-xl font-black">This week</h2>
       <WeekStrip items={items} />
-      <h2 className="mt-8 mb-3 text-xl font-black">My work</h2>
+      </>}
+      <h2 className={cx("mb-3 text-xl font-black", view === "home" && "mt-8")}>{view === "home" ? "Due soon" : "Assignments"}</h2>
       {items.length === 0 && <Empty title="Nothing assigned yet">When a teacher sets work for your class it shows up here and in Telegram.</Empty>}
+      {view === "home" && items.length > 0 && open.length === 0 && <Empty title="Nothing due right now" />}
       <ul className="grid gap-3 md:grid-cols-2">
-        {items.map(({ w, a }) => {
+        {(view === "home" ? open.slice(0, 3) : items).map(({ w, a }) => {
           const late = a.dueAt < Date.now() && w.state !== "completed" && w.state !== "submitted";
           const lastFb = fb.find(({ sub }) => sub.workItemId === w.id)?.f;
           return (
@@ -106,6 +110,8 @@ export function StudentHome() {
           );
         })}
       </ul>
+      {view === "home" && open.length > 3 && <p className="mt-4"><Link to="/student/learning" className="inline-flex min-h-11 items-center font-semibold underline">All {open.length} things to do</Link></p>}
+      {view === "learning" && <>
       <h2 className="mt-8 mb-3 text-xl font-black">Feedback</h2>
       {fb.length === 0 ? <Empty title="No feedback yet" /> : (
         <ol className="space-y-2">
@@ -115,6 +121,7 @@ export function StudentHome() {
           })}
         </ol>
       )}
+      </>}
     </>
   );
 }
@@ -174,6 +181,17 @@ export function StudentSubmit() {
           </form>
         </Card>
       </div>
+    </>
+  );
+}
+
+/** Doubts get their own record and screen with the doubts API; until then, "I'm stuck" on an assignment reaches the teacher. */
+export function StudentDoubts() {
+  return (
+    <>
+      <PageHeader title="Doubts" />
+      <NotYet what="Asking and following doubts" needs="the doubts API (GET/POST /api/doubts)" />
+      <p className="mt-4">For now, open an assignment in <Link to="/student/learning" className="font-semibold underline">My learning</Link> and tap "I'm stuck". Your teacher sees exactly what you write.</p>
     </>
   );
 }
