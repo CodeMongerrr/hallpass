@@ -221,7 +221,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "attendance.teacher.leave", "cover.cancel", "lesson.open",
   "document.upload", "document.extract", "me.locale", "translations.read",
   "brief.create", "brief.read", "brief.update", "brief.approve", "brief.reject",
-  "assignment.announced", "group.save", "reminder.run",
+  "assignment.announced", "group.save", "reminder.run", "policy.published",
   "invite.revoke", "invite.accept", "student.move", "class.remove_teacher", "coordinator.grades", "user.role",
 ]);
 const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
