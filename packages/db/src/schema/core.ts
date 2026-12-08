@@ -30,6 +30,8 @@ export const users = sqliteTable("users", {
   email: text("email"),
   phone: text("phone"),
   locale: text("locale").notNull().default("en"), // parent digests in their language
+  locationOptIn: integer("location_opt_in", { mode: "boolean" }).notNull().default(false), // teachers: share live location
+  locationNoticeAt: integer("location_notice_at", { mode: "timestamp_ms" }), // when they were told sharing is off (once)
   createdAt: createdAt(),
 }, (t) => [index("users_school_role").on(t.schoolId, t.role)]);
 
@@ -105,6 +107,8 @@ export const documents = sqliteTable("documents", {
 export const policies = sqliteTable("policies", {
   id: id(), schoolId: schoolId(), version: integer("version").notNull(),
   quietStart: text("quiet_start").notNull().default("21:00"), quietEnd: text("quiet_end").notNull().default("07:00"),
+  // Teacher tracking runs only inside duty hours (school time); outside them positions are not served.
+  dutyStart: text("duty_start").notNull().default("07:30"), dutyEnd: text("duty_end").notNull().default("15:30"),
   ladder: text("ladder", { mode: "json" }).notNull(), // escalation steps, see blueprint
   channels: text("channels", { mode: "json" }).notNull(),
   approvals: text("approvals", { mode: "json" }).notNull(),

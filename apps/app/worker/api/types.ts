@@ -31,8 +31,8 @@ export type RedeemRes = { userId: string; role: Role };
 
 // GET /api/me
 export type Me = {
-  user: { id: string; name: string; email: string | null; role: Role; locale: string };
-  school: { id: string; name: string; timezone: string };
+  user: { id: string; name: string; email: string | null; role: Role; locale: string; locationOptIn: boolean };
+  school: { id: string; name: string; timezone: string; dutyStart: string; dutyEnd: string }; // "HH:MM", school time
   classIds: string[]; // teacher: classes taught
   studentId?: string; // student
   childIds: string[]; // guardian: opted-in children
@@ -156,6 +156,12 @@ export type CheckinStatus = "in_room" | "free" | "on_duty" | "off_campus" | "on_
 // POST /api/checkins  teacher, self only. Expires after 90 min, then the timetable takes over.
 export type CheckinReq = { roomId?: string; status: CheckinStatus };
 
+// GET /api/checkins?teacherId=&from=ISO&to=ISO -> CheckinRecord[]  (default: last 7 days, newest first, max 500)
+// A teacher may read only their own; an admin may read anyone's (each read is audited); others get 403.
+export type CheckinRecord = { id: string; roomId: string | null; status: CheckinStatus; source: string; at: string; expiresAt: string };
+// PATCH /api/me/location { optIn } -> 204   (teachers: allow Telegram live location check-ins; off by default)
+export type LocationOptInReq = { optIn: boolean };
+
 export type Whereabouts = {
   teacherId: string; name: string;
   status: TeacherStatus; roomId: string | null; buildingId: string | null;
@@ -165,7 +171,9 @@ export type Whereabouts = {
   subject: string | null; classId: string | null;
 };
 // GET /api/tracker?at=ISO -> Whereabouts[]   (staff only; students and guardians are denied)
-// GET /api/tracker/:teacherId?at=ISO -> Whereabouts
+//   Outside duty hours (policy duty_start..duty_end, default 07:30-15:30, as in Me.school) no position is served:
+//   /api/tracker and /api/tracker/free return [], and /api/tracker/:teacherId returns null.
+// GET /api/tracker/:teacherId?at=ISO -> Whereabouts | null
 // GET /api/tracker/free?at=ISO -> Whereabouts[]  (status free or unknown-but-no-class)
 
 // ---------- cover ----------

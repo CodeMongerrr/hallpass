@@ -1,22 +1,25 @@
 /// <reference types="node" />
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { loadSeed, testDb } from "./test-db";
 import { api } from "./index";
 import type { AssignmentSummary, GuardianChild, Me, Whereabouts } from "./types";
 
 // The real Hono API over the seeded D1: Better Auth sign-in, cookie session, scoped endpoints.
+// Every test gets its own freshly seeded database, so no test depends on another's writes or on order.
+// Each one starts Miniflare and signs in with scrypt, about a second apiece, hence the generous timeouts.
+const SLOW = { timeout: 20_000 };
 let env: Awaited<ReturnType<typeof testDb>>;
 let bindings: Record<string, unknown>;
-beforeAll(async () => {
+beforeEach(async () => {
   env = await testDb();
   await loadSeed(env.d1);
   bindings = {
     DB: env.d1, FILES: env.files, APP_URL: "http://localhost:5173", BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-1234",
     SCHOOL_LIVE: { idFromName: () => "x", get: () => ({ broadcast: async () => {} }) },
   };
-});
-afterAll(async () => { await env.mf.dispose(); });
+}, 30_000);
+afterEach(async () => { await env.mf.dispose(); }, 30_000);
 
 const app = new Hono().route("/api", api); // mounted as worker/index.ts mounts it
 const call = (path: string, init: RequestInit = {}) => app.request(`/api${path}`, init, bindings);
@@ -26,7 +29,7 @@ async function signIn(email: string) {
   return r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 }
 
-describe("HTTP API on the seed", () => {
+describe("HTTP API on the seed", SLOW, () => {
   it("refuses without a session, as problem+json", async () => {
     const r = await call("/me");
     expect(r.status).toBe(401);
@@ -37,7 +40,7 @@ describe("HTTP API on the seed", () => {
   it("signs a seeded teacher in and serves their scoped data", async () => {
     const cookie = await signIn("rao@hallpass.test");
     const me = (await (await call("/me", { headers: { cookie } })).json()) as Me;
-    expect(me).toMatchObject({ user: { role: "teacher" }, school: { name: "Hallpass Demo School" } });
+    expect(me).toMatchObject({ user: { role: "teacher", locationOptIn: false }, school: { name: "Hallpass Demo School", timezone: "Asia/Kolkata", dutyStart: "07:30", dutyEnd: "15:30" } });
     expect(me.classIds).toEqual(["cls_7b"]);
     const t = (await (await call("/tracker?at=2026-12-07T09:20:00%2B05:30", { headers: { cookie } })).json()) as Whereabouts[];
     expect(t.find((w) => w.teacherId === "usr_rao")).toMatchObject({ status: "in_class", roomId: "rm_7b", source: "timetable" });
@@ -73,7 +76,7 @@ describe("HTTP API on the seed", () => {
   });
 });
 
-describe("Idempotency-Key", () => {
+describe("Idempotency-Key", SLOW, () => {
   const json = (cookie: string, key: string, body: unknown) => {
     const text = JSON.stringify(body);
     return { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text };
@@ -158,7 +161,7 @@ describe("Idempotency-Key", () => {
   });
 });
 
-describe("guardian and assignment views", () => {
+describe("guardian and assignment views", SLOW, () => {
   it("gives a guardian the plain projection only", async () => {
     const cookie = await signIn("sunita@hallpass.test");
     const w = (await (await call("/work/wi_riya_dec", { headers: { cookie } })).json()) as Record<string, unknown>;

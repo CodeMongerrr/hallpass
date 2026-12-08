@@ -59,17 +59,28 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
   },
   teacher_checkin: async (r, ctx, ir) => {
     const ref = ir.entities.roomRef;
-    if (!ref && ctx.envelope.location) { await r.checkin({ status: "on_duty" }, "telegram_location"); return ctx.reply("Checked in on campus."); }
+    if (!ref && ctx.envelope.location) {
+      const res = await r.checkin({ status: "on_duty" }, "telegram_location");
+      if (!("ignored" in res)) return ctx.reply("Checked in on campus.");
+      if (res.ignored === "outside_duty_hours") return ctx.reply("Tracking is off outside duty hours, so I didn't record that.");
+      // Told once; later location shares are dropped quietly.
+      if (res.firstTime) {
+        await ctx.reply("I didn't use your location: location sharing is off for you. Turn it on in Hallpass on the web, or check in by room with /here Lab 2.", { dm: true })
+          .catch(async (err) => { await r.resetLocationNotice(); throw err; });
+      }
+      return;
+    }
     const room = ref ? (await r.listRooms()).find((x) => normName(x.name) === normName(ref)) : undefined;
     if (!room) return ctx.reply(ref ? `I don't know a room called "${ref}".` : "Which room? e.g. /here Lab 2");
-    await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");
-    await ctx.reply(`Checked in at ${room.name}.`);
+    const res = await r.checkin({ roomId: room.id, status: "in_room" }, "telegram_text");
+    await ctx.reply("ignored" in res ? "Tracking is off outside duty hours, so I didn't record that." : `Checked in at ${room.name}.`);
   },
   where_is_teacher: async (r, ctx, ir) => {
     const ref = ir.entities.teacherRef;
     const t = ref ? (await r.listTeachers()).filter((x) => normName(x.name).includes(normName(ref.replace(/^(mr|mrs|ms|dr|sir|madam)\.?\s+/i, "")))) : [];
     if (t.length !== 1) return ctx.reply(t.length ? "More than one teacher matches; use their full name." : "Which teacher?");
     const w = await r.whereIs(t[0]!.id, new Date());
+    if (!w) return ctx.reply("Teachers aren't tracked outside duty hours.");
     const rooms = await r.listRooms();
     const room = w.roomId ? rooms.find((x) => x.id === w.roomId)?.name : null;
     const src = w.source === "checkin" ? `checked in ${w.ageMinutes} min ago` : w.source === "timetable" ? "per timetable" : w.source === "leave" ? "leave reported" : "no check-in or timetable entry";

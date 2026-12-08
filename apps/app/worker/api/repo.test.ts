@@ -7,8 +7,8 @@ import { claimIdempotency, finishIdempotency, loadActor, purgeIdempotency, redee
 
 let env: Awaited<ReturnType<typeof testDb>>;
 let db: DB;
-beforeAll(async () => { env = await testDb(); db = env.db; await fixture(db); });
-afterAll(async () => { await env.mf.dispose(); });
+beforeAll(async () => { env = await testDb(); db = env.db; await fixture(db); }, 30_000); // Miniflare start-up is slow under load
+afterAll(async () => { await env.mf.dispose(); }, 30_000);
 
 const due = "2026-12-10T10:00:00+05:30";
 const denials = async () => db.select().from(t.auditEvents).where(eq(t.auditEvents.outcome, "denied"));

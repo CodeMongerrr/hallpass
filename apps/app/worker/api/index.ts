@@ -250,6 +250,13 @@ api.post("/timetable/import", async (c) => {
   if (bytes(csv) > 512 * 1024) throw new ValidationError("too_large");
   return c.json(await c.var.repo.importTimetable(csv, c.req.query("replace") === "true"));
 });
+api.get("/checkins", async (c) => {
+  const to = c.req.query("to") ? new Date(c.req.query("to")!) : new Date();
+  const from = c.req.query("from") ? new Date(c.req.query("from")!) : new Date(to.getTime() - 7 * 86_400_000);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) throw new ValidationError("from and to must be ISO");
+  return c.json(await c.var.repo.checkinHistory(id.parse(c.req.query("teacherId") ?? c.get("actor").userId), from, to));
+});
+api.patch("/me/location", async (c) => { await c.var.repo.setLocationOptIn((await body(c, z.object({ optIn: z.boolean() }))).optIn); return c.body(null, 204); });
 api.post("/checkins", async (c) => c.json(await c.var.repo.checkin(await body(c, z.object({ roomId: id.optional(), status: z.enum(["in_room", "free", "on_duty", "off_campus", "on_leave"]) }))), 201));
 api.get("/tracker", async (c) => c.json(await c.var.repo.whereabouts(at(c))));
 api.get("/tracker/free", async (c) => c.json(await c.var.repo.freeNow(at(c))));

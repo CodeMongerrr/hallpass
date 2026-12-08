@@ -16,8 +16,8 @@ beforeAll(async () => {
   await loadSeed(env.d1);
   // A real tester, linked as the 7-B teacher.
   await db.insert(t.channelIdentities).values({ channel: "telegram", channelUserId: "tg_tester", userId: "usr_rao", schoolId: "sch_demo" });
-});
-afterAll(async () => { await env.mf.dispose(); });
+}, 30_000); // Miniflare start-up is slow under load
+afterAll(async () => { await env.mf.dispose(); }, 30_000);
 const envRef = () => env;
 
 const identity = () => db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.channel, "telegram"), eq(t.channelIdentities.channelUserId, "tg_tester")) });
