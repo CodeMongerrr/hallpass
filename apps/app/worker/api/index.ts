@@ -259,6 +259,19 @@ api.post("/classes/:id/roster/review", async (c) => {
   })).min(1).max(500) }));
   return c.json(await c.var.repo.rosterReview(param(c, "id"), rows));
 });
+const rosterSource = z.object({ table: z.string().max(120), row: z.number().int().min(1).max(100_000), unclear: z.boolean().optional() });
+api.post("/roster/review", async (c) => {
+  const field = z.string().trim().max(240);
+  const { rows } = await body(c, z.object({ rows: z.array(z.object({
+    name: field, className: field.optional(), guardianName: field.optional(), guardianPhone: field.optional(), source: rosterSource.optional(),
+  })).min(1).max(2000) }));
+  return c.json(await c.var.repo.rosterSchoolReview(rows));
+});
+api.post("/roster/commit", async (c) => {
+  const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
+  const r = await body(c, z.object({ classes: z.array(z.object({ classId: id, rows: z.array(rosterRow.extend({ decision })).max(500) })).min(1).max(40) }));
+  return c.json(await c.var.repo.rosterSchoolCommit(r));
+});
 api.post("/classes/:id/roster/commit", async (c) => {
   const decision = z.union([z.literal("new"), z.literal("skip"), z.object({ mergeInto: id })]);
   const r = await body(c, z.object({ rows: z.array(rosterRow.extend({ decision })).max(500) }));
