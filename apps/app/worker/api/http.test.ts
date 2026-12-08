@@ -623,3 +623,30 @@ describe("audience preview chat count", { timeout: 45_000 }, () => {
     expect(roster.filter((s) => s.linked).map((s) => s.id)).toEqual(["stu_riya"]);
   });
 });
+
+describe("teaching drafts over HTTP (#81)", SLOW, () => {
+  it("drafts from the insight the teacher saw, says who a reply would reach, audits it, and refuses a refreshed one", async () => {
+    const cookie = await signIn("rao@hallpass.test");
+    const ev = (await (await call("/assignments/asg_fractions/evidence", { headers: { cookie } })).json()) as { evidenceHash: string; items: { id: string; studentId: string }[] };
+    const item = ev.items.find((i) => i.id === "wi_aarav_fr")!;
+    const payload = { summary: "One student is stuck on Q3.", groups: [{ issue: "Finding a common denominator.", questionRef: "Q3", basis: "confirmed", students: [{ id: item.studentId, name: "Aarav" }], evidenceIds: [item.id] }] };
+    await env.d1.prepare("INSERT INTO assignment_insights (assignment_id, school_id, evidence_hash, evidence_count, payload, model, prompt_version, generated_at) VALUES (?, 'sch_demo', ?, ?, ?, 'test', 'insight-v1', ?)")
+      .bind("asg_fractions", ev.evidenceHash, ev.items.length, JSON.stringify(payload), Date.now()).run();
+    const post = (body: unknown, key: string) => {
+      const text = JSON.stringify(body);
+      return call("/assignments/asg_fractions/insight/draft", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key, "content-length": String(text.length) }, body: text });
+    };
+    const reply = await post({ group: 0, kind: "reply", evidenceHash: ev.evidenceHash }, "draft-key-0001");
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toMatchObject({ kind: "reply", audience: "group_students", recipients: [{ id: item.studentId }], stale: false });
+    const recap = (await (await post({ group: 0, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0002")).json()) as { recipients: unknown[]; source: string };
+    expect(recap.recipients).toEqual([]);
+    expect((await post({ group: 0, kind: "letter", evidenceHash: ev.evidenceHash }, "draft-key-0003")).status).toBe(400);
+    expect((await post({ group: 3, kind: "recap", evidenceHash: ev.evidenceHash }, "draft-key-0004")).status).toBe(404);
+    const old = await post({ group: 0, kind: "recap", evidenceHash: "an-older-summary" }, "draft-key-0005");
+    expect(old.status).toBe(409);
+    expect(old.headers.get("content-type")).toContain("application/problem+json");
+    const audited = await env.d1.prepare("SELECT count(*) AS n FROM audit_events WHERE action = 'insight.draft' AND resource_id = 'asg_fractions'").first<{ n: number }>();
+    expect(audited!.n).toBe(2);
+  });
+});

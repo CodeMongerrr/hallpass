@@ -1626,12 +1626,14 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
 
     // #81: what a teaching draft is made from: one group of the stored insight, with only the records still behind it
     // (a removed doubt or one this teacher can no longer see is never used). Drafts are text for the teacher; nothing is sent.
-    async teachingDraftInput(id: string, group: number): Promise<{ input: Omit<TeachingInput, "kind">; stale: boolean }> {
+    // seen: the insight version (evidenceHash) the teacher was looking at; group is a position in that version's list.
+    async teachingDraftInput(id: string, group: number, seen: string): Promise<{ input: Omit<TeachingInput, "kind">; stale: boolean }> {
       const a = await getAssignment(id, "insight.view");
       await guard("insight.view", { classId: a.classId }, ["assignment", id]);
       const row = await db.query.assignmentInsights.findFirst({ where: and(eq(t.assignmentInsights.schoolId, S), eq(t.assignmentInsights.assignmentId, id)) });
       const g = (row?.payload as { groups?: InsightGroup[] } | undefined)?.groups?.[group];
       if (!row || !g) throw new NotFoundError("insight group");
+      if (row.evidenceHash !== seen) throw new ConflictError("the summary was refreshed; reload to see the current groups");
       const current = await evidenceFor(a);
       const roster = await db.select({ id: t.students.id, name: t.students.name }).from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, a.classId)));
       const evidence = insightInputFromEvidence({ assignmentId: a.id, schoolId: S, assignmentTitle: a.title, students: roster, items: current.items }).evidence;

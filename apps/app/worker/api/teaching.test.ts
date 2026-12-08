@@ -14,11 +14,13 @@ let d1: string, d2: string;
 const s2 = { ...actors.student, userId: "u2", studentId: "s2" };
 const group = (evidenceIds: string[]) => ({ issue: "Finding a common denominator in Q3.", questionRef: "Q3", basis: "confirmed",
   students: [{ id: "s1", name: "Riya Sharma" }, { id: "s2", name: "Aarav Shah" }], evidenceIds });
+let hash = "";
 const store = async (groups: unknown[]) => {
   const ev = await as(db, actors.teacher).assignmentEvidence(asgId);
   await db.delete(t.assignmentInsights).where(eq(t.assignmentInsights.assignmentId, asgId));
   await db.insert(t.assignmentInsights).values({ assignmentId: asgId, schoolId: "A", evidenceHash: ev.evidenceHash, evidenceCount: ev.items.length,
     payload: { summary: "Two students are stuck on Q3.", groups }, model: "test", promptVersion: "insight-v1", generatedAt: new Date() });
+  hash = ev.evidenceHash;
 };
 
 beforeAll(async () => {
@@ -37,7 +39,7 @@ afterAll(async () => { await env.mf.dispose(); }, 30_000);
 describe("teaching drafts from an insight (#81)", () => {
   it("uses only the records still behind the group, and the students who have one", async () => {
     await store([group([d1, d2, "gone-record"])]);
-    const { input, stale } = await as(db, actors.teacher).teachingDraftInput(asgId, 0);
+    const { input, stale } = await as(db, actors.teacher).teachingDraftInput(asgId, 0, hash);
     expect(stale).toBe(false);
     expect(input.group.evidenceIds).toEqual([d1, d2]);
     expect(input.evidence.map((e) => e.id).sort()).toEqual([d1, d2].sort());
@@ -50,20 +52,21 @@ describe("teaching drafts from an insight (#81)", () => {
   });
 
   it("is for the people who may see the insight, and records who drafted what", async () => {
-    await expect(as(db, actors.teacher8a).teachingDraftInput(asgId, 0)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(as(db, actors.student).teachingDraftInput(asgId, 0)).rejects.toBeInstanceOf(ForbiddenError);
-    expect((await as(db, actors.coord7).teachingDraftInput(asgId, 0)).input.group.evidenceIds).toHaveLength(2);
+    await expect(as(db, actors.teacher8a).teachingDraftInput(asgId, 0, hash)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(as(db, actors.student).teachingDraftInput(asgId, 0, hash)).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await as(db, actors.coord7).teachingDraftInput(asgId, 0, hash)).input.group.evidenceIds).toHaveLength(2);
     await as(db, actors.teacher).recordTeachingDraft(asgId, { kind: "reply", group: 0, source: "model", uncertain: false });
     const row = await db.query.auditEvents.findFirst({ where: eq(t.auditEvents.action, "insight.draft") });
     expect(row).toMatchObject({ resourceId: asgId, outcome: "ok", detail: { kind: "reply", group: 0, source: "model", uncertain: false } });
   });
 
   it("refuses a group that isn't there or whose records are all gone, and says when the evidence moved on", async () => {
-    await expect(as(db, actors.teacher).teachingDraftInput(asgId, 3)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(as(db, actors.teacher).teachingDraftInput(asgId, 3, hash)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(as(db, actors.teacher).teachingDraftInput(asgId, 0, "an-older-summary")).rejects.toThrow(/summary was refreshed/); // group 0 may be another group now
     await store([group(["gone-1", "gone-2"])]);
-    await expect(as(db, actors.teacher).teachingDraftInput(asgId, 0)).rejects.toBeInstanceOf(ConflictError);
+    await expect(as(db, actors.teacher).teachingDraftInput(asgId, 0, hash)).rejects.toBeInstanceOf(ConflictError);
     await store([group([d1, d2])]);
     await as(db, actors.student).replyDoubt(d1, { body: "still stuck" });
-    expect((await as(db, actors.teacher).teachingDraftInput(asgId, 0)).stale).toBe(true);
+    expect((await as(db, actors.teacher).teachingDraftInput(asgId, 0, hash)).stale).toBe(true);
   });
 });

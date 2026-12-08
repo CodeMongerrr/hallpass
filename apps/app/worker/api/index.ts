@@ -391,10 +391,11 @@ api.get("/assignments/:id/evidence", async (c) => c.json(await c.var.repo.assign
 api.get("/assignments/:id/insight", async (c) => c.json(await c.var.repo.assignmentInsight(param(c, "id"))));
 // #81: Plan a recap, Draft a reply, Suggest practice. A draft for the teacher to edit; the model can't send anything.
 api.post("/assignments/:id/insight/draft", async (c) => {
-  await limit(c, "teaching_draft"); // each draft may run the model
+  // per teacher, not per IP: a school's staff often share one address
+  if (await rateLimited(c.env, `teaching_draft:${c.get("actor").userId}`)) throw new RateLimited("rate_limited", 60);
   const assignmentId = param(c, "id");
-  const r = await body(c, z.object({ group: z.number().int().min(0).max(20), kind: z.enum(["recap", "reply", "practice"]) }));
-  const { input, stale } = await c.var.repo.teachingDraftInput(assignmentId, r.group);
+  const r = await body(c, z.object({ group: z.number().int().min(0).max(20), kind: z.enum(["recap", "reply", "practice"]), evidenceHash: z.string().min(1).max(128) }));
+  const { input, stale } = await c.var.repo.teachingDraftInput(assignmentId, r.group, r.evidenceHash);
   const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
   const d = await createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) }).draftTeachingAction({ ...input, kind: r.kind }, meta);
   await c.var.repo.recordTeachingDraft(assignmentId, { kind: r.kind, group: r.group, source: d.source, uncertain: d.uncertain });

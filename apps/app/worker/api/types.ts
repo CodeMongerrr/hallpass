@@ -364,7 +364,7 @@ export type AssignmentInsight = {
   students: Record<string, string>; // id -> name for the class, so the panel can name students the payload refers to by id
 };
 
-// POST /api/assignments/:id/insight/draft { group, kind } -> TeachingDraftRes   insight.view. A draft only: nothing is
+// POST /api/assignments/:id/insight/draft { group, kind, evidenceHash } -> TeachingDraftRes  (409 when the insight was refreshed)   insight.view. A draft only: nothing is
 //   sent or published. group is the index in the insight's groups; reply drafts are written to that group of students.
 export type TeachingDraftKind = "recap" | "reply" | "practice";
 export type TeachingDraftRes = {

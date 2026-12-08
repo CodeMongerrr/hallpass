@@ -1,7 +1,7 @@
 // Classroom understanding (plan decision 5): what the class finds hard on one assignment, in groups of named
 // students, each backed by records the teacher can open. Inferred groups say so; they are a guess, not a fact.
 // Real mode reads GET /api/assignments/:id/insight and /evidence (be/insights-api); demo builds both from the store.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore, type State } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, useMutation } from "../lib/api";
 import { ago } from "../lib/tracker";
@@ -58,6 +58,9 @@ export function UnderstandingPanel({ assignmentId }: { assignmentId: string }) {
   const { insight, evidence, error, loaded } = useInsight(assignmentId);
   const [open, setOpen] = useState<InsightGroup | null>(null);
   const [draft, setDraft] = useState<{ group: number; kind: TeachingDraftKind; g: InsightGroup } | null>(null);
+  // drafts survive switching kind or closing the drawer, so an edit isn't lost and the model isn't asked again
+  const drafts = useRef(new Map<string, Drafted>());
+  useEffect(() => { drafts.current.clear(); }, [assignmentId, insight?.evidenceHash]);
   if (error) return <div className="mb-6"><ProblemNotice compact problem={error} /></div>;
   if (!loaded || !insight) return null; // too little evidence yet; nothing to say is better than a guess
   const payload = asPayload(insight.payload);
@@ -94,7 +97,7 @@ export function UnderstandingPanel({ assignmentId }: { assignmentId: string }) {
       )}
       <p className="mt-3 text-xs text-ink-2">Written by the model from doubts, stuck reports and feedback. It sees students only as numbers; names are added afterwards. Inferred groups are a guess from activity, not something a student said.</p>
       <Drawer open={!!draft} onClose={() => setDraft(null)} title={draft ? ACTION[draft.kind].title : ""}>
-        {draft && <TeachingDraft key={`${draft.group}:${draft.kind}`} assignmentId={assignmentId} group={draft.group} kind={draft.kind} g={draft.g} onKind={(kind) => setDraft({ ...draft, kind })} onClose={() => setDraft(null)} />}
+        {draft && insight && <TeachingDraft key={`${draft.group}:${draft.kind}`} cache={drafts.current} evidenceHash={insight.evidenceHash} assignmentId={assignmentId} group={draft.group} kind={draft.kind} g={draft.g} onKind={(kind) => setDraft({ ...draft, kind })} onClose={() => setDraft(null)} />}
       </Drawer>
       <Drawer open={!!open} onClose={() => setOpen(null)} title={open?.issue ?? ""}>
         {open && (
@@ -123,18 +126,21 @@ const demoDraft = (kind: TeachingDraftKind, g: InsightGroup): TeachingDraftRes =
     : { text: kind === "recap" ? `Recap ${g.questionRef ? `${g.questionRef}: ` : ""}${sentence(g.issue)} Work one example on the board, then ask the class one quick question to check.` : `Some of you asked about ${g.questionRef ? `${g.questionRef}: ` : ""}${sentence(g.issue)} We'll go over it in the next lesson; ask again here if it's still unclear.` }),
 });
 
-function TeachingDraft({ assignmentId, group, kind, g, onKind, onClose }: { assignmentId: string; group: number; kind: TeachingDraftKind; g: InsightGroup; onKind: (k: TeachingDraftKind) => void; onClose: () => void }) {
-  const [res, setRes] = useState<TeachingDraftRes | null>(null);
-  const [text, setText] = useState("");
-  const [copied, setCopied] = useState(false);
+type Drafted = { res: TeachingDraftRes; text: string };
+function TeachingDraft({ assignmentId, evidenceHash, group, kind, g, cache, onKind, onClose }: { assignmentId: string; evidenceHash: string; group: number; kind: TeachingDraftKind; g: InsightGroup; cache: Map<string, Drafted>; onKind: (k: TeachingDraftKind) => void; onClose: () => void }) {
+  const ck = `${group}:${kind}`;
+  const hit = cache.get(ck);
+  const [res, setRes] = useState<TeachingDraftRes | null>(hit?.res ?? null);
+  const [text, setText] = useState(hit?.text ?? "");
+  const [copied, setCopied] = useState("");
   const m = useMutation(async (key: string) => {
     const r = DEMO ? await mockRequest(() => demoDraft(kind, g), 500)
-      : await api<TeachingDraftRes>(`/api/assignments/${encodeURIComponent(assignmentId)}/insight/draft`, { method: "POST", idemKey: key, body: { group, kind } });
-    setRes(r);
-    setText(r.text ?? (r.questions ?? []).map((q, i) => `${i + 1}. ${q.prompt}\n   Answer: ${q.answer}`).join("\n"));
+      : await api<TeachingDraftRes>(`/api/assignments/${encodeURIComponent(assignmentId)}/insight/draft`, { method: "POST", idemKey: key, body: { group, kind, evidenceHash } });
+    const t = r.text ?? (r.questions ?? []).map((q, i) => `${i + 1}. ${q.prompt}\n   Answer: ${q.answer}`).join("\n");
+    setRes(r); setText(t); cache.set(ck, { res: r, text: t });
   });
-  useEffect(() => { void m.run(); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once per kind; the parent keys this
-  const copy = async () => { try { await navigator.clipboard.writeText(text); setCopied(true); } catch { setCopied(false); } };
+  useEffect(() => { if (!hit) void m.run(); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once per group and kind; the parent keys this
+  const copy = async () => { try { await navigator.clipboard.writeText(text); setCopied("Copied"); } catch { setCopied("Couldn't copy. Select the text and copy it."); } };
   return (
     <div className="space-y-4">
       <p className="text-sm">{ACTION[kind].who}</p>
@@ -147,12 +153,13 @@ function TeachingDraft({ assignmentId, group, kind, g, onKind, onClose }: { assi
           {res.source === "none" ? <p className="text-ink-2">No practice questions right now: they need the model, and it isn't available. Try again later, or write your own.</p> : (
             <>
               {res.source === "template" && <p className="text-sm text-ink-2">A plain starting point: the model's draft didn't pass the checks (or it's unavailable).</p>}
-              <Field label="Draft (edit before you use it)"><Textarea rows={kind === "practice" ? 9 : 6} value={text} onChange={(e) => { setText(e.target.value); setCopied(false); }} /></Field>
+              <Field label="Draft (edit before you use it)"><Textarea rows={kind === "practice" ? 9 : 6} value={text} onChange={(e) => { setText(e.target.value); if (res) cache.set(ck, { res, text: e.target.value }); setCopied(""); }} /></Field>
               {res.audience === "group_students" && <p className="text-sm"><span className="text-ink-2">Would go to {res.recipients.length} student{res.recipients.length === 1 ? "" : "s"}:</span> {res.recipients.map((r) => r.name).join(", ") || "no one with a record yet"}. Nothing is sent from here.</p>}
               <div className="flex flex-wrap gap-2">
-                <Button tone="bus" type="button" onClick={() => void copy()}>{copied ? "Copied" : "Copy the draft"}</Button>
-                <Button type="button" onClick={onClose}>Dismiss</Button>
+                <Button tone="bus" type="button" onClick={() => void copy()}>{copied === "Copied" ? "Copied" : "Copy the draft"}</Button>
+                <Button type="button" onClick={() => { cache.delete(ck); onClose(); }}>Dismiss</Button>
               </div>
+              {copied && copied !== "Copied" && <p role="status" className="text-sm text-pen">{copied}</p>}
             </>
           )}
           <p className="text-sm">Something else: {(Object.keys(ACTION) as TeachingDraftKind[]).filter((k) => k !== kind).map((k, i) => (
