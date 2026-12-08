@@ -133,7 +133,9 @@ export default {
   },
   async scheduled(ctrl: ScheduledController, env: Env, ctx: ExecutionContext) {
     const now = ctrl.scheduledTime;
-    const jobs = ctrl.cron === "* * * * *" ? [reconcile(env, now)] : [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env)];
+    // One per-minute trigger runs everything: the Workers Free plan allows 5 crons per account, shared by all Workers.
+    const quarter = new Date(now).getUTCMinutes() % 15 === 0;
+    const jobs = [reconcile(env, now), ...(quarter ? [reminderSweep(env, now), morningBriefing(env, now), expireCheckins(env, now), syncAllGuilds(env)] : [])];
     ctx.waitUntil(Promise.allSettled(jobs).then((r) => {
       for (const x of r) if (x.status === "rejected") console.error(JSON.stringify({ at: "cron", error: String(x.reason).slice(0, 200) }));
     }));

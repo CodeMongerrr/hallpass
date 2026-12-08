@@ -31,6 +31,53 @@
   "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs" }],
   // Per-key limits for sign-in, registration and /ops (Workers Rate Limiting).
   "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }],
-  // Every minute: reconciler (re-enqueue rows a queue lost). Every 15: reminder sweep, morning briefings, stale check-ins.
-  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] }
+  // Every minute: reconciler (re-enqueue rows a queue lost); on minutes divisible by 15 also the reminder sweep,
+  // morning briefings, stale check-ins and Discord role sync. One trigger per Worker (Free plan: 5 per account).
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Deployed environments. Each has its own Worker, database, bucket, queues and index; nothing is shared.
+  // Bindings are not inherited by Wrangler envs, so each env lists all of them. Secrets: `wrangler secret put X --env <env>`.
+  // Staging deploys from main; production deploys from a v* tag (docs/RELEASES.md).
+  "env": {
+    "staging": {
+      "name": "hallpass-staging",
+      "vars": { "ENVIRONMENT": "staging" },
+      "d1_databases": [{ "binding": "DB", "database_name": "hallpass-staging", "database_id": "c853f5d0-4e94-4fd8-bc62-73d8aa48aacb", "migrations_dir": "migrations" }],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "hallpass-files-staging" }],
+      "queues": {
+        "producers": [{ "binding": "INBOUND", "queue": "hallpass-inbound-staging" }, { "binding": "OUTBOX", "queue": "hallpass-outbox-staging" }],
+        "consumers": [
+          { "queue": "hallpass-inbound-staging", "max_retries": 5, "dead_letter_queue": "hallpass-dlq-staging" },
+          { "queue": "hallpass-outbox-staging", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-staging" }
+        ]
+      },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
+      "workflows": [{ "name": "parse-document-staging", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
+      "ai": { "binding": "AI" },
+      "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-staging" }],
+      "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } }],
+      "triggers": { "crons": ["* * * * *"] }
+    },
+    "production": {
+      "name": "hallpass-production",
+      "vars": { "ENVIRONMENT": "production" },
+      "d1_databases": [{ "binding": "DB", "database_name": "hallpass-production", "database_id": "13bdc1fd-f590-42a1-a11f-56524c30d11a", "migrations_dir": "migrations" }],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "hallpass-files-production" }],
+      "queues": {
+        "producers": [{ "binding": "INBOUND", "queue": "hallpass-inbound-production" }, { "binding": "OUTBOX", "queue": "hallpass-outbox-production" }],
+        "consumers": [
+          { "queue": "hallpass-inbound-production", "max_retries": 5, "dead_letter_queue": "hallpass-dlq-production" },
+          { "queue": "hallpass-outbox-production", "max_retries": 8, "dead_letter_queue": "hallpass-dlq-production" }
+        ]
+      },
+      "durable_objects": { "bindings": [{ "name": "SCHOOL_LIVE", "class_name": "SchoolLive" }] },
+      "workflows": [{ "name": "parse-document-production", "binding": "PARSE_DOC", "class_name": "ParseDocument" }],
+      "ai": { "binding": "AI" },
+      "vectorize": [{ "binding": "VECTORS", "index_name": "hallpass-docs-production" }],
+      "ratelimits": [{ "name": "RATE_LIMIT", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } }],
+      // No cron until the account moves to Workers Paid (Free allows 5 per account, all in use). Restore
+      // ["* * * * *"] then; an omitted key would inherit the top-level cron.
+      "triggers": { "crons": [] }
+    }
+  }
 }

@@ -5,11 +5,12 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "deploy": "vite build && wrangler deploy",
     "typecheck": "tsc -p .",
     "cf-typegen": "wrangler types",
     "db:migrate": "wrangler d1 migrations apply hallpass --local",
-    "db:seed": "wrangler d1 execute hallpass --local --file=./seed.sql"
+    "db:seed": "wrangler d1 execute hallpass --local --file=./seed.sql",
+    "deploy:staging": "pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-staging --remote --env staging && CLOUDFLARE_ENV=staging vite build && wrangler deploy",
+    "deploy:production": "git diff --quiet HEAD && git describe --exact-match --tags --match 'v*' HEAD && pnpm -w test && pnpm -w typecheck && wrangler d1 migrations apply hallpass-production --remote --env production && CLOUDFLARE_ENV=production vite build && wrangler deploy"
   },
   "dependencies": {
     "@hallpass/ai": "workspace:*",
