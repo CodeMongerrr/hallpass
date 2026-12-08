@@ -1,6 +1,7 @@
 // Every outbound message is an outbox row first (idempotent on idem_key), then a queue message.
 // The consumer claims the row with a lease, sends, records the provider id. Crash after send and before
 // the update can still resend once: Telegram has no idempotency key, so this is at-least-once by design.
+import { staleReminder } from "../jobs/reminder-check";
 import { Discord, ProviderError, Telegram, WA_WINDOW_MS, WhatsApp, type Button, type WaTemplate } from "@hallpass/channels";
 
 export type OutPayload =
@@ -45,14 +46,14 @@ export async function enqueue(env: Env, o: {
   return row!.id;
 }
 
-type Row = { id: string; school_id: string | null; correlation_id: string; channel: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
+type Row = { id: string; idem_key: string; school_id: string | null; correlation_id: string; channel: string; chat_id: string; topic_id: string | null; payload: string; attempts: number };
 
 export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> {
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE outbox SET locked_until = ?, attempts = attempts + 1
      WHERE id = ? AND status = 'pending' AND provider_message_id IS NULL AND (locked_until IS NULL OR locked_until < ?) AND (not_before IS NULL OR not_before <= ?)
-     RETURNING id, school_id, correlation_id, channel, chat_id, topic_id, payload, attempts`,
+     RETURNING id, idem_key, school_id, correlation_id, channel, chat_id, topic_id, payload, attempts`,
   ).bind(now + LEASE_MS, msg.body.outboxId, now, now).first<Row>();
 
   if (!row) {
@@ -74,6 +75,15 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
   const p = JSON.parse(row.payload) as OutPayload;
   let providerId: string | null = null;
   try {
+    // A reminder whose reason has gone (handed in overnight, assignment closed, family withdrew) is not sent.
+    const stale = await staleReminder(env, row);
+    if (stale) {
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE outbox SET status = 'cancelled', error = ?, locked_until = NULL WHERE id = ?`).bind(`suppressed: ${stale}`, row.id),
+        env.DB.prepare(`UPDATE reminder_decisions SET decision = 'suppressed' WHERE outbox_id = ?`).bind(row.id),
+      ]);
+      return msg.ack();
+    }
     const api = row.channel === "discord" ? dc(env) : row.channel === "whatsapp" ? wa(env) : tg(env);
     if (p.kind === "text" && p.newTopic && row.channel === "telegram" && !row.topic_id) {
       // The topic id is stored before the message is sent, so a retry posts into this topic instead of opening another.
