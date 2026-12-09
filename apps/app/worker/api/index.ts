@@ -417,6 +417,10 @@ api.get("/files/*", async (c) => {
 });
 api.get("/search", async (c) => c.json(await c.var.repo.search(z.string().max(80).catch("").parse(c.req.query("q")))));
 api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
+api.get("/guardian/updates", async (c) => c.json(await c.var.repo.guardianUpdates()));
+api.post("/guardian/updates/:id/seen", async (c) => c.json(await c.var.repo.markUpdateSeen(param(c, "id"))));
+api.get("/guardian/delivery", async (c) => c.json(await c.var.repo.guardianDelivery()));
+api.put("/guardian/delivery", async (c) => { const r = await body(c, z.object({ studentId: id, messages: z.boolean() })); return c.json(await c.var.repo.setGuardianMessages(r.studentId, r.messages)); });
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 // Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.
 api.get("/trace/:correlationId/why", async (c) => {

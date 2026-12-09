@@ -82,6 +82,23 @@ describe("silent, stuck and handed in", () => {
   });
 });
 
+describe("a family that paused messages", () => {
+  it("gets no message about that child, even one already queued, and still another child's", async () => {
+    h.sql(`UPDATE student_guardians SET messages_paused_at = 1 WHERE student_id = 'stu2'`);
+    await reminderSweep(h.env, NOON, "schA");
+    expect(decisions().find((d) => d.w === "w2" && d.rule === "blocked_guardian")?.decision).toBe("skip_optout");
+    expect(decisions().find((d) => d.w === "w1" && d.rule === "overdue_guardian")?.decision).toBe("pending_approval"); // Riya A's family is not paused
+    // paused after the approval queued it: held back just before sending
+    h.sql(`UPDATE student_guardians SET messages_paused_at = NULL WHERE student_id = 'stu2'`);
+    const id = h.sql(`SELECT id FROM reminder_decisions WHERE work_item_id = 'w1' AND decision = 'pending_approval'`)[0].id;
+    await decideReminder(h.env, teacherA, id, "approve", "c", NOON);
+    h.sql(`UPDATE student_guardians SET messages_paused_at = 1 WHERE student_id = 'stuA'`);
+    const { id: out } = h.sql(`SELECT id FROM outbox WHERE chat_id = '777'`)[0];
+    await deliver(h.env, queueMsg({ outboxId: out }) as any);
+    expect(h.sql(`SELECT status FROM outbox WHERE id = ?`, out)[0].status).toBe("cancelled");
+  });
+});
+
 describe("a reminder's story in Activity", () => {
   it("decisions, the approval, the messages and a suppression all carry the assignment's reference", async () => {
     h.sql(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, created_at) VALUES ('e0', 'schA', 'story-1', 'user', 'assignment.create', 'assignment', 'asg', 'ok', 0)`);

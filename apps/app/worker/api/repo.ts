@@ -1028,7 +1028,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           ops.push(insertIfChanged(db, t.users, { id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null },
             sql`${studentExists} AND NOT EXISTS ${guardian}`));
           ops.push(db.insert(t.studentGuardians).select(
-            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL WHERE ${studentExists}`,
+            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL, NULL WHERE ${studentExists}`, // relation, opted in, messages paused
           ).onConflictDoNothing());
         }
       }
@@ -1340,6 +1340,46 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const rows = await db.select({ id: t.students.id, name: t.students.name, classId: t.classes.id, className: t.classes.name }).from(t.students)
         .innerJoin(t.classes, eq(t.classes.id, t.students.classId)).where(and(eq(t.students.schoolId, S), inArray(t.students.id, actor.childIds)));
       return rows.map((r) => ({ studentId: r.id, firstName: r.name.split(" ")[0] ?? r.name, classId: r.classId, className: r.className }));
+    },
+    async guardianUpdates(): Promise<T.GuardianUpdate[]> {
+      if (actor.role !== "guardian") { await audit("progress.view", "guardian_updates", null, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      if (!actor.childIds?.length) return [];
+      const rows = await db.select({ d: t.reminderDecisions, a: t.assignments, name: t.students.name, studentId: t.students.id }).from(t.reminderDecisions)
+        .innerJoin(t.workItems, eq(t.workItems.id, t.reminderDecisions.workItemId)).innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId))
+        .innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
+        .where(and(eq(t.reminderDecisions.schoolId, S), inArray(t.workItems.studentId, actor.childIds), inArray(t.reminderDecisions.rule, ["overdue_guardian", "blocked_guardian"]), eq(t.reminderDecisions.decision, "send")))
+        .orderBy(desc(t.reminderDecisions.at)).limit(50);
+      if (!rows.length) return [];
+      const seen = await db.select({ id: t.auditEvents.resourceId, at: t.auditEvents.at }).from(t.auditEvents)
+        .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, "guardian.seen"), eq(t.auditEvents.actorId, actor.userId), inArray(t.auditEvents.resourceId, rows.map((r) => r.d.id))));
+      return rows.map((r) => ({ id: r.d.id, studentId: r.studentId, firstName: r.name.split(" ")[0] ?? r.name, kind: r.d.rule === "blocked_guardian" ? "stuck" : "overdue",
+        assignmentTitle: r.a.title, subject: r.a.subject, dueAt: r.a.dueAt.toISOString(), sentAt: r.d.at.toISOString(),
+        seenAt: seen.filter((x) => x.id === r.d.id).map((x) => x.at.toISOString()).sort()[0] ?? null }));
+    },
+    async markUpdateSeen(id: string): Promise<T.GuardianUpdate> {
+      const u = (await self.guardianUpdates()).find((x) => x.id === id);
+      if (!u) throw new NotFoundError("update");
+      if (u.seenAt) return u; // the first time stays the receipt
+      await audit("guardian.seen", "reminder_decision", id, "ok", { studentId: u.studentId });
+      return (await self.guardianUpdates()).find((x) => x.id === id)!;
+    },
+    async guardianDelivery(): Promise<T.GuardianDelivery> {
+      if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");
+      const u = (await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) }))!;
+      const linked = !!(await db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.userId, actor.userId), eq(t.channelIdentities.channel, "telegram")) }));
+      const kids = actor.childIds?.length ? await db.select({ id: t.students.id, name: t.students.name, paused: t.studentGuardians.messagesPausedAt }).from(t.studentGuardians)
+        .innerJoin(t.students, eq(t.students.id, t.studentGuardians.studentId))
+        .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.guardianId, actor.userId), inArray(t.studentGuardians.studentId, actor.childIds))) : [];
+      return { telegramLinked: linked, locale: u.locale, children: kids.map((k) => ({ studentId: k.id, firstName: k.name.split(" ")[0] ?? k.name, messages: !k.paused })) };
+    },
+    async setGuardianMessages(studentId: string, messages: boolean): Promise<T.GuardianDelivery> {
+      if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");
+      if (!actor.childIds?.includes(studentId)) { await audit("guardian.messages", "student", studentId, "denied", { reason: "not_your_child" }); throw new NotFoundError("student"); }
+      // Takes effect at once: queued family messages are checked against this again just before they go.
+      await batch(db, [db.update(t.studentGuardians).set({ messagesPausedAt: messages ? null : now() })
+        .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.guardianId, actor.userId), eq(t.studentGuardians.studentId, studentId))),
+        audit("guardian.messages", "student", studentId, "ok", { messages })]);
+      return self.guardianDelivery();
     },
     async transitionWork(id: string, event: WorkEvent, reason?: string): Promise<T.WorkItem> {
       const w = await getWork(id, "work.transition");

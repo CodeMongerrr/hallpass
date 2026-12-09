@@ -231,7 +231,7 @@ async function studentChat(env: Env, it: Item, schoolId: string) {
 
 async function guardianChats(env: Env, it: Item, schoolId: string) {
   const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM student_guardians g JOIN channel_identities ci ON ${actsAs(env)} = g.guardian_id AND ci.channel = 'telegram' AND ci.school_id = g.school_id
-    WHERE g.student_id = ? AND g.school_id = ? AND g.opted_in_at IS NOT NULL`).bind(it.studentId, schoolId).all<{ id: string }>();
+    WHERE g.student_id = ? AND g.school_id = ? AND g.opted_in_at IS NOT NULL AND g.messages_paused_at IS NULL`).bind(it.studentId, schoolId).all<{ id: string }>();
   return r.results.map((x) => x.id);
 }
 

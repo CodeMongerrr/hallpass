@@ -57,6 +57,8 @@ export const studentGuardians = sqliteTable("student_guardians", {
   schoolId: schoolId(), studentId: text("student_id").notNull(), guardianId: text("guardian_id").notNull(),
   relation: text("relation"),
   optedInAt: integer("opted_in_at", { mode: "timestamp_ms" }),
+  // Set when the guardian pauses chat messages about this child; seeing the child's page is unaffected.
+  messagesPausedAt: integer("messages_paused_at", { mode: "timestamp_ms" }),
 }, (t) => [uniqueIndex("sg_pk").on(t.studentId, t.guardianId)]);
 
 export const studentGroups = sqliteTable("student_groups", {
