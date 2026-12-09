@@ -6,6 +6,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { previewDelivery, reminderSettings } from "../jobs/reminders";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
+import { waLink } from "@hallpass/channels";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
 import { classKey, coverFacts, coverTemplate, insightEvidenceHash, insightInputFromEvidence, type InsightGroup, type TeachingInput, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
@@ -122,12 +123,13 @@ async function claimInvite(db: DB, code: string, now: Date) {
 
 // What a link is for, shown before sign-in: the school, the role and the class, never a person's name. Any invalid
 // code gets the same answer, so the preview can't be used to learn which codes exist.
-export async function previewInvite(db: DB, code: string, now = new Date()): Promise<T.InvitePreview> {
-  const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, await sha256Hex(code.trim().toUpperCase())) });
+export async function previewInvite(db: DB, code: string, now = new Date(), whatsappNumber?: string): Promise<T.InvitePreview> {
+  const clean = code.trim().toUpperCase();
+  const inv = await db.query.invites.findFirst({ where: eq(t.invites.codeHash, await sha256Hex(clean)) });
   if (!inv || inv.usedAt || inv.revokedAt || inv.expiresAt < now) return { valid: false, message: "This link no longer works. Ask your school for a new one." };
   const sch = await db.query.schools.findFirst({ where: eq(t.schools.id, inv.schoolId) });
   const cls = inv.classId ? await db.query.classes.findFirst({ where: and(eq(t.classes.schoolId, inv.schoolId), eq(t.classes.id, inv.classId)) }) : undefined;
-  return { valid: true, school: sch?.name ?? "", role: inv.role as T.Role, className: cls?.name ?? null, expiresAt: inv.expiresAt.toISOString() };
+  return { valid: true, school: sch?.name ?? "", role: inv.role as T.Role, className: cls?.name ?? null, expiresAt: inv.expiresAt.toISOString(), ...(whatsappNumber ? { whatsappLink: waLink(whatsappNumber, clean) } : {}) };
 }
 
 // Domain rows an invite creates or links for a user, shared by web redeem and Telegram /start.
@@ -767,7 +769,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     },
 
     // ===== invites =====
-    async createInvite(r: T.CreateInviteReq, botUsername?: string): Promise<T.CreateInviteRes> {
+    async createInvite(r: T.CreateInviteReq, botUsername?: string, whatsappNumber?: string): Promise<T.CreateInviteRes> {
       let classId: string | undefined, studentId: string | undefined;
       if (r.role === "teacher") {
         await guard("teacher.invite", {});
@@ -787,7 +789,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         db.update(t.invites).set({ revokedAt: now(), expiresAt: now() }).where(sameTarget),
         db.insert(t.invites).values(inv), audit("invite.create", "invite", inv.id, "ok", { role: r.role, classId, studentId }),
       ]);
-      return { code, expiresAt: inv.expiresAt.toISOString(), telegramLink: botUsername ? `https://t.me/${botUsername}?start=${code}` : null };
+      return {
+        code, expiresAt: inv.expiresAt.toISOString(),
+        telegramLink: botUsername ? `https://t.me/${botUsername}?start=${code}` : null,
+        whatsappLink: whatsappNumber ? waLink(whatsappNumber, code) : null,
+      };
     },
 
     // ===== setup, invitations and access changes =====
@@ -1342,11 +1348,19 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     async guardianDelivery(): Promise<T.GuardianDelivery> {
       if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");
       const u = (await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) }))!;
-      const linked = !!(await db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.userId, actor.userId), eq(t.channelIdentities.channel, "telegram")) }));
+      const ids = await db.select({ channel: t.channelIdentities.channel, preferred: t.channelIdentities.preferred }).from(t.channelIdentities)
+        .where(and(eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.userId, actor.userId)));
+      const rank = (c: string) => (c === "telegram" ? 0 : c === "whatsapp" ? 1 : 2);
+      const chosen = [...ids].sort((a, b) => Number(b.preferred) - Number(a.preferred) || rank(a.channel) - rank(b.channel))[0];
+      const has = (ch: string) => ids.some((x) => x.channel === ch);
       const kids = actor.childIds?.length ? await db.select({ id: t.students.id, name: t.students.name, paused: t.studentGuardians.messagesPausedAt }).from(t.studentGuardians)
         .innerJoin(t.students, eq(t.students.id, t.studentGuardians.studentId))
         .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.guardianId, actor.userId), inArray(t.studentGuardians.studentId, actor.childIds))) : [];
-      return { telegramLinked: linked, locale: u.locale, children: kids.map((k) => ({ studentId: k.id, firstName: k.name.split(" ")[0] ?? k.name, messages: !k.paused })) };
+      return {
+        telegramLinked: has("telegram"), whatsappLinked: has("whatsapp"), discordLinked: has("discord"),
+        preferredChannel: (chosen?.channel as T.GuardianDelivery["preferredChannel"]) ?? null,
+        locale: u.locale, children: kids.map((k) => ({ studentId: k.id, firstName: k.name.split(" ")[0] ?? k.name, messages: !k.paused })),
+      };
     },
     async setGuardianMessages(studentId: string, messages: boolean): Promise<T.GuardianDelivery> {
       if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");

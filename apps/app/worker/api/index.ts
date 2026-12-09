@@ -11,6 +11,7 @@ import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, 
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
 import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
+import { digestCadence, guardianDigests, markDigestSeen, setDigestCadence } from "../jobs/family-digest";
 import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -167,7 +168,7 @@ api.post("/demo-requests", async (c, next) => { await limit(c, "demo"); await ne
 // What an invite link is for, before sign-in. Public, so rate limited per IP; no names in the answer.
 api.get("/invites/preview", async (c) => {
   await limit(c, "invite-preview");
-  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code"))));
+  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code")), new Date(), c.env.WHATSAPP_PHONE_NUMBER));
 });
 
 // ---------- everything below needs a session ----------
@@ -247,7 +248,7 @@ api.post("/invites", async (c) => {
     z.object({ role: z.literal("student"), studentId: id }),
     z.object({ role: z.literal("guardian"), studentId: id }),
   ]));
-  return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME), 201);
+  return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME, c.env.WHATSAPP_PHONE_NUMBER), 201);
 });
 
 // ---------- setup, invitations and access changes ----------
@@ -485,6 +486,11 @@ api.post("/assignments/:id/insight/draft", async (c) => {
 });
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+// Weekly family digests (jobs/family-digest.ts, #79): this guardian's cards, their Seen receipts and their cadence.
+api.get("/guardian/digests", async (c) => c.json(await guardianDigests(c.env, c.var.actor)));
+api.post("/guardian/digests/:id/seen", async (c) => c.json(await markDigestSeen(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.get("/guardian/digest-cadence", async (c) => c.json({ digest: await digestCadence(c.env, c.var.actor) }));
+api.put("/guardian/digest-cadence", async (c) => c.json({ digest: await setDigestCadence(c.env, c.var.actor, (await body(c, z.object({ digest: z.string().max(12) }))).digest, c.get("correlationId")) }));
 // Today at school (jobs/briefing.ts, #86): the same briefing as the morning message, and its settings.
 api.get("/briefing", async (c) => {
   const a = c.var.actor;

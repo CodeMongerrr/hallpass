@@ -10,6 +10,7 @@ import { demoAccounts } from "../mocks/data";
 import type { Me, Role } from "../mocks/types";
 import { HOME, Logo, PERSONAS, PERSONA_PASSWORD } from "../ui/Shell";
 import { Button, Card, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
+import type { InvitePreview } from "../../worker/api/types";
 
 const BOT = "hallpass_aibot";
 
@@ -247,8 +248,17 @@ export function Join() {
   const [params] = useSearchParams();
   const [code, setCode] = useState(params.get("code") ?? "");
   const [web, setWeb] = useState(false);
+  const [whatsappLink, setWhatsappLink] = useState<string | null>(null);
   const clean = code.trim().toUpperCase();
   const valid = clean.length >= 6 && clean.length <= 16;
+  useEffect(() => {
+    setWhatsappLink(null);
+    if (DEMO || !valid) return;
+    let live = true;
+    api<InvitePreview>(`/api/invites/preview?code=${encodeURIComponent(clean)}`)
+      .then((p) => { if (live && p.valid) setWhatsappLink(p.whatsappLink ?? null); }, () => {});
+    return () => { live = false; };
+  }, [clean, valid]);
   return (
     <PublicFrame>
       <div className="mx-auto max-w-md px-4 py-10">
@@ -259,9 +269,10 @@ export function Join() {
           {code && !valid && <p role="alert" className="mt-2 text-sm text-pen">That code looks too short or too long. Copy it exactly from the message your school sent.</p>}
           <div className="mt-4 grid gap-2">
             <a aria-disabled={!valid} className={cx("inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-ink px-4 py-2 font-semibold text-paper", !valid && "pointer-events-none opacity-50")} href={`https://t.me/${BOT}?start=${encodeURIComponent(clean)}`} target="_blank" rel="noreferrer">Open in Telegram</a>
+            {whatsappLink && <a className="inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-white px-4 py-2 font-semibold text-ink hover:bg-bus-soft" href={whatsappLink} target="_blank" rel="noreferrer">Open in WhatsApp</a>}
             <Button tone="ghost" disabled={!valid} onClick={() => setWeb(true)}>Use the website instead</Button>
           </div>
-          <p className="mt-3 text-sm text-ink-2">Most families use Telegram: reminders and the weekly note come there.</p>
+          <p className="mt-3 text-sm text-ink-2">Most families use Telegram or WhatsApp: reminders and weekly updates come there.</p>
         </Card>
         {web && valid && <RedeemForm clean={clean} />}
       </div>

@@ -359,14 +359,14 @@ export function AdminPulse() {
 
 export function AdminClasses() {
   const s = useStore();
-  const [invite, setInvite] = useState<{ who: string; role: string; code: string; link: string | null } | null>(null);
+  const [invite, setInvite] = useState<{ who: string; role: string; code: string; link: string | null; whatsappLink?: string | null } | null>(null);
   const [pick, setPick] = useState<Record<string, string>>({}); // classId -> studentId
   // The API invites one person: a teacher (optionally for a class), or a student or parent for one student.
   const m = useMutation(DEMO
-    ? mockWrite("demo", (who: string, role: "teacher" | "student" | "guardian", classId: string, _studentId?: string) => { const code = actions.createInvite(classId, role); setInvite({ who, role, code, link: `https://t.me/hallpass_aibot?start=${code}` }); })
+    ? mockWrite("demo", (who: string, role: "teacher" | "student" | "guardian", classId: string, _studentId?: string) => { const code = actions.createInvite(classId, role); setInvite({ who, role, code, link: `https://t.me/hallpass_aibot?start=${code}`, whatsappLink: null }); })
     : async (idemKey: string, who: string, role: "teacher" | "student" | "guardian", classId: string, studentId?: string) => {
         const r = await remote.invite(idemKey, role === "teacher" ? { role, classId } : { role, studentId: studentId! });
-        setInvite({ who, role, code: r.code, link: r.telegramLink });
+        setInvite({ who, role, code: r.code, link: r.telegramLink, whatsappLink: r.whatsappLink });
       });
   return (
     <>
@@ -379,11 +379,13 @@ export function AdminClasses() {
             <div>
               <p className="font-mono text-xs uppercase tracking-wider text-ink-2">New {invite.role === "guardian" ? "parent" : invite.role} invite · {invite.who} · expires in 72 h · works once</p>
               <p className="mt-1 font-mono text-3xl font-semibold tracking-widest">{invite.code}</p>
-              {invite.link && <p className="mt-2 text-sm">Link: <code className="break-all">{invite.link}</code></p>}
+              {invite.link && <p className="mt-2 text-sm">Telegram: <code className="break-all">{invite.link}</code></p>}
+              {invite.whatsappLink && <p className="mt-1 text-sm">WhatsApp: <code className="break-all">{invite.whatsappLink}</code></p>}
               <p className="mt-1 text-xs text-ink-2">We only keep a hash of this code. Copy it now; it won't be shown again.</p>
             </div>
-            <div className="flex gap-2">
-              <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.link ?? invite.code)}>{invite.link ? "Copy link" : "Copy code"}</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.link ?? invite.code)}>{invite.link ? "Copy Telegram" : "Copy code"}</Button>
+              {invite.whatsappLink && <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.whatsappLink!)}>Copy WhatsApp</Button>}
               <Button tone="ghost" onClick={() => setInvite(null)}>Done</Button>
             </div>
           </div>
