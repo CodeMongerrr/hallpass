@@ -113,4 +113,15 @@ describe("hand-ins from chat", () => {
     await tap(501, to("501").at(-1).buttons[0][0].id);
     expect(subs()).toEqual([{ w: "w_asgF", attempt: 1 }]);
   });
+  it("a voice note handed in from chat keeps what it says, for the teacher to read", async () => {
+    h.sql(`DELETE FROM work_items WHERE id = 'w_asgR'`); // one open piece of work: no question
+    fakeTelegram((m) => {
+      if (m === "getFile") return { json: { ok: true, result: { file_path: "voice/x.oga", file_size: 40 } } };
+      if (m === "download") return { bytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0, 2, ...new Array(34).fill(n++ % 7)]) }; // OggS
+    });
+    (h.env as any).AI = { run: async () => ({ text: "The answer is three quarters." }) };
+    await deliver(msgUpdate({ from: 501, chat: 501, extra: { voice: { file_id: `V${upd}`, mime_type: "audio/ogg", file_size: 40 } } }));
+    expect(h.sql(`SELECT work_item_id AS w, text FROM submissions`)).toEqual([{ w: "w_asgF", text: "The answer is three quarters." }]);
+    expect(to("501").at(-1).text).toMatch(/^Got it: "Fractions" submitted \(attempt 1\) with your voice note\./);
+  });
 });

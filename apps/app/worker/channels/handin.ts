@@ -2,6 +2,8 @@
 // attempt on the web hand-in page (UI's /student/submit/:workId?attempt=N). A file that doesn't say which work it is
 // gets a choice from the student's own open work; the tap hands in the original message, once.
 import { sha256Hex } from "@hallpass/channels";
+import { d1RunSink, transcribe } from "@hallpass/ai";
+import { db as makeDb } from "@hallpass/db";
 import type { IntentCtx } from "./deps";
 
 export type HandInRepo = {
@@ -32,6 +34,18 @@ export async function promptForSubmission(ctx: IntentCtx, w: Work) {
   );
 }
 
+// A voice note handed in from chat carries what it says, so the teacher can read it like a web voice hand-in.
+// Best effort: no transcript still hands in the recording.
+async function voiceText(ctx: IntentCtx, sub: Sub): Promise<string | undefined> {
+  if (sub.text?.trim() || !sub.fileKey || !sub.mime?.startsWith("audio/")) return sub.text;
+  try {
+    const obj = await ctx.env.FILES.get(sub.fileKey);
+    if (!obj) return undefined;
+    const { text } = await transcribe(ctx.env.AI as never, await obj.arrayBuffer(), { correlationId: ctx.envelope.correlationId, schoolId: ctx.actor.schoolId, sink: d1RunSink(makeDb(ctx.env.DB)) });
+    return text || undefined;
+  } catch { return undefined; }
+}
+
 // Once per file per work item: a redelivered message, a retry after a crash or a second tap finds the attempt it made.
 export async function handIn(ctx: IntentCtx, r: HandInRepo, w: Work, sub: Sub) {
   if (!sub.text?.trim() && !sub.fileKey) return promptForSubmission(ctx, w);
@@ -40,7 +54,7 @@ export async function handIn(ctx: IntentCtx, r: HandInRepo, w: Work, sub: Sub) {
     ? await ctx.env.DB.prepare(`SELECT attempt, created_at AS at FROM submissions WHERE work_item_id = ? AND school_id = ? AND file_key = ?`)
         .bind(w.id, ctx.actor.schoolId, sub.fileKey).first<{ attempt: number; at: number }>()
     : null;
-  const attempt = prev?.attempt ?? (await r.submit(w.id, sub)).attempt;
+  const attempt = prev?.attempt ?? (await r.submit(w.id, { ...sub, text: await voiceText(ctx, sub) })).attempt;
   await ctx.reply([
     `Got it: "${w.title}" submitted (attempt ${attempt})${sub.mime ? ` with your ${kindOf(sub.mime)}` : ""}.`,
     `Received ${when(prev?.at ?? Date.now(), tz)}. Status: awaiting feedback. Due ${when(w.dueAt, tz)}.`,
