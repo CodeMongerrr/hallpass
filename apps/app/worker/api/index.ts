@@ -1,10 +1,9 @@
 // Owner: Backend. HTTP API mounted at /api. Request shapes are in ./types; every body is validated here.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
-import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
+import { hashPassword, makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { library } from "./library";
 import { testPapers } from "./test-papers";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
