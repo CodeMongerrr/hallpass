@@ -144,6 +144,18 @@ describe("Published reminder policy", () => {
   });
 });
 
+// A sign-in used to return 500 now and then ("TypeError: unusable"): the route cloned the request to read the email, and
+// Better Auth's own clone of the same request then found its body unusable. Many at once makes it show.
+describe("sign-in", { timeout: 120_000 }, () => {
+  it("never fails with a server error when many sign-ins arrive together", async () => {
+    const one = () => call("/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "rao@hallpass.test", password: "hallpass-demo" }) });
+    for (let round = 0; round < 4; round++) {
+      const statuses = (await Promise.all(Array.from({ length: 12 }, one))).map((r) => r.status);
+      expect(statuses.filter((x) => x !== 200)).toEqual([]);
+    }
+  });
+});
+
 describe("Idempotency-Key", SLOW, () => {
   const json = (cookie: string, key: string, body: unknown) => {
     const text = JSON.stringify(body);
