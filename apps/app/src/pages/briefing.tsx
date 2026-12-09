@@ -45,12 +45,13 @@ export function BriefingPage() {
         <p className="mt-1 text-sm text-ink-2">It arrives on your main chat account only on days something needs you. Turning it off doesn't stop urgent messages.</p>
         {save.error && <div className="mt-2"><ProblemNotice compact problem={save.error} /></div>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button type="button" tone={d.settings.on ? "ghost" : "ink"} disabled={save.pending} onClick={() => void save.run({ on: !d.settings.on })}>{d.settings.on ? "Turn off" : "Turn on"}</Button>
+          <Button type="button" tone={d.settings.on ? "ghost" : "ink"} loading={save.pending && save.pendingArgs?.[0]?.on !== undefined} disabled={save.pending} onClick={() => void save.run({ on: !d.settings.on })}>{save.pending && save.pendingArgs?.[0]?.on !== undefined ? "Saving…" : d.settings.on ? "Turn off" : "Turn on"}</Button>
           <label className="flex items-center gap-2 text-sm">Time
             <Select value={d.settings.at} disabled={save.pending || !d.settings.on} onChange={(e) => void save.run({ at: e.target.value })}>
               {TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
             </Select>
           </label>
+          {save.pending && save.pendingArgs?.[0]?.at !== undefined && <span role="status" className="text-sm text-ink-2">Saving…</span>}
         </div>
       </Card>
     </>

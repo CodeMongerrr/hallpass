@@ -23,13 +23,13 @@ function concern(s: State, id: string, from: string, to: string) {
 const fmtDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
 
 /** Four big buttons, one per status; the pressed one is filled. Shape plus label, never colour alone. */
-function StatusButtons({ value, onPick, who }: { value?: AttendanceStatus; onPick: (s: AttendanceStatus) => void; who: string }) {
+function StatusButtons({ value, onPick, who, disabled, pending }: { value?: AttendanceStatus; onPick: (s: AttendanceStatus) => void; who: string; disabled?: boolean; pending?: AttendanceStatus }) {
   return (
-    <div role="group" aria-label={`Attendance for ${who}`} className="grid grid-cols-4 gap-1 sm:w-80">
+    <div role="group" aria-label={`Attendance for ${who}`} aria-busy={pending ? true : undefined} className="grid grid-cols-4 gap-1 sm:w-80">
       {STATUSES.map((st) => (
-        <button key={st} type="button" aria-pressed={value === st} onClick={() => onPick(st)}
-          className={cx("min-h-11 rounded-md border-2 border-ink px-1 text-sm font-semibold", value === st ? TONE[st] : "bg-white hover:bg-bus-soft")}>
-          {STATUS_LABEL[st]}
+        <button key={st} type="button" disabled={disabled} aria-pressed={value === st} aria-busy={pending === st || undefined} onClick={() => onPick(st)}
+          className={cx("min-h-11 rounded-md border-2 border-ink px-1 text-sm font-semibold disabled:opacity-50", pending === st && "animate-pulse", value === st ? TONE[st] : "bg-white hover:bg-bus-soft")}>
+          {pending === st ? "Saving…" : STATUS_LABEL[st]}
         </button>
       ))}
     </div>
@@ -100,7 +100,7 @@ export function ClassAttendance({ classId }: { classId: string }) {
       </ul>
       <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] mt-4 flex flex-wrap items-center gap-3 rounded-lg border-2 border-ink bg-paper p-3 shadow-slip lg:bottom-4">
         {corrections > 0 && <Field label={`Why ${corrections === 1 ? "this mark changes" : "these marks change"}`}><Input value={reason} maxLength={300} placeholder="Came in late, marked by mistake…" onChange={(e) => setReason(e.target.value)} /></Field>}
-        <Button tone="bus" disabled={!changed.length || m.pending || (corrections > 0 && !reason.trim())} onClick={() => void save()}>{m.pending ? "Saving…" : changed.length ? `Save ${changed.length} mark${changed.length > 1 ? "s" : ""}` : "Nothing to save"}</Button>
+        <Button tone="bus" loading={m.pending} disabled={!changed.length || (corrections > 0 && !reason.trim())} onClick={() => void save()}>{m.pending ? "Saving…" : changed.length ? `Save ${changed.length} mark${changed.length > 1 ? "s" : ""}` : "Nothing to save"}</Button>
         <p role="status" className="text-sm font-semibold text-go">{saved}</p>
       </div>
       {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
@@ -197,7 +197,7 @@ export function TeacherAttendanceToday({ teacherIds }: { teacherIds: string[] })
         {teachers.map((t) => (
           <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <span className="font-semibold">{t.name}</span>
-            <StatusButtons who={t.name} value={currentOn(s.attendance, t.id, date)?.status} onPick={(v) => void mark(t.id, v)} />
+            <StatusButtons who={t.name} disabled={m.pending} pending={m.pending && m.pendingArgs?.[0]?.[0]?.subjectId === t.id ? m.pendingArgs[0][0].status : undefined} value={currentOn(s.attendance, t.id, date)?.status} onPick={(v) => void mark(t.id, v)} />
           </li>
         ))}
       </ul>

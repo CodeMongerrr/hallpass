@@ -86,7 +86,7 @@ export function LivePolicy() {
             </Select></Field>
             {editing ? <Tag tone="go">Live version</Tag> : <Tag tone="plain">Read only</Tag>}
             {current.createdAt && <span className="text-sm text-ink-2">Live since {new Date(current.createdAt).toLocaleString()}{current.restoredFrom ? `, restored from version ${current.restoredFrom}` : ""}</span>}
-            {!editing && shown && "version" in shown && shown.version > 0 && <Button type="button" tone="ghost" disabled={restore.pending}
+            {!editing && shown && "version" in shown && shown.version > 0 && <Button type="button" tone="ghost" loading={restore.pending}
               onClick={() => void restore.run(shown.version, current.version)}>{restore.pending ? "Restoring…" : `Restore version ${shown.version} as a new version`}</Button>}
           </div>
           {editing && <div className="space-y-3 border-b border-rule p-5">
@@ -94,7 +94,7 @@ export function LivePolicy() {
             <p className="text-sm text-ink-2">Upload the school's policy (PDF, Word or text) or paste the reminder section. I suggest settings and quote where each came from; nothing changes until you publish.</p>
             <div className="flex flex-wrap items-end gap-3">
               <Field label="Policy document"><Input type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" disabled={readDoc.pending} onChange={(event) => { setDocFile(event.target.files?.[0]); setDocText(""); }} /></Field>
-              <Button type="button" tone="ghost" disabled={readDoc.pending || (!docFile && !docText.trim())} onClick={() => void readDoc.run(docFile ?? docText)}>{readDoc.pending ? "Reading…" : "Suggest settings"}</Button>
+              <Button type="button" tone="ghost" loading={readDoc.pending} disabled={!docFile && !docText.trim()} onClick={() => void readDoc.run(docFile ?? docText)}>{readDoc.pending ? "Reading…" : "Suggest settings"}</Button>
             </div>
             {!docFile && <Field label="Or paste the text"><textarea className="w-full rounded-md border-2 border-ink p-2" rows={3} maxLength={60_000} value={docText} onChange={(event) => setDocText(event.target.value)} /></Field>}
             {readDoc.error && <ProblemNotice problem={readDoc.error} compact />}
@@ -114,7 +114,7 @@ export function LivePolicy() {
               <Field label="Import policy settings" hint="Start with the JSON template, then check the draft here before publishing.">
                 <Input type="file" accept=".json,application/json" disabled={publish.pending || preview.pending} onChange={(event) => { setPolicyFile(event.target.files?.[0]); setFileMessage(""); }} />
               </Field>
-              <Button type="button" tone="ghost" disabled={!policyFile || preview.pending || publish.pending} onClick={() => { if (policyFile) void preview.run(policyFile); }}>{preview.pending ? "Reading…" : "Load draft"}</Button>
+              <Button type="button" tone="ghost" loading={preview.pending} disabled={!policyFile || publish.pending} onClick={() => { if (policyFile) void preview.run(policyFile); }}>{preview.pending ? "Reading…" : "Load draft"}</Button>
               <a className="inline-flex items-center text-sm font-semibold underline" download="hallpass-policy.json"
                 href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify({
                   quietStart: current.quietStart, quietEnd: current.quietEnd, telegramReminders: current.telegramReminders, ladder: current.ladder,
@@ -150,8 +150,8 @@ export function LivePolicy() {
           {editing && draft && changed && <Compare from={current} to={draft} />}
           {editing && sim && <Preview sim={sim} />}
           {editing && <div className="flex flex-wrap items-center gap-3 border-t border-rule p-5">
-            <Button type="button" tone="ghost" disabled={!valid || !changed || simulate.pending} onClick={() => draft && void simulate.run(draft)}>{simulate.pending ? "Previewing…" : "Preview delivery"}</Button>
-            <Button disabled={!valid || !changed || !sim || publish.pending || preview.pending}>{publish.pending ? "Publishing…" : "Publish policy"}</Button>
+            <Button type="button" tone="ghost" loading={simulate.pending} disabled={!valid || !changed} onClick={() => draft && void simulate.run(draft)}>{simulate.pending ? "Previewing…" : "Preview delivery"}</Button>
+            <Button loading={publish.pending} disabled={!valid || !changed || !sim || preview.pending}>{publish.pending ? "Publishing…" : "Publish policy"}</Button>
             {changed && valid && !sim && <p className="text-sm text-ink-2">Preview delivery to see the effect before publishing.</p>}
             {simulate.error && <ProblemNotice problem={simulate.error} compact />}
             {!valid && <p className="text-sm text-pen">Choose different quiet-hour times and schedule the first reminder before the second.</p>}

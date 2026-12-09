@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router";
 import { actions, useStore } from "../lib/store";
 import { DEMO } from "../lib/api";
@@ -83,18 +83,22 @@ export const PERSONA_PASSWORD = import.meta.env.DEV ? "hallpass-demo" : "";
 /** Dev only: who you are testing as, and a switch to any seeded persona. */
 function TestingAs() {
   const me = useStore().me, nav = useNavigate();
+  const [switching, setSwitching] = useState(false);
   if (!import.meta.env.DEV || DEMO || !me) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 bg-ink px-4 py-1.5 text-sm text-paper sm:px-8" role="region" aria-label="Testing">
-      <span><span className="font-mono text-xs uppercase tracking-wider text-bus">Testing as</span> <strong>{me.name}</strong> · {me.role}</span>
+      <span><span className="font-mono text-xs uppercase tracking-wider text-bus">Testing as</span> <strong>{me.name}</strong> · {me.role}{switching && " · switching…"}</span>
       <label className="ml-auto inline-flex items-center gap-2">
         <span className="sr-only">Switch persona</span>
-        <select className="tight rounded border border-paper/40 bg-ink px-2 py-1 text-sm" value={me.email ?? ""}
+        <select disabled={switching} aria-busy={switching || undefined} className="tight rounded border border-paper/40 bg-ink px-2 py-1 text-sm disabled:opacity-50" value={me.email ?? ""}
           onChange={async (e) => {
-            const next = await signIn(e.target.value, PERSONA_PASSWORD).catch(() => null);
-            if (!next) return;
-            actions.signIn(next);
-            nav(HOME[next.role]);
+            setSwitching(true);
+            try {
+              const next = await signIn(e.target.value, PERSONA_PASSWORD).catch(() => null);
+              if (!next) return;
+              actions.signIn(next);
+              nav(HOME[next.role]);
+            } finally { setSwitching(false); }
           }}>
           {!PERSONAS.some(([email]) => email === me.email) && <option value="">{me.name}</option>}
           {PERSONAS.map(([email, name, label]) => <option key={email} value={email}>{name} ({label})</option>)}
@@ -128,6 +132,8 @@ function RoleSwitch() {
 /** The one layout for every signed-in page; each route checks its own roles with <Allow>. */
 export function Shell() {
   const s = useStore(), me = s.me;
+  const [signingOut, setSigningOut] = useState(false);
+  const doSignOut = async () => { if (signingOut) return; setSigningOut(true); try { await actions.signOut(); } finally { setSigningOut(false); } };
   useLive(me?.schoolId);
   useEffect(() => { void actions.boot(); }, []);
   useEffect(() => { if (me?.userId) void actions.load(); }, [me?.userId]);
@@ -151,7 +157,7 @@ export function Shell() {
         </nav>
         <div className="hidden px-5 py-4 lg:absolute lg:bottom-0 lg:block lg:w-full">
           <p className="text-sm font-semibold">{me.name}</p>
-          <button className="tight text-sm underline" onClick={() => void actions.signOut()}>Sign out</button>
+          <button className="min-h-11 text-sm underline disabled:opacity-50" disabled={signingOut} aria-busy={signingOut || undefined} onClick={() => void doSignOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
         </div>
       </aside>
       <div className="min-w-0 pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
@@ -161,7 +167,7 @@ export function Shell() {
           {s.school.agentPaused && <p className="rounded bg-pen px-2 py-0.5 text-xs font-bold text-white">Agent paused: nothing is sent until a coordinator resumes it</p>}
           <div className="ml-auto flex items-center gap-3">
             {DEMO ? <><Tag tone="bus">demo data</Tag><RoleSwitch /></> : null}
-            <button className="text-sm underline lg:hidden" onClick={() => void actions.signOut()}>Sign out</button>
+            <button className="min-h-11 text-sm underline disabled:opacity-50 lg:hidden" disabled={signingOut} aria-busy={signingOut || undefined} onClick={() => void doSignOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
           </div>
         </div>
         <main id="main" className="mx-auto max-w-7xl px-4 py-6 sm:px-8 sm:py-8">

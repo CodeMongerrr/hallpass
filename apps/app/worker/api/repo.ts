@@ -1866,12 +1866,14 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     // a fixed id, so a repeat or a retry after a crash finishes the same assignment instead of making a second one.
     async approveBrief(id: string, r: T.ApproveBriefReq): Promise<T.ApproveBriefRes> {
       const b = await getBrief(id, "assignment.approve");
+      const rawDue = String(effective(b, "dueAt"));
+      const dueIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDue) ? `${rawDue}T00:00:00Z` : rawDue;
       if (b.state !== "published") {
         if (b.state === "needs_input") throw new ValidationError("answer the open questions before publishing", { questions: briefQuestions(b).filter((q) => !q.answered).map((q) => q.field) });
         if (b.state !== "ready") throw new ConflictError(`brief is ${b.state}`);
         if (r.version !== b.version) throw new ConflictError("brief changed, review again");
         for (const tg of r.targets ?? []) await checkTarget(b.classId, tg);
-        checkBriefValues({ dueAt: String(effective(b, "dueAt")) }); // a due date can pass while a brief waits
+        checkBriefValues({ dueAt: dueIso }); // a due date can pass while a brief waits
         // Checked before the claim, so a stale audience leaves the brief ready to approve again, not half-published.
         const aud = await audience(b.classId, r.targets?.length ? r.targets : [{ kind: "class", id: b.classId }]);
         if (r.audienceHash && r.audienceHash !== aud.audienceHash) throw new AudienceChanged({ before: r.audienceHash, after: aud });
@@ -1883,8 +1885,9 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       }
       const p = (await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!;
       const asgId = p.assignmentId!;
+      const pDue = String(effective(p, "dueAt"));
       let a = await self.createAssignment({ classId: p.classId, title: String(effective(p, "title")), subject: (effective(p, "subject") as string | null) ?? undefined,
-        instructions: String(effective(p, "instructions")), dueAt: String(effective(p, "dueAt")), targets: r.targets, audienceHash: r.audienceHash }, asgId);
+        instructions: String(effective(p, "instructions")), dueAt: /^\d{4}-\d{2}-\d{2}$/.test(pDue) ? `${pDue}T00:00:00Z` : pDue, targets: r.targets, audienceHash: r.audienceHash }, asgId);
       if (a.state === "draft") a = await self.transitionAssignment(asgId, "submit");
       if (a.state === "pending_approval") a = await self.transitionAssignment(asgId, "approve");
       return { brief: await briefView(p), assignment: a };

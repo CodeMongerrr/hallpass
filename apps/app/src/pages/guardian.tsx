@@ -208,7 +208,7 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
                   <p>{u.kind === "stuck" ? `Ask ${u.firstName} what they're stuck on. The teacher has seen it too.` : `Ask ${u.firstName} about it, or message the class teacher if something is in the way.`}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-3">
                     {u.seenAt ? <p role="status" className="text-sm font-semibold text-go">Seen {time(u.seenAt)}</p>
-                      : <Button tone="ghost" disabled={seen.pending} onClick={() => void seen.run(u.id)}>Mark as seen</Button>}
+                      : <Button tone="ghost" loading={seen.pending && seen.pendingArgs?.[0] === u.id} disabled={seen.pending} onClick={() => void seen.run(u.id)}>{seen.pending && seen.pendingArgs?.[0] === u.id ? "Marking…" : "Mark as seen"}</Button>}
                     <p className="text-xs text-ink-2">Seen tells the school you read it. It doesn't close anything for {u.firstName}.</p>
                   </div>
                 </Card>
@@ -230,8 +230,8 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
           <legend className="font-semibold">Chat messages about</legend>
           {delivery.children.map((c) => (
             <label key={c.studentId} className="flex min-h-11 items-center gap-3">
-              <input type="checkbox" className="size-5 accent-ink" checked={c.messages} disabled={toggle.pending} onChange={(e) => void toggle.run(c.studentId, e.target.checked)} />
-              <span>{c.firstName}{!c.messages && <span className="text-sm text-ink-2"> · paused. You still see {c.firstName}'s page here.</span>}</span>
+              <input type="checkbox" className="size-5 accent-ink" checked={c.messages} disabled={toggle.pending} aria-busy={(toggle.pending && toggle.pendingArgs?.[0] === c.studentId) || undefined} onChange={(e) => void toggle.run(c.studentId, e.target.checked)} />
+              <span>{c.firstName}{toggle.pending && toggle.pendingArgs?.[0] === c.studentId ? <span className="text-sm text-ink-2"> · saving…</span> : !c.messages && <span className="text-sm text-ink-2"> · paused. You still see {c.firstName}'s page here.</span>}</span>
             </label>
           ))}
         </fieldset>

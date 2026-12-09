@@ -59,8 +59,8 @@ export function AssignmentReminders({ assignmentId }: { assignmentId: string }) 
                   {r.preview && <blockquote className="mt-2 rounded-md border-l-4 border-ink/30 bg-paper p-2 text-sm">{r.preview}</blockquote>}
                   {r.decisionId && (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button type="button" disabled={decide.pending} onClick={() => decide.run(r.decisionId!, "approve")}>Approve and send</Button>
-                      <Button type="button" tone="ghost" disabled={decide.pending} onClick={() => decide.run(r.decisionId!, "skip")}>Don't send</Button>
+                      <Button type="button" loading={decide.pending && decide.pendingArgs?.[0] === r.decisionId && decide.pendingArgs?.[1] === "approve"} disabled={decide.pending} onClick={() => decide.run(r.decisionId!, "approve")}>{decide.pending && decide.pendingArgs?.[0] === r.decisionId && decide.pendingArgs?.[1] === "approve" ? "Sending…" : "Approve and send"}</Button>
+                      <Button type="button" tone="ghost" loading={decide.pending && decide.pendingArgs?.[0] === r.decisionId && decide.pendingArgs?.[1] === "skip"} disabled={decide.pending} onClick={() => decide.run(r.decisionId!, "skip")}>{decide.pending && decide.pendingArgs?.[0] === r.decisionId && decide.pendingArgs?.[1] === "skip" ? "Skipping…" : "Don't send"}</Button>
                       <p className="w-full text-xs text-ink-2">The message is checked again when you approve: if the student has handed in or the family has opted out, it isn't sent.</p>
                     </div>
                   )}
@@ -90,8 +90,8 @@ export function ReminderRunPanel() {
       <h2 className="font-display font-extrabold">Reminders</h2>
       <p className="mt-1 text-sm text-ink-2">Preview shows whom the next run would remind, without sending anything. Messages to families always wait for a teacher's approval.</p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button type="button" tone="ghost" disabled={run.pending || DEMO} onClick={() => run.run(true)}>Preview run</Button>
-        <Button type="button" disabled={run.pending || !preview} onClick={() => run.run(false)}>Run now</Button>
+        <Button type="button" tone="ghost" loading={run.pending && run.pendingArgs?.[0] === true} disabled={run.pending || DEMO} onClick={() => run.run(true)}>{run.pending && run.pendingArgs?.[0] === true ? "Previewing…" : "Preview run"}</Button>
+        <Button type="button" loading={run.pending && run.pendingArgs?.[0] === false} disabled={run.pending || !preview} onClick={() => run.run(false)}>{run.pending && run.pendingArgs?.[0] === false ? "Running…" : "Run now"}</Button>
       </div>
       {DEMO && <p className="mt-2 text-sm text-ink-2">Preview needs the live school server.</p>}
       {run.error && <div className="mt-3"><ProblemNotice compact problem={run.error} /></div>}

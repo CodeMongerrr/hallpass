@@ -39,6 +39,7 @@ const friendly = (status: number) =>
   status === 403 ? "You don't have access to this." :
   status === 404 ? "We couldn't find that." :
   status === 409 ? "Someone changed this at the same time. Reload and try again." :
+  status === 422 ? "This submission is out of date. Try again." :
   status === 429 ? "Too many requests. Wait a moment and try again." :
   "Something went wrong on our side.";
 
@@ -115,6 +116,8 @@ export function useMutation<A extends unknown[]>(send: (idemKey: string, ...args
       last.current = null;
       return true;
     } catch (e) {
+      // A 400 or 422 response means the server refused the payload itself; drop the key so editing and retrying gets a fresh one.
+      if (e instanceof ApiProblem && (e.status === 400 || e.status === 422)) last.current = null;
       setError(e instanceof ApiProblem ? e : new ApiProblem("Something went wrong.", 0, "internal"));
       return false;
     } finally { busy.current = false; setPendingArgs(null); }

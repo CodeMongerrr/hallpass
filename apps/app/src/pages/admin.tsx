@@ -11,7 +11,7 @@ import { ReminderRunPanel } from "./reminders";
 import { SUBJECTS, dailyBudgetUsd, deadItems } from "../mocks/data";
 import type { DeadItem, Policy } from "../mocks/types";
 import { ago, minuteOf, slotAt } from "../lib/tracker";
-import { Avatar, Button, Card, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue, plural } from "../ui/kit";
+import { Avatar, Button, Card, CopyButton, Empty, Field, Input, NotYet, PageHeader, ProblemNotice, Tabs, Select, Stat, Tag, Textarea, cx, fmtDue, plural } from "../ui/kit";
 import { Tracker } from "./tracker";
 import { AdminAttendance } from "./attendance";
 import { AddClass, LiveRoster } from "./roster-import";
@@ -46,7 +46,7 @@ function PauseSwitch() {
   return (
     <Card className={cx("flex items-center gap-4 p-3", paused && "bg-pen-soft")} as="div">
       <div>
-        <p className="font-bold">{paused ? "Agent is paused" : "Agent is running"}</p>
+        <p className="font-bold">{m.pending ? "Updating…" : paused ? "Agent is paused" : "Agent is running"}</p>
         <p className="text-sm text-ink-2">{paused ? "Messages wait in the outbox." : "Replies, reminders and digests go out."}</p>
       </div>
       <button
@@ -157,10 +157,10 @@ function FailedDeliveries() {
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
                 <span>{d.kind === "outbox" ? "Outgoing message" : "Incoming message"} · {d.attempts} tries · {ago(Date.parse(d.at))}</span>
                 <Link className="inline-flex min-h-11 items-center font-mono underline" to={`/admin/operations/activity/${d.correlationId}`}>{d.correlationId}</Link>
-                <button type="button" className="min-h-11 px-1 underline" onClick={() => void navigator.clipboard?.writeText(d.correlationId)}>Copy id</button>
+                <CopyButton text={d.correlationId} label="Copy id" className="px-2 py-1 text-xs" />
               </p>
             </div>
-            <Button tone="ghost" disabled={busy !== null || d.retry?.ok === false} aria-label={`Retry ${d.kind === "outbox" ? "outgoing" : "incoming"} message ${d.correlationId}`} onClick={() => void retry(d)}>Retry</Button>
+            <Button tone="ghost" loading={busy === deadKey(d)} disabled={busy !== null || d.retry?.ok === false} aria-label={`Retry ${d.kind === "outbox" ? "outgoing" : "incoming"} message ${d.correlationId}`} onClick={() => void retry(d)}>{busy === deadKey(d) ? "Retrying…" : "Retry"}</Button>
           </li>
         ))}
       </ul>
@@ -384,8 +384,8 @@ export function AdminClasses() {
               <p className="mt-1 text-xs text-ink-2">We only keep a hash of this code. Copy it now; it won't be shown again.</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.link ?? invite.code)}>{invite.link ? "Copy Telegram" : "Copy code"}</Button>
-              {invite.whatsappLink && <Button tone="ghost" onClick={() => void navigator.clipboard?.writeText(invite.whatsappLink!)}>Copy WhatsApp</Button>}
+              <CopyButton text={invite.link ?? invite.code} label={invite.whatsappLink ? "Copy Telegram" : invite.link ? "Copy link" : "Copy code"} />
+              {invite.whatsappLink && <CopyButton text={invite.whatsappLink} label="Copy WhatsApp" />}
               <Button tone="ghost" onClick={() => setInvite(null)}>Done</Button>
             </div>
           </div>
@@ -413,11 +413,11 @@ export function AdminClasses() {
               {roster.length > 0 && (
                 <div className="mt-4 flex flex-wrap items-end gap-2">
                   <Field label="Student"><Select value={sid} onChange={(e) => setPick({ ...pick, [c.id]: e.target.value })}>{roster.map((x) => <option key={x.id} value={x.id}>{x.name}{x.linked ? "" : " (not linked)"}</option>)}</Select></Field>
-                  <Button tone="bus" disabled={m.pending || !st} onClick={() => void m.run(st!.name, "student", c.id, sid)}>Invite student</Button>
-                  <Button tone="ghost" disabled={m.pending || !st} onClick={() => void m.run(`parent of ${st!.name}`, "guardian", c.id, sid)}>Invite parent</Button>
+                  <Button tone="bus" loading={m.pending && m.pendingArgs?.[1] === "student" && m.pendingArgs?.[2] === c.id} disabled={m.pending || !st} onClick={() => void m.run(st!.name, "student", c.id, sid)}>{m.pending && m.pendingArgs?.[1] === "student" && m.pendingArgs?.[2] === c.id ? "Inviting…" : "Invite student"}</Button>
+                  <Button tone="ghost" loading={m.pending && m.pendingArgs?.[1] === "guardian" && m.pendingArgs?.[2] === c.id} disabled={m.pending || !st} onClick={() => void m.run(`parent of ${st!.name}`, "guardian", c.id, sid)}>{m.pending && m.pendingArgs?.[1] === "guardian" && m.pendingArgs?.[2] === c.id ? "Inviting…" : "Invite parent"}</Button>
                 </div>
               )}
-              <Button tone="ghost" className="mt-2" disabled={m.pending} onClick={() => void m.run(`teacher for ${c.name}`, "teacher", c.id)}>Invite a teacher</Button>
+              <Button tone="ghost" className="mt-2" loading={m.pending && m.pendingArgs?.[1] === "teacher" && m.pendingArgs?.[2] === c.id} disabled={m.pending} onClick={() => void m.run(`teacher for ${c.name}`, "teacher", c.id)}>{m.pending && m.pendingArgs?.[1] === "teacher" && m.pendingArgs?.[2] === c.id ? "Inviting…" : "Invite a teacher"}</Button>
             </Card>
           );
         })}
@@ -448,7 +448,7 @@ function RosterReview() {
     <>
       <PeopleHeader />
       <PageHeader level={2} kicker={`Import · ${ri.fileName}`} title="Check possible duplicates">
-        <Button disabled={open > 0 || m.pending} onClick={() => void m.run()}>{open > 0 ? `${open} left to decide` : m.pending ? "Importing…" : `Import ${ri.total} rows`}</Button>
+        <Button loading={m.pending} disabled={open > 0} onClick={() => void m.run()}>{open > 0 ? `${open} left to decide` : m.pending ? "Importing…" : `Import ${ri.total} rows`}</Button>
       </PageHeader>
       {m.error && <div className="mb-4"><ProblemNotice compact problem={m.error} /></div>}
       <p className="mb-6 max-w-2xl text-ink-2"><strong className="text-ink">{ri.clean} rows are ready.</strong> {ri.conflicts.length} look like someone already on the roster. Nothing is saved until you decide each one.</p>
@@ -581,7 +581,7 @@ function PolicyEditor() {
               <p className="text-sm font-semibold">{changes.length ? `Changes: ${changes.join("; ")}` : "No changes yet."}</p>
               <div className="mt-3 flex flex-wrap items-end gap-3">
                 <div className="min-w-60 flex-1"><Field label="What changed and why"><Textarea rows={1} required value={note} onChange={(e) => setNote(e.target.value)} placeholder="Shorter quiet hours after exams" /></Field></div>
-                <Button disabled={!changes.length || !note.trim() || m.pending}>{m.pending ? "Publishing…" : `Publish v${current.version + 1}`}</Button>
+                <Button loading={m.pending} disabled={!changes.length || !note.trim()}>{m.pending ? "Publishing…" : `Publish v${current.version + 1}`}</Button>
               </div>
               {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
             </form>
