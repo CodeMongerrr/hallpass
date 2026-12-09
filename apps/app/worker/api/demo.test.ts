@@ -72,6 +72,7 @@ describe("demo reset", () => {
     // A demo day: someone submits, a test assignment appears, a real tester is linked and switched to a persona,
     // and staging has rotated every password.
     await env.d1.prepare("UPDATE work_items SET state = 'completed' WHERE id = 'wi_riya_fr'").run();
+    await env.d1.prepare("INSERT INTO briefs (id, school_id, class_id, author_id, pasted_text, state, created_at, updated_at) VALUES ('br_demo', 'sch_demo', 'cls_7b', 'usr_rao', 'x', 'published', 0, 0)").run(); // its assignment goes in the reset, so it must too
     await (await as("usr_rao")).createAssignment({ classId: "cls_7b", title: "Made during the demo", instructions: "x", dueAt: "2026-12-20T10:00:00+05:30" });
     await env.d1.prepare("INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('usr_tester', 'sch_demo', 'teacher', 'Real tester', 'en', 0)").run();
     await db.insert(t.channelIdentities).values({ channel: "telegram", channelUserId: "tg_real", userId: "usr_tester", schoolId: "sch_demo", personaUserId: "usr_riya" });
@@ -83,6 +84,7 @@ describe("demo reset", () => {
     expect(await count("SELECT count(*) AS n FROM work_items WHERE school_id = 'sch_demo'")).toBe(works);
     expect((await db.query.workItems.findFirst({ where: eq(t.workItems.id, "wi_riya_fr") }))!.state).toBe("in_progress");
     expect(await count("SELECT count(*) AS n FROM assignments WHERE title = 'Made during the demo'")).toBe(0);
+    expect(await count("SELECT count(*) AS n FROM briefs WHERE id = 'br_demo'")).toBe(0);
     expect(await db.query.channelIdentities.findFirst({ where: eq(t.channelIdentities.channelUserId, "tg_real") })).toMatchObject({ userId: "usr_tester", personaUserId: "usr_riya" });
     expect(await count("SELECT count(*) AS n FROM users WHERE id = 'usr_tester'")).toBe(1);
     const pw = await env.d1.prepare("SELECT DISTINCT password FROM auth_account WHERE userId IN (SELECT id FROM users WHERE school_id = 'sch_demo')").all<{ password: string }>();
