@@ -56,7 +56,7 @@ export type CreateInviteReq =
   | { role: "teacher"; classId?: string }
   | { role: "student"; studentId: string }
   | { role: "guardian"; studentId: string };
-export type CreateInviteRes = { code: string; expiresAt: string; telegramLink: string | null };
+export type CreateInviteRes = { code: string; expiresAt: string; telegramLink: string | null; whatsappLink?: string | null };
 
 export type ReminderSettings = {
   quietStart: string; quietEnd: string; telegramReminders: boolean;
@@ -186,7 +186,10 @@ export type GuardianChild = { studentId: string; firstName: string; classId: str
 export type GuardianUpdate = { id: string; studentId: string; firstName: string; kind: "overdue" | "stuck"; assignmentTitle: string; subject: string | null; dueAt: string; sentAt: string; seenAt: string | null };
 // GET /api/guardian/delivery -> GuardianDelivery     PUT /api/guardian/delivery { studentId, messages } -> GuardianDelivery
 //   Seeing a child's page and getting chat messages about them are separate: pausing messages keeps the page.
-export type GuardianDelivery = { telegramLinked: boolean; locale: string; children: { studentId: string; firstName: string; messages: boolean }[] };
+export type GuardianDelivery = {
+  telegramLinked: boolean; whatsappLinked?: boolean; discordLinked?: boolean; preferredChannel?: "telegram" | "whatsapp" | "discord" | null;
+  locale: string; children: { studentId: string; firstName: string; messages: boolean }[];
+};
 // POST /api/work/:id/transition -> WorkItem   (student: progress|stuck|submit; teacher: unblock|request_revision|complete)
 export type WorkTransitionReq = { event: WorkEvent; reason?: string };
 
@@ -438,7 +441,7 @@ export type InviteState = "pending" | "accepted" | "expired" | "revoked";
 export type InviteRow = { id: string; role: Role; state: InviteState; classId: string | null; className: string | null; studentId: string | null; studentName: string | null; createdAt: string | null; expiresAt: string; usedAt: string | null };
 // POST /api/invites/:id/revoke -> InviteRow
 // GET  /api/invites/preview?code=  public, rate limited -> InvitePreview: the school and what the link is for, no names
-export type InvitePreview = { valid: true; school: string; role: Role; className: string | null; expiresAt: string } | { valid: false; message: string };
+export type InvitePreview = { valid: true; school: string; role: Role; className: string | null; expiresAt: string; whatsappLink?: string | null } | { valid: false; message: string };
 // POST /api/invites/accept { code }  signed in: links this account (same school, same role), e.g. a parent's second child
 export type AcceptInviteReq = { code: string };
 export type AcceptInviteRes = { role: Role; classId: string | null; studentId: string | null };

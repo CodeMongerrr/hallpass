@@ -9,6 +9,7 @@ import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
 import { briefingMenu, onBriefingButton } from "../jobs/briefing";
+import { ackLatestInChat, digestForChat, onDigestButton, onEscalationButton, onQuietButton, quietMenu } from "../jobs/family-digest";
 import { onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
@@ -189,6 +190,39 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   }
   if (e.kind === "button" && e.button?.proposalId === "brf") {
     await reply(await onBriefingButton(env, actor, e.button.choice), { dm: true });
+    return true;
+  }
+  if (fixed === "/digest") {
+    const arg = (e.text ?? "").trim().split(/\s+/)[1];
+    const m = actor.role !== "guardian" ? { text: "/digest is for families. Send /status or /mywork." }
+      : arg === "web" || arg === "weekly" ? await onDigestButton(env, actor, `cad:${arg === "web" ? "web_only" : "weekly"}`, e.correlationId) : await digestForChat(env, actor, e.correlationId);
+    await reply(m.text, { dm: true, buttons: "buttons" in m ? m.buttons : undefined });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "dig") {
+    const m = await onDigestButton(env, actor, e.button.choice, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (fixed === "/quiet" || fixed === "/resume") {
+    const arg = fixed === "/resume" ? "resume" : (e.text ?? "").trim().split(/\s+/)[1];
+    const m = await quietMenu(env, actor, arg, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "quiet") {
+    const m = await onQuietButton(env, actor, e.button.choice, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "esc") {
+    const m = await onEscalationButton(env, actor, e.button.choice, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (actor.role === "guardian" && e.chat.type === "private" && e.kind === "text" && /^(seen|ok seen|dekh liya|theek hai,? dekh liya)[.! ]*$/i.test((e.text ?? "").trim())) {
+    const m = await ackLatestInChat(env, actor, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
     return true;
   }
   if (fixed === "/channels") {

@@ -63,3 +63,21 @@ export const staffPrefs = sqliteTable("staff_prefs", {
   briefingAt: text("briefing_at").notNull().default("07:30"), // "HH:MM", school time
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+// A weekly digest card for one guardian about one child (#79): what the family may see, as of the Sunday it was made.
+// The chat copy is separate (outbox); the card stays on the web whatever the delivery settings say.
+export const familyDigests = sqliteTable("family_digests", {
+  id: text("id").primaryKey(), schoolId: text("school_id").notNull(), guardianId: text("guardian_id").notNull(), studentId: text("student_id").notNull(),
+  weekOf: text("week_of").notNull(), // school date (YYYY-MM-DD) of the Sunday it was made
+  text: text("text").notNull(), language: text("language").notNull(), source: text("source", { enum: ["model", "template"] }).notNull(),
+  note: text("note"), // why it isn't in the guardian's language, or why it is the plain template; null when nothing to say
+  todo: text("todo", { mode: "json" }).$type<string[]>().notNull(), // "What you can do", plain and deterministic
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(), seenAt: integer("seen_at", { mode: "timestamp_ms" }),
+}, (t) => [uniqueIndex("fd_once").on(t.guardianId, t.studentId, t.weekOf), index("fd_guardian").on(t.schoolId, t.guardianId)]);
+
+// A guardian's digest cadence: "weekly" sends the card to chat as well; "web_only" keeps it on the Updates page.
+export const guardianPrefs = sqliteTable("guardian_prefs", {
+  userId: text("user_id").primaryKey(), schoolId: text("school_id").notNull(),
+  digest: text("digest", { enum: ["weekly", "web_only"] }).notNull().default("weekly"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});

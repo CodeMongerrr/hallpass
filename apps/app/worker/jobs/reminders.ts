@@ -135,10 +135,10 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
     // Insert-or-ignore: two sweeps racing both enqueue the same idem key (one send) and one row wins here.
     // Each decision and its messages join the assignment's story, so Activity follows a reminder from decision to delivery.
     const chains = new Map<string, string>();
-    const record = async (it: Item, rule: string, slot: string, decision: string, outboxId: string | null) => {
+    const record = async (it: Item, rule: string, slot: string, decision: string, outboxId: string | null, decisionId = crypto.randomUUID()) => {
       if (!opts.dryRun) {
         const res = await env.DB.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-          .bind(crypto.randomUUID(), s.id, it.id, rule, slot, decision, pol.version, outboxId, now).run();
+          .bind(decisionId, s.id, it.id, rule, slot, decision, pol.version, outboxId, now).run();
         if (res.meta.changes) await env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'reminder.decided', 'work_item', ?, ?, ?, ?)`)
           .bind(crypto.randomUUID(), s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it.id, decision === "send" ? "ok" : "skipped",
             JSON.stringify({ rule, decision, ...(outboxId && quiet ? { heldUntil: new Date(quiet).toISOString() } : {}) }), now).run();
@@ -161,8 +161,9 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
         const to = d.audience === "student" ? await studentChat(env, it, s.id) : d.audience === "guardian" && pol.ladder.guardian ? await guardianChats(env, it, s.id) : [];
         const o = deliveryOutcome(d, { destinations: to.length, quiet, approval });
         if (o.outcome && d.audience) tally(o.outcome, d.audience, o.outcome === "queued" || o.outcome === "held_quiet" ? to.length : 1);
-        if (o.sends && !opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone);
-        await record(it, d.rule, slot, o.decision, outboxId);
+        const decisionId = crypto.randomUUID();
+        if (o.sends && !opts.dryRun) for (const chatId of to) outboxId = await enqueueReminder(env, s.id, await assignmentChain(env, s.id, it.assignmentId, chains), it, d.rule, slot, chatId, quiet, s.timezone, decisionId);
+        await record(it, d.rule, slot, o.decision, outboxId, decisionId);
       }
     }
     for (const [assignmentId, list] of teacherDigest) {
@@ -219,10 +220,14 @@ export function previewDelivery(pol: ReminderSettings, tz: string, now: number):
   ] };
 }
 
-const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, to: Dest, quiet: number | null, tz: string) =>
+const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, to: Dest, quiet: number | null, tz: string, decisionId?: string) =>
   enqueue(env, {
     idemKey: `remind:${it.id}:${rule}:${slot}:${to.id}`, schoolId, correlationId, channel: to.channel, chatId: to.chatId, notBefore: quiet ?? undefined,
-    payload: { kind: "text", text: message(rule, it, due(it.dueAt, tz)) },
+    payload: {
+      kind: "text",
+      text: message(rule, it, due(it.dueAt, tz)),
+      ...(decisionId && rule.endsWith("_guardian") ? { buttons: [[{ id: `p:esc:seen:${decisionId}`, label: "Seen" }]] } : {}),
+    },
   });
 
 async function studentChat(env: Env, it: Item, schoolId: string): Promise<Dest[]> {
@@ -382,7 +387,7 @@ export async function decideReminder(env: Env, actor: Actor, decisionId: string,
     if (!to.length) decision = "suppressed";
     else {
       const quiet = quietUntil(now, r.timezone, pol.quietStart, pol.quietEnd);
-      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, chain, r, r.rule, r.slot, chatId, quiet, r.timezone);
+      for (const chatId of to) outboxId = await enqueueReminder(env, actor.schoolId, chain, r, r.rule, r.slot, chatId, quiet, r.timezone, decisionId);
       decision = "send";
     }
   }

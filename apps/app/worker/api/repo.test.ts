@@ -4,7 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from "@hallpass/core";
 import { schema as t, type DB } from "@hallpass/db";
 import { actors, as, fixture, testDb } from "./test-db";
 import { traceFacts, type TraceEvent } from "@hallpass/ai";
-import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, purgeIdempotency, redeemInvite, sha256Hex } from "./repo";
+import { claimIdempotency, decidingEvent, finishIdempotency, loadActor, previewInvite, purgeIdempotency, redeemInvite, sha256Hex } from "./repo";
 
 let env: Awaited<ReturnType<typeof testDb>>;
 let db: DB;
@@ -213,13 +213,17 @@ describe("roster", () => {
 
 describe("invites", () => {
   it("stores codes hashed, redeems once, and binds role and record", async () => {
-    const inv = await as(db, actors.teacher).createInvite({ role: "guardian", studentId: "s2" }, "hallpass_aibot");
+    const inv = await as(db, actors.teacher).createInvite({ role: "guardian", studentId: "s2" }, "hallpass_aibot", "+91 98000 11223");
     expect(inv.telegramLink).toBe(`https://t.me/hallpass_aibot?start=${inv.code}`);
+    expect(inv.whatsappLink).toBe(`https://wa.me/919800011223?text=JOIN%20${inv.code}`);
+    expect(await previewInvite(db, inv.code, new Date(), "+91 98000 11223")).toMatchObject({ valid: true, role: "guardian", whatsappLink: inv.whatsappLink });
     const row = (await db.select().from(t.invites)).at(-1)!;
     expect(row.codeHash).toBe(await sha256Hex(inv.code));
     expect(JSON.stringify(row)).not.toContain(inv.code);
     const { userId } = await redeemInvite(db, { code: inv.code, name: "Aarav's mum", email: "mum@x.test", passwordHash: "h", correlationId: "c" });
     expect(await loadActor(db, userId)).toMatchObject({ role: "guardian", schoolId: "A", childIds: ["s2"] });
+    await db.insert(t.channelIdentities).values({ channel: "whatsapp", channelUserId: "919811112222", userId, schoolId: "A", preferred: true });
+    expect(await as(db, (await loadActor(db, userId))!).guardianDelivery()).toMatchObject({ telegramLinked: false, whatsappLinked: true, preferredChannel: "whatsapp" });
     await expect(redeemInvite(db, { code: inv.code, name: "again", email: "again@x.test", passwordHash: "h", correlationId: "c" })).rejects.toThrow(NotFoundError);
   });
 

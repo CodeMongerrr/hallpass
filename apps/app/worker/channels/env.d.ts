@@ -6,6 +6,7 @@ interface Env {
   OPS_TOKEN?: string;
   WHATSAPP_TOKEN?: string; // Cloud API access token
   WHATSAPP_PHONE_NUMBER_ID?: string; // the sending number's id (not the phone number)
+  WHATSAPP_PHONE_NUMBER?: string; // visible E.164 phone number for wa.me invite links (e.g. +15550001111)
   WHATSAPP_APP_SECRET?: string; // signs webhook POSTs (X-Hub-Signature-256)
   WHATSAPP_VERIFY_TOKEN?: string; // our string for Meta's webhook GET handshake
   WHATSAPP_TEMPLATE?: string; // approved utility template, one body parameter: used after the 24 h window

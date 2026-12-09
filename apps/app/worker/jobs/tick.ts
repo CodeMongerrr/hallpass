@@ -6,6 +6,7 @@ import { syncAllGuilds } from "../channels/discord-guild";
 import { gatewayOn } from "../channels/discord-gateway";
 import { announceRecent } from "../channels/announce";
 import { doubtReplies } from "./doubt-replies";
+import { familyDigests } from "./family-digest";
 import { insightBatch } from "./insights";
 import { lessonPrompts } from "./lesson-prompt";
 import { reconcile } from "./reconcile";
@@ -26,6 +27,7 @@ export async function runTick(env: Env, now: number, quarter: boolean): Promise<
     ["discord_roles", () => syncAllGuilds(env)],
     ["idempotency_purge", () => purgeIdempotency(makeDb(env.DB), new Date(now))],
     ["insights", () => insightBatch(env, now)],
+    ["family_digests", () => familyDigests(env, now)],
     ...(gatewayOn(env) ? [["discord_gateway", () => env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] as [string, () => Promise<unknown>]] : []),
   );
   const results = await Promise.allSettled(jobs.map(([, run]) => run()));
