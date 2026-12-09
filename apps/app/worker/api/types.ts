@@ -180,6 +180,13 @@ export type GuardianWorkItem = {
 };
 // GET /api/guardian/children -> GuardianChild[]  (guardians only: their opted-in children)
 export type GuardianChild = { studentId: string; firstName: string; classId: string; className: string };
+// GET  /api/guardian/updates -> GuardianUpdate[]   messages sent to this family about their own children, newest first
+// POST /api/guardian/updates/:id/seen -> GuardianUpdate   a lasting receipt; seen twice keeps the first time.
+//   Seen never closes anything for the child.
+export type GuardianUpdate = { id: string; studentId: string; firstName: string; kind: "overdue" | "stuck"; assignmentTitle: string; subject: string | null; dueAt: string; sentAt: string; seenAt: string | null };
+// GET /api/guardian/delivery -> GuardianDelivery     PUT /api/guardian/delivery { studentId, messages } -> GuardianDelivery
+//   Seeing a child's page and getting chat messages about them are separate: pausing messages keeps the page.
+export type GuardianDelivery = { telegramLinked: boolean; locale: string; children: { studentId: string; firstName: string; messages: boolean }[] };
 // POST /api/work/:id/transition -> WorkItem   (student: progress|stuck|submit; teacher: unblock|request_revision|complete)
 export type WorkTransitionReq = { event: WorkEvent; reason?: string };
 
@@ -495,6 +502,24 @@ export type UpdateBriefReq = { version: number; values: Partial<Record<BriefFiel
 // POST /api/briefs/:id/approve { version, targets?, audienceHash? } -> { brief, assignment }   publishes once; a repeat
 //   returns the same assignment. 409 if the brief changed since that version, or (audience_changed) if the recipients
 //   moved since the preview; 400 while questions are open.
+// ---------- test papers (#82) ----------
+// Teacher of the class (and admin) only. questions is the teacher copy: students never get it, only the assignment's
+// paper text (prompts, options, marks). GET /api/tests?classId= -> TestPaper[]   GET /api/tests/:id -> TestPaper
+export type TestPaper = {
+  id: string; classId: string; title: string; subject: string | null; durationMin: number; totalMarks: number;
+  questions: import("./paper-rules").PaperQuestion[]; state: "draft" | "published"; version: number; assignmentId: string | null; updatedAt: string;
+};
+// POST /api/tests -> TestPaper (a blank draft)
+export type CreateTestPaperReq = { classId: string; title: string; subject?: string; durationMin: number; totalMarks: number };
+// PUT /api/tests/:id -> TestPaper   409 if version isn't the current one or the paper is published
+export type UpdateTestPaperReq = { version: number; title: string; subject?: string; durationMin: number; totalMarks: number; questions: import("./paper-rules").PaperQuestion[] };
+// POST /api/tests/:id/draft -> DraftTestQuestionsRes   adds drafted questions after the teacher's; the document must be extracted
+// POST /api/tests/:id/questions/:qid/redraft { version } -> DraftTestQuestionsRes   replaces that one question only
+export type DraftTestQuestionsReq = { version: number; documentId: string; sectionIds: number[]; mix: Partial<Record<import("./paper-rules").PaperQuestionType, number>>; marksEach?: Partial<Record<import("./paper-rules").PaperQuestionType, number>> };
+export type DraftTestQuestionsRes = { paper: TestPaper; added: number; withheld: number; modelAvailable: boolean };
+// POST /api/tests/:id/publish -> TestPaper   400 with problems while the marks don't add up or a key is missing
+export type PublishTestPaperReq = { version: number; dueAt: string; targets?: Target[]; audienceHash?: string };
+
 export type ApproveBriefReq = { version: number; targets?: Target[]; audienceHash?: string }; // audienceHash from POST /api/assignments/preview
 export type ApproveBriefRes = { brief: Brief; assignment: AssignmentSummary };
 // POST /api/briefs/:id/reject -> Brief

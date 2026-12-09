@@ -9,6 +9,7 @@ import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
 import { briefingMenu, onBriefingButton } from "../jobs/briefing";
+import { onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
@@ -479,6 +480,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
   if (await onDraftButton(ctx, b.proposalId, b.choice)) return;
+  if (b.proposalId === "hand") return onHandInButton(ctx, chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId), b.choice);
   if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)

@@ -451,13 +451,19 @@ export function TeacherOverview() {
   useEffect(() => { const t = setInterval(() => setClock(Date.now()), 60_000); return () => clearInterval(t); }, []);
   const minute = DEMO ? minuteOf(clock) : schoolMinute(s.school.timezone, new Date(clock));
   const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
-  const day = dayAround(s.timetable.filter((x) => x.teacherId === me), minute);
+  const changes = useDayChanges(date);
+  // Lessons this teacher has said yes to covering join their day, labelled as cover; ones not yet answered stay
+  // in "What changed today" until they accept.
+  type DaySlot = (typeof s.timetable)[number] & { cover?: { forTeacher: string | null; className: string | null; roomName: string | null } };
+  const covering: DaySlot[] = (changes.day?.changes ?? []).filter((c) => c.kind === "covering" && c.accepted)
+    .map((c) => ({ id: c.slotId, teacherId: me, roomId: "", weekday: 0, start: c.start, end: c.end, subject: c.subject ?? undefined, cover: { forTeacher: c.otherTeacher, className: c.className, roomName: c.roomName } }));
+  const day = dayAround<DaySlot>([...s.timetable.filter((x) => x.teacherId === me), ...covering.filter((c) => !s.timetable.some((x) => x.id === c.id && x.teacherId === me))], minute);
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
-  const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
-  const changes = useDayChanges(date);
+  const cls = (slot: DaySlot) => slot.cover?.className ?? s.classes.find((c) => c.id === slot.classId)?.name;
   const room = (id?: string) => s.rooms.find((r) => r.id === id)?.name;
-  const roomOf = (slot: { id: string; roomId?: string }) => changes.movedRoom(slot.id) ?? room(slot.roomId);
+  const roomOf = (slot: DaySlot) => slot.cover?.roomName ?? changes.movedRoom(slot.id) ?? room(slot.roomId);
+  const coverNote = (slot: DaySlot) => slot.cover ? `Cover${slot.cover.forTeacher ? ` for ${slot.cover.forTeacher}` : ""}` : null;
   const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
   // Oldest hand-in first: it has waited longest for feedback.
   const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).sort((a, b) => a.lastActivityAt - b.lastActivityAt);
@@ -476,8 +482,8 @@ export function TeacherOverview() {
     return (
       <Card className={cx("p-5", tag === "Now" && "bg-bus-soft")} as="div">
         <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {slot.start}–{slot.end}</p>
-        <p className="mt-1 text-2xl font-black">{cls(slot.classId) ?? "Duty"} {slot.subject}</p>
-        <p className="text-sm text-ink-2">{roomOf(slot) ?? "Room not set"}</p>
+        <p className="mt-1 text-2xl font-black">{cls(slot) ?? "Duty"} {slot.subject}</p>
+        <p className="text-sm text-ink-2">{roomOf(slot) ?? "Room not set"}{coverNote(slot) && <> · <strong className="text-ink">{coverNote(slot)}</strong></>}</p>
         {action && <LinkButton to={action.to} tone={tag === "Now" ? "bus" : "ghost"} className="mt-3">{action.label}</LinkButton>}
       </Card>
     );
@@ -509,7 +515,7 @@ export function TeacherOverview() {
               return (
                 <li key={x.id} aria-current={current ? "time" : undefined} className={cx("flex flex-wrap items-start justify-between gap-2 py-2.5", past && "text-ink-2")}>
                   <span className="tabular-nums">
-                    <strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
+                    <strong>{x.start}–{x.end}</strong> · {cls(x)} {x.subject}{coverNote(x) && <span className="ml-2"><Tag tone="sky">{coverNote(x)}</Tag></span>}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
                     {why.length > 0 && first && <span className="block text-sm text-ink-2">Why this is here: {why.join(", ")}.</span>}
                   </span>
                   <span className="text-sm text-ink-2">{roomOf(x)}</span>
@@ -536,7 +542,7 @@ export function TeacherOverview() {
             {toMark.slice(0, 3).map((w) => {
               const a = list.find((x) => x.id === w.assignmentId)!, st = s.students.find((x) => x.id === w.studentId);
               return <li key={w.id}><Link to={`/teacher/work/submission/${w.id}`} className="block px-4 py-3 hover:bg-bus-soft">
-                <p className="font-semibold">Give feedback: {st?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(a.classId)} · {a.subject}: {a.title}</span></p>
+                <p className="font-semibold">Give feedback: {st?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {s.classes.find((c) => c.id === a.classId)?.name} · {a.subject}: {a.title}</span></p>
                 <p className="text-sm text-ink-2">Handed in {ago(w.lastActivityAt)}.</p>
               </Link></li>;
             })}
@@ -681,7 +687,7 @@ function WorkHeader() {
   return (
     <>
       <PageHeader title="Academic work"><LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton></PageHeader>
-      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/library", "Library"]]} />
+      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/tests", "Tests"], ["/teacher/work/library", "Library"]]} />
     </>
   );
 }

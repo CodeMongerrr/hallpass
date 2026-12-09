@@ -216,7 +216,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "class_chat.link", "class_chat.unknown_joiner", "telegram.linked", "message.rate_limited", "upload.rejected",
   "submission.moved_to_dm", "proposal.approve", "proposal.reject", "proposal.expired",
   "discord.hallpass", "discord.setup", "discord.sync", "discord.role_reverted",
-  "send_failure", "model_failure", "dlq.retry", "auth.sign_in", "delivery.accepted", "delivery.uncertain", "reminder.decided", "reminder.suppressed", "model.fallback",
+  "send_failure", "model_failure", "dlq.retry", "guardian.seen", "guardian.messages", "auth.sign_in", "delivery.accepted", "delivery.uncertain", "reminder.decided", "reminder.suppressed", "model.fallback",
   "tracker.history", "tracker.location_ignored", "tracker.location_opt_in", "demo.reset",
   "attendance.teacher.leave", "cover.cancel", "lesson.open",
   "document.upload", "document.extract", "me.locale", "translations.read",
@@ -224,6 +224,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "assignment.announced", "channel.prefer", "channel.unlink", "briefing.settings", "group.save", "reminder.run", "insight.draft", "policy.published", "assignment.reschedule", "room.change", "policy.restored", "cover.accept", "cover.decline",
   "invite.revoke", "invite.accept", "student.move", "class.remove_teacher", "coordinator.grades", "user.role",
   "library.create", "library.publish", "library.read", "library.ask",
+  "test_paper.create", "test_paper.read", "test_paper.update", "test_paper.draft", "test_paper.publish",
 ]);
 const plainAction = (a: string) => (KNOWN_ACTIONS.has(a) ? a.replace(/[._]/g, " ") : "an action");
 // Only these detail fields reach the model or the timeline: short codes, never free text people wrote.
