@@ -188,7 +188,8 @@ export function AdminOperations() {
       <HealthPanel />
       <FailedDeliveries />
       <ReminderRunPanel />
-      <div className="mt-6 max-w-xl">{DEMO ? <CostMeter s={s} /> : <NotYet what="The model cost meter" needs={MISSING.cost} />}</div>
+      {/* Live AI spend is in the health panel above; the sample meter only shows in demo mode. */}
+      {DEMO && <div className="mt-6 max-w-xl"><CostMeter s={s} /></div>}
     </>
   );
 }
@@ -409,7 +410,7 @@ export function AdminClasses() {
                 <div className="flex justify-between text-sm"><span>{c.linkedCount} of {plural(c.studentCount, "student")} reachable</span><span className="font-semibold tabular-nums">{pct}%</span></div>
                 <div className="mt-1 h-3 overflow-hidden rounded-full border-2 border-ink bg-white"><div className={cx("h-full", pct < 50 ? "bg-pen" : "bg-go")} style={{ width: `${pct}%` }} /></div>
               </div>
-              <p className="mt-3 flex -space-x-2">{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id); return t && <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
+              <p className="mt-3 flex items-center -space-x-2"><span className="mr-4 text-sm text-ink-2">Teachers</span>{c.teacherIds.map((id) => { const t = s.teachers.find((x) => x.id === id); return t && <span key={id} title={t.name}><Avatar initials={t.initials} className="size-8 text-xs" /></span>; })}</p>
               {roster.length > 0 && (
                 <div className="mt-4 flex flex-wrap items-end gap-2">
                   <Field label="Student"><Select value={sid} onChange={(e) => setPick({ ...pick, [c.id]: e.target.value })}>{roster.map((x) => <option key={x.id} value={x.id}>{x.name}{x.linked ? "" : " (not linked)"}</option>)}</Select></Field>
