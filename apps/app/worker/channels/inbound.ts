@@ -10,7 +10,7 @@ import { PERSONAS } from "../api/repo";
 import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
 import { briefingMenu, onBriefingButton } from "../jobs/briefing";
 import { ackLatestInChat, digestForChat, onDigestButton, onEscalationButton, onQuietButton, quietMenu } from "../jobs/family-digest";
-import { onHandInButton } from "./handin";
+import { handIn, maybePendingHandIn, onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
@@ -64,6 +64,11 @@ export async function processInbound(env: Env, inboundId: string): Promise<"done
     if (status === "dead" && meta.discord?.token && !(err instanceof ModelGaveUp)) {
       await enqueue(env, { idemKey: `failed:${e.id}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: "discord", chatId: e.chat.id,
         payload: { kind: "followup", token: meta.discord.token, text: "Something went wrong on our side. It's logged; please try again in a while." } }).catch(() => undefined);
+    }
+    // Telegram/WhatsApp have no spinner to clear, so a dead tap would look like a dead button: say so, once, in private chats.
+    if (status === "dead" && !meta.discord && e.from.userId && e.chat.type === "private" && !(err instanceof ModelGaveUp)) {
+      await enqueue(env, { idemKey: `failed:${e.id}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: e.channel, chatId: e.chat.id,
+        payload: { kind: "text", text: "That didn't go through on our side, and it's logged. Please send it again in a moment." } }).catch(() => undefined);
     }
     throw err; // the queue handler acks non-retryable errors and retries the rest
   }
@@ -286,6 +291,16 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     }
   }
 
+  const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
+  const studentRepo = actor.role === "student" ? chatRepo(env, makeDb(env.DB), actor, e.correlationId) : null;
+  if (studentRepo && (await maybePendingHandIn(dmCtx, studentRepo))) return true;
+  // An uncaptioned file/photo/voice sent privately (or moved to DM from a class group) by a student is a submission.
+  if (studentRepo && (e.chat.type === "private" || movedToDm) && e.media && !e.text?.trim()) {
+    const ir = { intent: "submission" as const, confidence: 1, entities: {}, missing: [], rationale: "file" };
+    await deps.handle(dmCtx, ir, { result: ir, alternatives: [], decision: "act", warnings: [], promptVersion: "rule", model: "none" });
+    return true;
+  }
+
   const open = await openAssignments(env, actor, e);
   const school = await env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(who.schoolId).first<{ timezone: string }>();
   const classLabel = cc ? (await env.DB.prepare(`SELECT name FROM classes WHERE id = ?`).bind(cc.classId).first<{ name: string }>())?.name : undefined;
@@ -303,7 +318,6 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     await reply(upstream ? MODEL_BUSY_REPLY : MODEL_UNREADABLE_REPLY, { dm: movedToDm || undefined, key: "model_failure" });
     throw new ModelGaveUp((err as Error).message);
   }
-  const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   // Drafting and cancelling assignments is a conversation with its own records (channels/drafts.ts).
   if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "create_assignment") await startDraft(dmCtx, c.result, stripCommand(e.text ?? ""), undefined, briefFile);
   else if (drafts(actor) && c.result.confidence >= MIN_CONFIDENCE && c.result.intent === "cancel_assignment") await startCancel(dmCtx, c.result);
