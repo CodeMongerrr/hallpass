@@ -10,6 +10,7 @@ import { testPapers } from "./test-papers";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { digestCadence, guardianDigests, markDigestSeen, setDigestCadence } from "../jobs/family-digest";
 import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -484,6 +485,11 @@ api.post("/assignments/:id/insight/draft", async (c) => {
 });
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+// Weekly family digests (jobs/family-digest.ts, #79): this guardian's cards, their Seen receipts and their cadence.
+api.get("/guardian/digests", async (c) => c.json(await guardianDigests(c.env, c.var.actor)));
+api.post("/guardian/digests/:id/seen", async (c) => c.json(await markDigestSeen(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.get("/guardian/digest-cadence", async (c) => c.json({ digest: await digestCadence(c.env, c.var.actor) }));
+api.put("/guardian/digest-cadence", async (c) => c.json({ digest: await setDigestCadence(c.env, c.var.actor, (await body(c, z.object({ digest: z.string().max(12) }))).digest, c.get("correlationId")) }));
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
 api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
 api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));

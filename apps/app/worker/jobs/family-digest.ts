@@ -4,6 +4,7 @@
 // subjects, due dates and status. No submissions, no teacher feedback, no doubts, no marks, no other child's data.
 // The wording rules (#32/#99) live in @hallpass/ai's parentDigest, which grounds and checks every claim and falls
 // back to a plain template. Consent and pauses are read again right before the chat copy is queued.
+import { ForbiddenError, NotFoundError, ValidationError, type Actor } from "@hallpass/core";
 import { createHarness, d1RunSink, digestFacts, digestSpendToday, DIGEST_LANGUAGES, type DigestInput, type Harness } from "@hallpass/ai";
 import { db as makeDb } from "@hallpass/db";
 import { enqueue } from "../channels/outbox";
@@ -78,4 +79,106 @@ const LANG_NAME: Record<string, string> = { en: "English", hi: "Hindi", kn: "Kan
 export function digestMessage(card: DigestCard, web?: string) {
   const why = card.note?.startsWith("language_unavailable:") ? `This is in ${LANG_NAME[card.language] ?? "English"} because your language isn't available for updates yet.` : "";
   return [card.text, `What you can do:\n${card.todo.map((t) => `- ${t}`).join("\n")}`, why, web ? `All updates: ${web}/guardian/updates` : ""].filter(Boolean).join("\n\n");
+}
+
+// ---------- the family's own view: web cards, Seen, cadence, and /digest in chat ----------
+
+
+export type GuardianDigest = { id: string; studentId: string; firstName: string; weekOf: string; text: string; language: string; note: string | null; todo: string[]; createdAt: string; seenAt: string | null };
+type Row = { id: string; studentId: string; name: string; weekOf: string; text: string; language: string; note: string | null; todo: string; createdAt: number; seenAt: number | null };
+
+function guardian(a: Actor) { if (a.role !== "guardian") throw new ForbiddenError("role_lacks_action"); return a.childIds ?? []; }
+const view = (r: Row): GuardianDigest => ({ id: r.id, studentId: r.studentId, firstName: r.name.split(" ")[0] ?? r.name, weekOf: r.weekOf, text: r.text, language: r.language, note: r.note,
+  todo: JSON.parse(r.todo) as string[], createdAt: new Date(r.createdAt).toISOString(), seenAt: r.seenAt ? new Date(r.seenAt).toISOString() : null });
+
+// Only this guardian's cards, and only for children they still have consent to see: a changed link hides the card.
+export async function guardianDigests(env: Env, a: Actor, limit = 20): Promise<GuardianDigest[]> {
+  const kids = guardian(a);
+  if (!kids.length) return [];
+  return (await env.DB.prepare(`SELECT d.id, d.student_id AS studentId, st.name, d.week_of AS weekOf, d.text, d.language, d.note, d.todo, d.created_at AS createdAt, d.seen_at AS seenAt
+    FROM family_digests d JOIN students st ON st.id = d.student_id AND st.school_id = d.school_id
+    WHERE d.school_id = ? AND d.guardian_id = ? AND d.student_id IN (SELECT value FROM json_each(?)) ORDER BY d.created_at DESC, st.name LIMIT ?`)
+    .bind(a.schoolId, a.userId, JSON.stringify(kids), limit).all<Row>()).results.map(view);
+}
+
+// A receipt with its time; seen twice keeps the first time. Seen never resolves anything for the child.
+export async function markDigestSeen(env: Env, a: Actor, id: string, correlationId: string): Promise<GuardianDigest> {
+  const mine = (await guardianDigests(env, a, 100)).find((d) => d.id === id);
+  if (!mine) throw new NotFoundError("digest"); // someone else's card, or a child no longer linked: the same answer
+  if (mine.seenAt) return mine;
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE family_digests SET seen_at = ? WHERE id = ? AND guardian_id = ? AND seen_at IS NULL`).bind(now, id, a.userId),
+    env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at)
+      SELECT ?, ?, ?, ?, 'user', 'digest.seen', 'family_digest', ?, 'ok', ?, ? WHERE changes() = 1`).bind(crypto.randomUUID(), a.schoolId, correlationId, a.userId, id, JSON.stringify({ studentId: mine.studentId }), now),
+  ]);
+  return (await guardianDigests(env, a, 100)).find((d) => d.id === id)!;
+}
+
+export type Cadence = "weekly" | "web_only";
+export async function digestCadence(env: Env, a: Actor): Promise<Cadence> {
+  guardian(a);
+  return ((await env.DB.prepare(`SELECT digest FROM guardian_prefs WHERE user_id = ?`).bind(a.userId).first<{ digest: Cadence }>())?.digest) ?? "weekly";
+}
+export async function setDigestCadence(env: Env, a: Actor, digest: string, correlationId: string): Promise<Cadence> {
+  guardian(a);
+  if (digest !== "weekly" && digest !== "web_only") throw new ValidationError("cadence must be weekly or web_only");
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO guardian_prefs (user_id, school_id, digest, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET digest = excluded.digest, updated_at = excluded.updated_at`).bind(a.userId, a.schoolId, digest, now),
+    env.DB.prepare(`INSERT INTO audit_events (id, school_id, correlation_id, actor_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at)
+      VALUES (?, ?, ?, ?, 'user', 'digest.cadence', 'user', ?, 'ok', ?, ?)`).bind(crypto.randomUUID(), a.schoolId, correlationId, a.userId, a.userId, JSON.stringify({ digest }), now),
+  ]);
+  return digest;
+}
+
+type Btn = { id: string; label: string };
+type Chat = { text: string; buttons?: Btn[][] };
+const cadenceButton = (c: Cadence): Btn[] => [c === "weekly" ? { id: "p:dig:cad:web_only", label: "Keep digests on the web only" } : { id: "p:dig:cad:weekly", label: "Send me a weekly copy here" }];
+
+// /digest in chat. One child: their digest now. Two or more: ask which, by first name; the tap decides. A request is
+// explicit, so it is answered even if weekly messages are paused: a pause stops unasked messages only.
+export async function digestForChat(env: Env, a: Actor, correlationId: string, now = Date.now(), h?: Harness): Promise<Chat> {
+  const kids = (await env.DB.prepare(`SELECT st.id, st.name FROM students st WHERE st.school_id = ? AND st.id IN (SELECT value FROM json_each(?)) ORDER BY st.name`)
+    .bind(a.schoolId, JSON.stringify(guardian(a))).all<{ id: string; name: string }>()).results;
+  if (!kids.length) return { text: "I don't have a child of yours with updates switched on. Your school can link them." };
+  if (kids.length > 1) return { text: "Which child's update do you want?", buttons: kids.slice(0, 6).map((k, i) => [{ id: `p:dig:ask:${i}`, label: k.name.split(" ")[0] ?? k.name }]) };
+  return digestFor(env, a, kids[0]!, correlationId, now, h);
+}
+
+async function digestFor(env: Env, a: Actor, child: { id: string; name: string }, correlationId: string, now: number, h?: Harness): Promise<Chat> {
+  const web = (env as { APP_URL?: string }).APP_URL;
+  const recent = (await guardianDigests(env, a, 100)).find((d) => d.studentId === child.id && now - Date.parse(d.createdAt) < 7 * DAY);
+  let card: DigestCard & { id: string };
+  if (recent) card = { id: recent.id, text: recent.text, language: recent.language, source: "template", note: recent.note, todo: recent.todo };
+  else {
+    const s = await env.DB.prepare(`SELECT sc.timezone, u.locale, st.class_id AS cid FROM schools sc JOIN users u ON u.id = ? AND u.school_id = sc.id JOIN students st ON st.id = ? AND st.school_id = sc.id WHERE sc.id = ?`)
+      .bind(a.userId, child.id, a.schoolId).first<{ timezone: string; locale: string; cid: string }>();
+    if (!s) return { text: "I couldn't find that child's updates just now." };
+    const made = await composeDigest(env, h ?? createHarness(env, { sink: d1RunSink(makeDb(env.DB)) }), { locale: s.locale, schoolId: a.schoolId }, { id: child.id, name: child.name, classId: s.cid }, now, s.timezone);
+    if (!made.text) return { text: "I can't put an update together right now. The Updates page on the web has the latest." };
+    const id = crypto.randomUUID(), week = localClock(now, s.timezone).date;
+    await env.DB.prepare(`INSERT INTO family_digests (id, school_id, guardian_id, student_id, week_of, text, language, source, note, todo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      .bind(id, a.schoolId, a.userId, child.id, week, made.text, made.language, made.source, made.note, JSON.stringify(made.todo), now).run();
+    const stored = (await guardianDigests(env, a, 100)).find((d) => d.studentId === child.id && d.weekOf === week)!;
+    card = { ...made, id: stored.id };
+  }
+  const cadence = await digestCadence(env, a);
+  return { text: digestMessage(card, web), buttons: [[{ id: digestButton(card.id), label: "Seen" }], cadenceButton(cadence)] };
+}
+
+// Buttons from the digest messages: p:dig:seen:<id>, p:dig:ask:<index>, p:dig:cad:<weekly|web_only>.
+export async function onDigestButton(env: Env, a: Actor, choice: string, correlationId: string, now = Date.now(), h?: Harness): Promise<Chat> {
+  const m = /^(seen|ask|cad):([\w-]{1,40})$/.exec(choice);
+  if (!m || a.role !== "guardian") return { text: "That button is out of date. Send /digest again." };
+  try {
+    if (m[1] === "seen") { const d = await markDigestSeen(env, a, m[2]!, correlationId); return { text: `Marked as seen${d.seenAt ? ` on ${new Date(d.seenAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}. It stays on your Updates page. Seen doesn't close anything for ${d.firstName}.` }; }
+    if (m[1] === "cad") { const c = await setDigestCadence(env, a, m[2]!, correlationId); return { text: c === "weekly" ? "Done. You'll get a weekly copy here, and every update stays on the web." : "Done. Weekly digests now stay on the web; ask for one any time with /digest." }; }
+    const kids = (await env.DB.prepare(`SELECT st.id, st.name FROM students st WHERE st.school_id = ? AND st.id IN (SELECT value FROM json_each(?)) ORDER BY st.name`).bind(a.schoolId, JSON.stringify(guardian(a))).all<{ id: string; name: string }>()).results;
+    const k = kids[Number(m[2])];
+    return k ? digestFor(env, a, k, correlationId, now, h) : { text: "Your children list changed. Send /digest again." };
+  } catch (err) {
+    if (err instanceof NotFoundError) return { text: "I can't find that update. It may belong to a child who isn't linked to you any more." };
+    throw err;
+  }
 }

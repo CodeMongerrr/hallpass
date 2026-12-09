@@ -8,6 +8,7 @@ import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
+import { digestForChat, onDigestButton } from "../jobs/family-digest";
 import { onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
@@ -181,6 +182,18 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const actor = await loadActor(env, who);
   // Fixed commands answer privately (a work list never lands in a class group) and never go to the classifier.
   const fixed = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/)[0] : undefined;
+  if (fixed === "/digest") {
+    const arg = (e.text ?? "").trim().split(/\s+/)[1];
+    const m = actor.role !== "guardian" ? { text: "/digest is for families. Send /status or /mywork." }
+      : arg === "web" || arg === "weekly" ? await onDigestButton(env, actor, `cad:${arg === "web" ? "web_only" : "weekly"}`, e.correlationId) : await digestForChat(env, actor, e.correlationId);
+    await reply(m.text, { dm: true, buttons: "buttons" in m ? m.buttons : undefined });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "dig") {
+    const m = await onDigestButton(env, actor, e.button.choice, e.correlationId);
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
   if (fixed === "/channels") {
     const m = await channelsMenu(env, actor, { channel: e.channel, id: e.from.channelUserId });
     await reply(m.text, { dm: true, buttons: m.buttons });

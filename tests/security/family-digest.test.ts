@@ -1,9 +1,11 @@
 // #79: the weekly family digest. One card per guardian, child and week; a chat copy only when the family still gets
 // messages about that child and their cadence is weekly; built from what a family may see and nothing else.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHarness, fakeClient } from "../../packages/ai/src";
-import { familyDigests } from "../../apps/app/worker/jobs/family-digest";
-import { makeEnv, seed } from "./harness";
+import { digestCadence, familyDigests, guardianDigests, markDigestSeen, setDigestCadence } from "../../apps/app/worker/jobs/family-digest";
+import { telegramWebhook } from "../../apps/app/worker/channels/gateway";
+import { processInbound } from "../../apps/app/worker/channels/inbound";
+import { fakeTelegram, makeEnv, msgUpdate, post, seed } from "./harness";
 
 const SUN = Date.UTC(2026, 11, 13, 12, 35); // Sunday 13 Dec 2026, 18:05 IST
 const H = 3_600_000;
@@ -67,5 +69,82 @@ describe("weekly cards and chat copies", () => {
     await familyDigests(h.env, SUN, false, "schA", down());
     expect(cards()[0]).toMatchObject({ language: "en", note: "language_unavailable:mr" });
     expect(chat()[0]!.text).toContain("This is in English because your language isn't available for updates yet.");
+  });
+});
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+const gA = { userId: "gA", schoolId: "schA", role: "guardian" as const, childIds: ["stuA", "stu2"] };
+const gX = { userId: "gX", schoolId: "schA", role: "guardian" as const, childIds: [] as string[] };
+
+describe("the family's own cards", () => {
+  it("only this guardian's cards, only for children still linked; Seen keeps its first time and never touches another guardian's card", async () => {
+    await familyDigests(h.env, SUN, false, "schA", down());
+    const mine = await guardianDigests(h.env, gA);
+    expect(mine.map((c) => c.firstName).sort()).toEqual(["Kid", "Riya"]);
+    expect(await guardianDigests(h.env, gX)).toEqual([]);
+    const first = await markDigestSeen(h.env, gA, mine[0]!.id, "c1");
+    expect(first.seenAt).not.toBeNull();
+    expect((await markDigestSeen(h.env, gA, mine[0]!.id, "c2")).seenAt).toBe(first.seenAt); // a second tap keeps the first time
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'digest.seen'`)[0].n).toBe(1);
+    await expect(markDigestSeen(h.env, gX, mine[0]!.id, "c3")).rejects.toThrow(/digest/);
+    expect((await guardianDigests(h.env, { ...gA, childIds: ["stuA"] })).map((c) => c.firstName)).toEqual(["Riya"]); // a changed link hides the card
+  });
+
+  it("cadence: weekly by default; web only is remembered and audited; anything else is refused", async () => {
+    expect(await digestCadence(h.env, gA)).toBe("weekly");
+    expect(await setDigestCadence(h.env, gA, "web_only", "c")).toBe("web_only");
+    expect(await digestCadence(h.env, gA)).toBe("web_only");
+    await expect(setDigestCadence(h.env, gA, "daily", "c")).rejects.toThrow(/weekly or web_only/);
+    await expect(digestCadence(h.env, { userId: "tchA", schoolId: "schA", role: "teacher" })).rejects.toThrow();
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'digest.cadence'`)[0].n).toBe(1);
+  });
+});
+
+describe("/digest in chat", () => {
+  let upd = 9300;
+  const deliver = async (u: unknown) => { const before = h.inbound.length; await telegramWebhook(post(u), h.env); for (const m of h.inbound.slice(before)) await processInbound(h.env, m.body.inboundId); };
+  const tap = (from: number, data: string) => deliver({ update_id: upd++, callback_query: { id: `q${upd}`, from: { id: from, is_bot: false, first_name: "P" }, data, message: { message_id: 1, chat: { id: from, type: "private" } } } });
+  const last = (chat: string) => JSON.parse(h.sql(`SELECT payload FROM outbox WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1`, chat)[0].payload);
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(SUN); // the work above is dated around this Sunday
+    fakeTelegram();
+    h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '778', 'gX', 'schA', 0)`);
+  });
+
+  it("two children: asks which by first name, then gives that child's digest with Seen; the tap marks it once", async () => {
+    await deliver(msgUpdate({ from: 777, chat: 777, text: "/digest" }));
+    expect(last("777").text).toBe("Which child's update do you want?");
+    expect(last("777").buttons.flat().map((b: { label: string }) => b.label)).toEqual(["Kid", "Riya"]);
+    await tap(777, last("777").buttons[1][0].id); // Riya
+    const d = last("777");
+    expect(d.text).toMatch(/^Weekly update for Riya[\s\S]*What you can do:\n- Ask Riya to hand in "Fractions"/);
+    expect(d.text).not.toMatch(/Kid Two/);
+    await tap(777, d.buttons[0][0].id);
+    await tap(777, d.buttons[0][0].id);
+    expect(last("777").text).toMatch(/^Marked as seen on \d+ \w+\. It stays on your Updates page\. Seen doesn't close anything for Riya\./);
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'digest.seen'`)[0].n).toBe(1);
+    expect(h.sql(`SELECT count(*) AS n FROM family_digests`)[0].n).toBe(1); // the same card, not a new one each ask
+  });
+
+  it("another guardian gets none of it, even with the card's id; a pause doesn't stop an explicit ask; web/weekly sets cadence", async () => {
+    await deliver(msgUpdate({ from: 777, chat: 777, text: "/digest" }));
+    await tap(777, last("777").buttons[1][0].id);
+    const id = h.sql(`SELECT id FROM family_digests`)[0].id;
+    await deliver(msgUpdate({ from: 778, chat: 778, text: "/digest" }));
+    expect(last("778").text).toBe("I don't have a child of yours with updates switched on. Your school can link them.");
+    await tap(778, `p:dig:seen:${id}`);
+    expect(last("778").text).toMatch(/can't find that update/);
+    h.sql(`UPDATE student_guardians SET messages_paused_at = 1 WHERE guardian_id = 'gA'`);
+    await deliver(msgUpdate({ from: 777, chat: 777, text: "/digest" }));
+    expect(last("777").text).toBe("Which child's update do you want?");
+    await deliver(msgUpdate({ from: 777, chat: 777, text: "/digest web" }));
+    expect(last("777").text).toMatch(/^Done\. Weekly digests now stay on the web/);
+    expect(await digestCadence(h.env, gA)).toBe("web_only");
+  });
+
+  it("not for staff", async () => {
+    await deliver(msgUpdate({ from: 502, chat: 502, text: "/digest" }));
+    expect(last("502").text).toBe("/digest is for families. Send /status or /mywork.");
   });
 });
