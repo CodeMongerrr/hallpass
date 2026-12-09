@@ -26,12 +26,18 @@ export async function toApiProblem(res: Response): Promise<ApiProblem> {
     try {
       const b = (await res.json()) as { title?: string; code?: string; correlationId?: string; error?: string; reason?: string };
       // Server titles are sometimes codes ("not_your_class", "turnstile"): only show ones written as a sentence.
-      const readable = b.title && /[A-Z]/.test(b.title[0]!) && b.title.includes(" ") ? b.title : friendly(res.status);
+      const known = [b.title, b.reason, b.code, b.error].map((x) => x && BY_CODE[x]).find(Boolean);
+      const readable = known ?? (b.title && /[A-Z]/.test(b.title[0]!) && b.title.includes(" ") ? b.title : friendly(res.status));
       return new ApiProblem(readable, res.status, b.code ?? b.error ?? "internal", b.correlationId ?? cid);
     } catch { /* fall through to the generic message */ }
   }
   return new ApiProblem(friendly(res.status), res.status, "internal", cid);
 }
+
+// Server codes that need their own sentence, because the status alone reads wrong (a 409 here is not a race).
+const BY_CODE: Record<string, string> = {
+  email_taken: "That email already has a Hallpass account. Sign in, or use another email.",
+};
 
 const friendly = (status: number) =>
   status === 401 ? "Your session ended. Sign in again." :
