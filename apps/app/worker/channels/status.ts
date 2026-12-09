@@ -48,7 +48,8 @@ export async function channelStatus(env: Env, schoolId: string, adminId: string)
   const waSet = ["WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"].filter((k) => (env as unknown as Record<string, unknown>)[k]);
   const wa: Pick<ChannelStatus, "state" | "summary" | "next"> = waSet.length < 4
     ? { state: "needs_setup", summary: `${waSet.length} of 4 WhatsApp settings are configured.`, next: "Support adds the WhatsApp test-number settings (docs/CHANNELS.md)." }
-    : { state: "restricted", summary: "Replies work within 24 hours of the person's last message. Later messages need an approved template, and none is set up.", next: "Ask people to message the number first; reminders reach them on Telegram meanwhile." };
+    : !env.WHATSAPP_TEMPLATE ? { state: "restricted", summary: "Replies work within 24 hours of the person's last message. Later messages need an approved template, and none is set up.", next: "Support adds the approved template name (WHATSAPP_TEMPLATE). Until then, people who prefer WhatsApp get later messages only after they write first." }
+    : { state: "connected", summary: "Replies work at any time: after 24 hours they go out in the school's approved template, without buttons.", next: null };
 
   return [
     { channel: "telegram", label: "Telegram class groups and private chats", state: tgState, summary: tgSummary, next: tgNext, people: await people("telegram"), canTest: await mine("telegram"),

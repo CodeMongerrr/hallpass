@@ -8,6 +8,8 @@ interface Env {
   WHATSAPP_PHONE_NUMBER_ID?: string; // the sending number's id (not the phone number)
   WHATSAPP_APP_SECRET?: string; // signs webhook POSTs (X-Hub-Signature-256)
   WHATSAPP_VERIFY_TOKEN?: string; // our string for Meta's webhook GET handshake
+  WHATSAPP_TEMPLATE?: string; // approved utility template, one body parameter: used after the 24 h window
+  WHATSAPP_TEMPLATE_LANG?: string; // its language code, default "en"
   DISCORD_GATEWAY?: string; // "on" runs the Discord Gateway connection (chat messages, instant role checks)
   ENVIRONMENT?: string; // "dev" enables /as personas
   OPENROUTER_API_KEY?: string;

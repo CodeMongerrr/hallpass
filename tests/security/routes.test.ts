@@ -117,6 +117,10 @@ describe("forced briefing", () => {
   it("a routine run outside 07:30-07:59 doesn't send the briefing; force=1 does", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.UTC(2026, 11, 8, 0, 30)); // 06:00 IST
+    // A period today: a teacher with nothing today and nothing pending gets no briefing (#86).
+    h.sql(`INSERT INTO buildings (id, school_id, name) VALUES ('bA', 'schA', 'Main')`);
+    h.sql(`INSERT INTO rooms (id, school_id, building_id, name, x, y, w, h) VALUES ('rA', 'schA', 'bA', '101', 0, 0, 1, 1)`);
+    h.sql(`INSERT INTO timetable_slots (id, school_id, teacher_id, class_id, room_id, subject, weekday, start, "end") VALUES ('tsA', 'schA', 'tchA', 'clsA', 'rA', 'Maths', 2, '09:00', '09:45')`);
     try {
       const auth = { method: "POST", headers: { Authorization: "Bearer ops-token" } };
       expect(((await (await call("/ops/run?job=all&school=schA", auth)).json()) as any).briefing).toEqual({ sent: 0 });

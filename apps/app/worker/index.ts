@@ -13,7 +13,8 @@ import { deliver, type OutboxMsg } from "./channels/outbox";
 import { listDead, retryDead } from "./jobs/dlq";
 import { channelStatus, channelTest } from "./channels/status";
 import { health } from "./jobs/health";
-import { expireCheckins, morningBriefing, reminderSweep } from "./jobs/reminders";
+import { expireCheckins, reminderSweep } from "./jobs/reminders";
+import { briefings } from "./jobs/briefing";
 import { MINUTE, QUARTER, runTick } from "./jobs/tick";
 import "./api/wire"; // Backend plugs its handlers and session into channels/deps
 import { demoReset } from "./api/demo";
@@ -111,7 +112,7 @@ app.post("/ops/run", async (c) => {
   if (job === "sweep" || job === "all") out.sweep = await reminderSweep(c.env, now, schoolId);
   // Outside 07:30-07:59 the briefing only goes out with an explicit force=1: a routine "all" run must not send it
   // early and use up the day's one briefing.
-  if (job === "briefing" || job === "all") out.briefing = await morningBriefing(c.env, now, c.req.query("force") === "1", schoolId);
+  if (job === "briefing" || job === "all") out.briefing = await briefings(c.env, now, c.req.query("force") === "1", schoolId);
   if (job === "checkins" || job === "all") out.checkins = await expireCheckins(c.env, now);
   return c.json(out);
 });

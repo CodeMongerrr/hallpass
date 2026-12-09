@@ -7,7 +7,9 @@ import { enqueue, tg, wa } from "./outbox";
 import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
-import { HINT, myWork, status } from "./commands";
+import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
+import { briefingMenu, onBriefingButton } from "../jobs/briefing";
+import { onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
@@ -180,6 +182,25 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const actor = await loadActor(env, who);
   // Fixed commands answer privately (a work list never lands in a class group) and never go to the classifier.
   const fixed = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/)[0] : undefined;
+  if (fixed === "/briefing") {
+    const m = await briefingMenu(env, actor);
+    await reply(m.text, { dm: true, buttons: m.buttons.length ? m.buttons : undefined });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "brf") {
+    await reply(await onBriefingButton(env, actor, e.button.choice), { dm: true });
+    return true;
+  }
+  if (fixed === "/channels") {
+    const m = await channelsMenu(env, actor, { channel: e.channel, id: e.from.channelUserId });
+    await reply(m.text, { dm: true, buttons: m.buttons });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "route") {
+    const r = await onRoute(env, actor, { channel: e.channel, id: e.from.channelUserId }, e.button.choice, e.correlationId);
+    await reply(r.text, { dm: true, buttons: r.buttons });
+    return true;
+  }
   if (fixed === "/mywork" || fixed === "/status") {
     await reply(fixed === "/mywork" ? await myWork(env, actor) : await status(env, actor), { dm: true });
     return true;
@@ -459,6 +480,7 @@ const APPROVE_ACTION: Record<string, Action> = {
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
   if (await onDraftButton(ctx, b.proposalId, b.choice)) return;
+  if (b.proposalId === "hand") return onHandInButton(ctx, chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId), b.choice);
   if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)

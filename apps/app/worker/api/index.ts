@@ -6,9 +6,11 @@ import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, Rate
 import { db as makeDb } from "@hallpass/db";
 import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { library } from "./library";
+import { testPapers } from "./test-papers";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
 import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -415,6 +417,10 @@ api.get("/files/*", async (c) => {
   return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-disposition": "attachment" } });
 });
 api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
+api.get("/guardian/updates", async (c) => c.json(await c.var.repo.guardianUpdates()));
+api.post("/guardian/updates/:id/seen", async (c) => c.json(await c.var.repo.markUpdateSeen(param(c, "id"))));
+api.get("/guardian/delivery", async (c) => c.json(await c.var.repo.guardianDelivery()));
+api.put("/guardian/delivery", async (c) => { const r = await body(c, z.object({ studentId: id, messages: z.boolean() })); return c.json(await c.var.repo.setGuardianMessages(r.studentId, r.messages)); });
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 // Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.
 api.get("/trace/:correlationId/why", async (c) => {
@@ -479,6 +485,18 @@ api.post("/assignments/:id/insight/draft", async (c) => {
 });
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+// Today at school (jobs/briefing.ts, #86): the same briefing as the morning message, and its settings.
+api.get("/briefing", async (c) => {
+  const a = c.var.actor;
+  if (a.role !== "teacher" && a.role !== "coordinator" && a.role !== "admin") throw new ForbiddenError("role_lacks_action");
+  const p = await c.env.DB.prepare(`SELECT briefing, briefing_at AS at FROM staff_prefs WHERE user_id = ?`).bind(a.userId).first<{ briefing: number; at: string }>();
+  return c.json({ briefing: await composeBriefing(c.env, a), settings: { on: p ? !!p.briefing : true, at: p?.at ?? BRIEFING_DEFAULT_AT } });
+});
+api.patch("/briefing/settings", async (c) => {
+  const r = await setBriefing(c.env, c.var.actor, await body(c, z.object({ on: z.boolean().optional(), at: z.string().max(5).optional() })));
+  if (!r.ok) throw new ValidationError(r.reason);
+  return c.json({ on: r.on, at: r.at });
+});
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
 api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
 api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));
@@ -545,6 +563,45 @@ api.get("/documents/:id/extract", async (c) => {
   const ids = (c.req.query("sections") ?? "").split(",").filter(Boolean).map(Number);
   if (ids.some((n) => !Number.isInteger(n) || n < 0) || ids.length > 50) throw new ValidationError("sections must be ids like 0,2,5");
   return c.json(await c.var.repo.extractSections(param(c, "id"), ids));
+});
+
+// ---------- test papers (#82) ----------
+// A class's teacher builds a paper by hand or drafts questions from their extracted material, edits it, and publishes
+// it as an assignment to the students they pick. Rules live in ./test-papers and ./paper-rules.
+const papers = (c: C) => testPapers(makeDb(c.env.DB), c.var.actor, { correlationId: c.get("correlationId"), files: c.env.FILES });
+const qType = z.enum(["mcq", "true_false", "fill", "short", "long"]);
+const count = z.number().int().min(0).max(20);
+const paperFields = { title: z.string().trim().min(1).max(160), subject: z.string().trim().max(80).optional(), durationMin: z.number().int().min(5).max(360), totalMarks: z.number().int().min(1).max(500) };
+const question = z.object({
+  id: z.string().min(1).max(64), type: qType, prompt: z.string().max(2000), options: z.array(z.string().max(300)).max(8).optional(), answer: z.string().max(3000),
+  rubric: z.string().max(1500).optional(), marks: z.number(), difficulty: z.enum(["easy", "medium", "hard"]), tests: z.string().max(200),
+  source: z.object({ documentId: id, sectionId: z.number().int().min(0), heading: z.string().max(200), quote: z.string().max(600) }).nullable(), flags: z.array(z.string().max(40)).max(10),
+});
+const draftWith = (c: C) => {
+  const meta = { correlationId: c.get("correlationId"), schoolId: c.get("actor").schoolId };
+  const h = createHarness(c.env as never, { sink: d1RunSink(makeDb(c.env.DB)) });
+  return (input: Parameters<typeof h.draftQuestions>[0]) => h.draftQuestions(input, meta);
+};
+const paperLimit = async (c: C) => { if (await rateLimited(c.env, `test_draft:${c.get("actor").userId}`)) throw new RateLimited("rate_limited", 60); };
+api.get("/tests", async (c) => c.json(await papers(c).list(c.req.query("classId") ? id.parse(c.req.query("classId")) : undefined)));
+api.post("/tests", async (c) => c.json(await papers(c).create(await body(c, z.object({ classId: id, ...paperFields }))), 201));
+api.get("/tests/:id", async (c) => c.json(await papers(c).get(param(c, "id"))));
+api.put("/tests/:id", async (c) => c.json(await papers(c).update(param(c, "id"), await body(c, z.object({ version: z.number().int(), ...paperFields, questions: z.array(question).max(60) })))));
+api.post("/tests/:id/draft", async (c) => {
+  await paperLimit(c); // each draft runs the model
+  const r = await body(c, z.object({ version: z.number().int(), documentId: id, sectionIds: z.array(z.number().int().min(0)).min(1).max(8),
+    mix: z.object({ mcq: count, true_false: count, fill: count, short: count, long: count }).partial(), marksEach: z.object({ mcq: count, true_false: count, fill: count, short: count, long: count }).partial().optional() }));
+  return c.json(await papers(c).draft(param(c, "id"), r, draftWith(c)));
+});
+api.post("/tests/:id/questions/:qid/redraft", async (c) => {
+  await paperLimit(c);
+  const { version } = await body(c, z.object({ version: z.number().int() }));
+  return c.json(await papers(c).redraft(param(c, "id"), param(c, "qid"), version, draftWith(c)));
+});
+api.post("/tests/:id/publish", async (c) => {
+  const target = z.object({ kind: z.enum(["class", "group", "student"]), id });
+  const r = await body(c, z.object({ version: z.number().int(), dueAt: z.string().datetime({ offset: true }), targets: z.array(target).max(200).optional(), audienceHash: z.string().max(128).optional() }));
+  return c.json(await papers(c).publish(param(c, "id"), r, c.var.repo));
 });
 
 // ---------- school document library (#80) ----------
@@ -652,7 +709,7 @@ api.post("/doubt-groups", async (c) => c.json(await c.var.repo.groupDoubts(await
 const attStatus = z.enum(["present", "absent", "late", "leave"]);
 const note = z.string().trim().max(300).optional();
 api.post("/attendance/students", async (c) => c.json(await c.var.repo.markStudents(await body(c, z.object({
-  classId: id, date, status: attStatus.optional(), exceptions: z.array(z.object({ studentId: id, status: attStatus, note })).max(200).optional(),
+  classId: id, date, status: attStatus.optional(), exceptions: z.array(z.object({ studentId: id, status: attStatus, note })).max(200).optional(), only: z.boolean().optional(),
 }))), 201));
 api.post("/attendance/teachers", async (c) => c.json(await c.var.repo.markTeachers(await body(c, z.object({
   date, entries: z.array(z.object({ teacherId: id, status: attStatus, note })).min(1).max(200),
@@ -670,6 +727,7 @@ api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.re
 api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
 api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
 api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
+api.post("/cover/:id/respond", async (c) => c.json(await c.var.repo.respondCover(param(c, "id"), await body(c, z.object({ accept: z.boolean(), reason: z.string().max(200).optional() })))));
 // ---------- data & privacy (#89) ----------
 api.get("/privacy", async (c) => c.json(await c.var.repo.privacyOverview()));
 api.post("/privacy/holds", async (c) => { const r = await body(c, z.object({ category: z.string().max(40), reason: z.string().max(200) })); return c.json(await c.var.repo.holdRetention(r.category, r.reason), 201); });

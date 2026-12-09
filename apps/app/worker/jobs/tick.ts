@@ -9,7 +9,8 @@ import { doubtReplies } from "./doubt-replies";
 import { insightBatch } from "./insights";
 import { lessonPrompts } from "./lesson-prompt";
 import { reconcile } from "./reconcile";
-import { expireCheckins, morningBriefing, reminderSweep } from "./reminders";
+import { briefings } from "./briefing";
+import { expireCheckins, reminderSweep } from "./reminders";
 
 export const MINUTE = 60_000;
 export const QUARTER = 15 * MINUTE;
@@ -20,7 +21,7 @@ export async function runTick(env: Env, now: number, quarter: boolean): Promise<
   const jobs: [string, () => Promise<unknown>][] = [["reconcile", () => reconcile(env, now)], ["doubt_replies", () => doubtReplies(env, now)], ["announce", () => announceRecent(env, now)], ["lesson_prompt", () => lessonPrompts(env, now)]];
   if (quarter) jobs.push(
     ["reminders", () => reminderSweep(env, now)],
-    ["briefing", () => morningBriefing(env, now)],
+    ["briefing", () => briefings(env, now)],
     ["checkins", () => expireCheckins(env, now)],
     ["discord_roles", () => syncAllGuilds(env)],
     ["idempotency_purge", () => purgeIdempotency(makeDb(env.DB), new Date(now))],

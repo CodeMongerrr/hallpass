@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hallpass Build Report</title>
+<meta name="claude:search" content="A detailed progress report for Hallpass, a school operations platform built on Cloudflare. It explains in plain technical language what has been built: architecture, data model, access control, reliability, the AI layer, Telegram and Discord, the web app, brand, security fixes, the release process and what is left. It reads like an engineering status document with a yellow header, a message-flow diagram and tables.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering status report for the founder, plain and exact
+   IDEA the hall pass slip: every action carries who, what scope, who approved
+   PICTURE one diagram of a chat message travelling through the system, stage by stage
+   COLOUR school-bus yellow header, ink text, red pen only for what is not done
+   TYPE Archivo for headings, IBM Plex Sans for text, Plex Mono for names in code
+   LAYOUT yellow band with the conclusion and key figures, then the flow diagram, then sections */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121210);--ink:light-dark(#151515,#f1efe6);--soft:light-dark(#5b5850,#aaa79b);--line:light-dark(#e4e1d7,#2e2d28);--card:light-dark(#faf8f1,#1a1a17);--bus:#ffc41f;--busink:#151515;--red:light-dark(#c8231a,#ff6a5c);--ok:light-dark(#1f6b3a,#6fd39a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h2{font-size:clamp(26px,3vw,36px);margin-bottom:12px;text-wrap:balance}
+h3{font-size:19px;margin:24px 0 6px}
+p{margin:0 0 12px;max-width:74ch}
+ul,ol{margin:6px 0 12px;padding-left:20px;max-width:78ch}
+li{margin:3px 0}
+code{font:14px/1.5 "IBM Plex Mono",ui-monospace,monospace;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+a{color:inherit}
+.band{padding:clamp(26px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.top{background:var(--bus);color:var(--busink)}
+.top h1{font-size:clamp(38px,6vw,64px);letter-spacing:-.035em}
+.top p{font-size:18px;max-width:70ch;margin-top:12px}
+.top code{background:#fff6d6;border-color:#e2b800;color:#151515}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:12px;margin-top:22px}
+.fig{background:#fffdf4;color:#151515;border:2px solid #151515;border-radius:6px;padding:10px 14px}
+.fig b{display:block;font:800 clamp(24px,3vw,32px)/1.1 Archivo,sans-serif;white-space:nowrap}
+.fig span{font-size:14px}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+nav.scroll a{flex:none;text-decoration:none;font-size:14px;padding:7px 11px;border-radius:999px;border:1px solid var(--line)}
+nav.scroll a:focus-visible,nav.scroll a:hover{border-color:var(--ink);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+section{border-bottom:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.card h3{margin-top:0;font-size:17px}
+.card p,.card li{font-size:15.5px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:8px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{font-weight:600;font-size:13.5px;color:var(--soft)}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+.tag.ok{border-color:var(--ok);color:var(--ok)}
+.tag.no{border-color:var(--red);color:var(--red)}
+.tag.wait{border-color:#b88a00;color:light-dark(#8a6700,#ffc41f)}
+figure{margin:14px 0 0}
+figcaption{font-size:14.5px;color:var(--soft);margin-top:8px;max-width:84ch}
+svg.dia{display:block;width:100%;min-width:780px;height:auto;color:var(--ink)}
+svg text{font:13px "IBM Plex Sans",sans-serif;fill:currentColor}
+svg .h{font:700 14px Archivo,sans-serif}
+svg .s{font-size:11.5px;fill:var(--soft)}
+.note{font-size:14px;color:var(--soft)}
+.red{color:var(--red)}
+footer{padding:24px max(5vw,16px);font-size:14px;color:var(--soft)}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13.5px}th,td{padding:6px 5px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--soft);font-size:13px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top"><div class="wrap">
+<h1>Hallpass: what is built, as of 8 December 2026</h1>
+<p>Hallpass runs on Cloudflare in two separate environments. Telegram works end to end on staging, the Discord server is built, the AI layer passes its test set, and the web app runs on real data for every role. The biggest open item is running the assignment's 8-step demo end to end on staging; everything it needs is now merged except two Backend changes and your test accounts.</p>
+<div class="figs">
+<div class="fig"><b>10</b><span>pull requests merged</span></div>
+<div class="fig"><b>317</b><span>automated tests</span></div>
+<div class="fig"><b>67/67</b><span>AI intent test set</span></div>
+<div class="fig"><b>38</b><span>database tables</span></div>
+<div class="fig"><b>2</b><span>live environments</span></div>
+<div class="fig"><b>~$0.70</b><span>AI spend so far</span></div>
+</div>
+</div></header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#flow">How a message flows</a><a href="#infra">Cloudflare setup</a><a href="#data">Data</a><a href="#access">Who sees what</a><a href="#reliability">No lost messages</a><a href="#ai">AI layer</a><a href="#channels">Chat channels</a><a href="#web">Web app</a><a href="#brand">Brand</a><a href="#security">Security fixes</a><a href="#process">How we work</a><a href="#prs">Pull requests</a><a href="#left">What is left</a>
+</nav>
+
+<section class="band" id="flow"><div class="wrap">
+<h2>How one message travels through Hallpass</h2>
+<p>Everything in the product hangs off this path. A student types "stuck on Q3" in the 7-B Telegram group; here is what happens, in order.</p>
+<figure>
+<div class="scroll">
+<svg class="dia" viewBox="0 0 1100 300" role="img" aria-label="A chat message goes from Telegram to the webhook, is saved to the database, queued, understood by the AI, checked by the access rules, saved with its audit record and reply, then the reply is sent and dashboards update.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="st"></g>
+</svg>
+</div>
+<figcaption>Black boxes are plain code with fixed rules; the AI only works in box 4, and what it returns is a suggestion until boxes 5 and 6 accept it. Every box writes the same trace ID, so one message can be followed through the whole system.</figcaption>
+</figure>
+<ol>
+<li><b>Webhook.</b> Telegram calls <code>/webhooks/telegram</code> on our Worker. We check a secret header Telegram sends with every call before reading anything.</li>
+<li><b>Saved first.</b> The message is written to the <code>inbound_messages</code> table before we answer Telegram. If the database is down we answer with an error, and Telegram keeps the message and tries again. A duplicate delivery is ignored because each Telegram message ID can only be stored once.</li>
+<li><b>Queued.</b> A small note ("process message X") goes onto a Cloudflare Queue, and Telegram gets its "OK" within a second.</li>
+<li><b>Understood.</b> The queue worker loads who sent it (their linked account, school, role) and asks the AI which of a fixed list of intents this is, for example <code>blocked_help</code>. Low confidence means the bot asks the person instead of guessing.</li>
+<li><b>Checked.</b> A single function, <code>can(actor, action, resource)</code>, decides whether this person may do this to this thing. It has no AI in it.</li>
+<li><b>Saved together.</b> The change (the student's work becomes "blocked"), an audit record and the outgoing reply are written in one database transaction: all three or none.</li>
+<li><b>Sent.</b> A second queue sends the reply to Telegram, retries if Telegram is slow, and records Telegram's message ID. The teacher's dashboard updates live.</li>
+</ol>
+</div></section>
+
+<section class="band" id="infra"><div class="wrap">
+<h2>The Cloudflare setup</h2>
+<p>The whole backend and the web app are one Cloudflare Worker: one program that answers web requests, receives webhooks, processes queues and runs timed jobs. It is deployed twice. Nothing is shared between the two copies, so a staging mistake cannot touch production data.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Piece</th><th>What it does here</th><th>Staging</th><th>Production</th></tr></thead>
+<tbody>
+<tr><td>Worker</td><td>The app: API, webhooks, web pages, queue processing, timed jobs</td><td><code>hallpass-staging</code></td><td><code>hallpass-production</code></td></tr>
+<tr><td>D1</td><td>The database (SQLite). 9 migrations applied, the latest adds <code>job_runs</code></td><td>seeded with the demo school</td><td>empty</td></tr>
+<tr><td>R2</td><td>File storage for PDFs, photos, voice notes, named by their SHA-256 fingerprint</td><td><code>hallpass-files-staging</code></td><td><code>-production</code></td></tr>
+<tr><td>Queues</td><td>Inbound messages, outbound messages, and a dead-letter queue for ones that keep failing</td><td>3 queues</td><td>3 queues</td></tr>
+<tr><td>Durable Objects</td><td><code>SchoolLive</code> holds each school's live dashboard connections; <code>DiscordGateway</code> can hold a connection to Discord</td><td>both</td><td>both</td></tr>
+<tr><td>Workflows</td><td>Document parse, then wait for a teacher's approval, then save; survives restarts</td><td><code>parse-document-staging</code></td><td><code>-production</code></td></tr>
+<tr><td>Workers AI</td><td>Turns PDFs and photos into text, transcribes voice notes, makes search embeddings</td><td>on</td><td>on</td></tr>
+<tr><td>Vectorize</td><td>Search index for school policy questions, 1024 dimensions, filtered by school</td><td>created</td><td>created</td></tr>
+<tr><td>Cron</td><td>Every minute: recover stuck messages. Every 15 minutes: reminders, briefings, role sync, cleanup</td><td>running</td><td class="red">off (free plan limit)</td></tr>
+</tbody></table></div>
+<p class="note">Links: staging https://hallpass-staging.joshionchain.workers.dev · production https://hallpass-production.joshionchain.workers.dev. Secrets (bot tokens, AI key, auth secret) are stored in Cloudflare per environment and in your local <code>.env.staging</code> / <code>.env.production</code>, never in git.</p>
+<h3>Code layout</h3>
+<p>One repository, <code>CodeMongerrr/hallpass</code> (private), about 36,000 lines across 58 commits.</p>
+<ul>
+<li><code>apps/app</code>: the Worker (<code>worker/</code>) and the React web app (<code>src/</code>), built with Vite.</li>
+<li><code>packages/core</code>: shared rules every part uses: the message format, the intent list, <code>can()</code>, the state machines and the error types.</li>
+<li><code>packages/db</code>: the database schema. <code>packages/ai</code>: everything that talks to a model. <code>packages/channels</code>: Telegram and Discord adapters.</li>
+<li><code>docs/</code>: plan, release rules, local testing guide, channel design, threat model, runbook, AI notes, landing brief.</li>
+</ul>
+</div></section>
+
+<section class="band" id="data"><div class="wrap">
+<h2>What the database holds</h2>
+<p>38 tables. Every school-owned row carries a <code>school_id</code>. D1 cannot enforce per-school separation by itself, so all school data is read and written through one function, <code>repo(db, actor)</code>, which adds the school filter and calls <code>can()</code> first.</p>
+<div class="cards">
+<div class="card"><h3>School structure</h3><p><code>schools</code>, <code>grades</code>, <code>classes</code> (each with a join code), <code>users</code>, <code>teacher_classes</code>, <code>students</code>, <code>student_guardians</code>, <code>student_groups</code>, <code>policies</code> (quiet hours, reminder ladder, approval rules, versioned).</p></div>
+<div class="card"><h3>Work</h3><p><code>assignments</code> and <code>assignment_targets</code> (a class, a group or one student), <code>work_items</code> (one per student per assignment, with its state), <code>submissions</code> (numbered attempts), <code>feedback</code>, <code>documents</code>.</p></div>
+<div class="card"><h3>Teacher tracker</h3><p><code>buildings</code>, <code>rooms</code> (with floor-plan coordinates), <code>timetable_slots</code>, <code>teacher_checkins</code>, <code>cover_requests</code>.</p></div>
+<div class="card"><h3>Accounts and linking</h3><p><code>auth_*</code> (login sessions), <code>invites</code> (codes stored only as hashes), <code>channel_identities</code> (which Telegram or Discord account is which person), <code>class_chats</code> (which group is which class), <code>discord_guilds</code>.</p></div>
+<div class="card"><h3>Plumbing</h3><p><code>inbound_messages</code>, <code>outbox</code>, <code>reminder_decisions</code> (every reminder decision, including "skipped"), <code>idempotency_keys</code>, <code>job_runs</code>, <code>demo_requests</code>.</p></div>
+<div class="card"><h3>AI and audit</h3><p><code>proposals</code> (what the AI suggested, its open questions, approval state), <code>ai_runs</code> (every model call: model, tokens, cost, time, success), <code>audit_events</code> (who did what, outcome, trace ID; no names or message text).</p></div>
+</div>
+<h3>State machines</h3>
+<p>An assignment moves draft → pending approval → published → closed, or cancelled. A student's work moves assigned → in progress → blocked → submitted → revision requested → completed. Each allowed move is a row in a table in <code>packages/core</code>; any other move throws an error. "Overdue" is calculated from the due date, never stored, so a clock change cannot corrupt it.</p>
+</div></section>
+
+<section class="band" id="access"><div class="wrap">
+<h2>Who can see and do what</h2>
+<div class="two">
+<div>
+<p><code>can()</code> checks three things in order: same school, the role is allowed this action, and the relationship (this teacher teaches this class, this is the student's own work, this is the guardian's child). Any "no" is logged as an <code>access_denied</code> audit event without names.</p>
+<ul>
+<li><b>Admin:</b> the whole school. <b>Teacher:</b> their classes; the tracker for the whole school. <b>Student:</b> only their own work. <b>Guardian:</b> only their linked children, in a reduced view.</li>
+<li>Parents get a separate, limited view: first name, title, due date and a plain status. No submission text, files, feedback or "blocked" reasons. They use <code>/api/guardian/children</code>.</li>
+<li>Live dashboard updates are filtered per person at send time: admins get the school, teachers their classes plus tracker and cover, students their own work, parents their children's. The filter is built on the server from the login, so a browser cannot widen it.</li>
+<li>Logins: email and password with server sessions (Better Auth), a bot check (Cloudflare Turnstile) on public forms, rate limits on sign-in and registration.</li>
+<li>Students and parents join with a 6-character code that works once and expires after 72 hours. Groups are bound to a class with <code>/link &lt;code&gt;</code>.</li>
+</ul>
+</div>
+<div>
+<h3>Testing roles with few accounts</h3>
+<p>A dev-only command, <code>/as &lt;person&gt;</code>, lets one linked chat account act as a seeded person (admin, either teacher, Riya, Aarav, Meera, Riya's mother). Every switch is audited and every reply says "Testing as …". It works only when the environment is set to <code>dev</code>; allowing it on staging is a pending Backend change. On Discord the bot also swaps your roles, so you see exactly the channels that person would.</p>
+<h3>Demo logins</h3>
+<p>8 accounts (admin, coordinator, two teachers, three students, one parent) are listed in <code>docs/LOCAL.md</code>. Locally they use the seed password; on staging they use a random password stored in <code>.env.staging</code>, because staging is public.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="reliability"><div class="wrap">
+<h2>Why messages don't get lost</h2>
+<div class="cards">
+<div class="card"><h3>Save before saying OK</h3><p>Telegram only hears "received" after the message is in the database. If saving fails, Telegram retries on its own.</p></div>
+<div class="card"><h3>Every step can repeat safely</h3><p>Queues may deliver a message twice. Each step has a key (Telegram message ID, outbox key, reminder slot), so the second run does nothing.</p></div>
+<div class="card"><h3>A minute-by-minute sweep</h3><p>A timed job looks for messages saved but never processed, or replies never sent, and queues them again. Nothing depends on one queue message arriving.</p></div>
+<div class="card"><h3>Claims with expiry</h3><p>A worker "claims" a row for a short time before working on it. If it crashes, the claim expires and another worker picks it up; two workers cannot send the same reply.</p></div>
+<div class="card"><h3>Failures you can see</h3><p>After 5 (inbound) or 8 (outbound) failed tries a message goes to a dead-letter queue and shows in the admin's "Failed deliveries" panel with a retry button. A message Telegram already confirmed is never resent.</p></div>
+<div class="card"><h3>Form submits once</h3><p>The web app sends a unique key with every save. If the same save arrives twice (a double click, a retry), the server returns the first answer instead of saving again. Keys expire after 24 hours; invite codes are never stored this way.</p></div>
+</div>
+<p>Errors use one set of types (<code>ValidationError</code>, <code>ForbiddenError</code>, <code>UpstreamError</code> and so on), so every part decides "retry or give up" the same way, and the API always answers with a short error, a code and the trace ID, never internal details. A bug found on staging during this work: deployed queues have names like <code>hallpass-inbound-staging</code>, and the code only matched the bare name, so messages were thrown away. It was fixed and is covered by tests.</p>
+</div></section>
+
+<section class="band" id="ai"><div class="wrap">
+<h2>The AI layer</h2>
+<div class="two">
+<div>
+<ul>
+<li><b>Models:</b> Claude Haiku 5.5 for sorting messages, Claude Sonnet 5.5 for reading documents, through OpenRouter. Calls go through Cloudflare AI Gateway when configured, with logging of prompts turned off so student messages are not stored by a third party. Every call has a time limit, one retry, a backup model, and a row in <code>ai_runs</code>.</li>
+<li><b>Intents:</b> 23 fixed intents (create assignment, progress, blocked, submission, feedback, parent opt-in, roster import, teacher check-in, leave request, policy question, unknown, unsafe and others). The answer must fit a strict format or it is retried once and then marked failed. If the sender's role can't do what they asked, the bot asks instead of acting.</li>
+<li><b>Documents:</b> assignment briefs, class rosters (CSV, read by plain code), school policy and timetables. Every extracted field comes with a confidence and the exact sentence it came from, shown to the teacher before approval. Missing or unclear fields become questions.</li>
+<li><b>Injection defence:</b> document text is passed as quoted data, the reading step has no tools it could be tricked into using, and instruction-like text is flagged for the reviewer.</li>
+<li><b>Voice notes</b> are transcribed, then handled like text. <b>Policy questions</b> ("can I submit late?") search the school's own documents and quote the rule.</li>
+</ul>
+</div>
+<div>
+<h3>Parent digest (merged)</h3>
+<p>A weekly summary for each parent in English, Hindi, Kannada or Tamil, built only from their child's actual work. A code check and a second model check look for anything added; if either fails, a plain template in the parent's language goes out instead. Teacher-written text (titles, notes) is cleaned first: links, phone numbers (including spelled-out ones), marks like "18/25", one-time-password or payment wording, and other children's names are removed. There is a daily spending cap per school.</p>
+<h3>Test results</h3>
+<div class="scroll"><table>
+<thead><tr><th>Test set</th><th class="n">Result</th></tr></thead>
+<tbody>
+<tr><td>Intent messages (incl. Hinglish, Hindi, unsafe, wrong role)</td><td class="n">67 / 67</td></tr>
+<tr><td>Unsafe messages handled safely</td><td class="n">7 / 7</td></tr>
+<tr><td>Assignment brief fields</td><td class="n">100%</td></tr>
+<tr><td>Invented digest drafts caught</td><td class="n">20 / 20</td></tr>
+<tr><td>Wrong actions taken</td><td class="n">0</td></tr>
+</tbody></table></div>
+<p class="note">Each real run costs about $0.10; total spent so far is roughly $0.70. The offline version of the test set runs with every normal test run.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="channels"><div class="wrap">
+<h2>Chat channels</h2>
+<div class="cards">
+<div class="card"><h3>Telegram <span class="tag ok">working on staging</span></h3>
+<ul>
+<li>Bot <code>@hallpass_aibot</code>, with privacy mode off so it can read class groups.</li>
+<li>Two groups, "Hallpass 7-B" and "Hallpass 8-A", turned into forum groups with Topics, bound to their classes with <code>/link</code>. The bot is admin with only delete, pin, topics and invite rights.</li>
+<li>Bot photo and class group photos use the new logo.</li>
+<li>Proven: a <code>/link</code> message was stored exactly once, processed once and answered once, checked in the database.</li>
+</ul></div>
+<div class="card"><h3>Discord <span class="tag ok">server built</span></h3>
+<ul>
+<li>A private app "Hallpass" that only you can add to servers.</li>
+<li>Server "Hallpass Demo School", built by <code>/hallpass setup</code>: Welcome, Grade 7, Grade 8 (announcements, classroom, assignments forum, study room each), Parents, Staff (staff room, approvals, cover desk, where-is) and Admin (log), with 10 roles. Running setup again changes nothing.</li>
+<li>Slash commands: <code>/mywork /stuck /submit /here /cover /digest /quiet /link /hallpass</code>. Private answers are shown only to the person who asked.</li>
+<li>Reading ordinary chat needs a permanent connection to Discord; it is built (merged in #1) but switched off until the account is on Workers Paid, because it would use most of the free allowance.</li>
+</ul></div>
+<div class="card"><h3>WhatsApp <span class="tag no">not built</span></h3>
+<ul>
+<li>Designed as the personal channel: parent digests, escalations, student submissions, teacher approvals by button.</li>
+<li>Meta allows groups of at most 8 people, and only for verified businesses, so class groups stay on Telegram and Discord.</li>
+<li>Needs your Meta developer account and up to 5 tester phone numbers.</li>
+</ul></div>
+</div>
+</div></section>
+
+<section class="band" id="web"><div class="wrap">
+<h2>The web app</h2>
+<p>React, served by the same Worker, so the website and the API share one address. It works down to phone width and uses the brand colours and fonts. Every screen has loading, empty and error states; errors show plain words and a copyable trace ID.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Who</th><th>What they get</th></tr></thead>
+<tbody>
+<tr><td>Public</td><td>Simple home page with "Book a demo", school registration, sign-in, invite acceptance. Forms are protected by Turnstile.</td></tr>
+<tr><td>Admin</td><td>School overview (overdue by class and subject, blocked count, approvals waiting, teacher load), classes and invites, roster import review with duplicate rows side by side, policy editor, audit timeline grouped by trace ID, failed deliveries with retry.</td></tr>
+<tr><td>Teacher</td><td>Live class board (assigned, in progress, blocked, submitted, revision, done), document review with source quotes, assignment creation with a warning when a class already has work due that day, submission review and feedback.</td></tr>
+<tr><td>Student</td><td>Their work, due dates, a week view, submit text, file or photo, feedback history.</td></tr>
+<tr><td>Parent</td><td>Their children only, in plain words, with digest settings (language, time, quiet mode).</td></tr>
+<tr><td>Teacher tracker</td><td>The school's floor plan with each teacher in a room, showing where the position came from ("checked in 4 min ago" or "per timetable"), a time slider, and a cover desk that ranks free teachers for an absent teacher's classes. Staff only, and hidden outside school hours.</td></tr>
+</tbody></table></div>
+<p class="note">Sample data can be shown with <code>?demo</code> in development builds only; production builds ignore it.</p>
+</div></section>
+
+<section class="band" id="brand"><div class="wrap">
+<h2>Brand</h2>
+<p>You picked logo direction A: a slip with an H, like a hall pass ticket. The brand kit in <code>brand/</code> has the logo files, colour and type tokens (school-bus yellow <code>#ffc41f</code>, ink <code>#151515</code>, red pen <code>#d8261b</code>, Archivo and IBM Plex), a brand guide page, favicons and app icons, and six link-preview images for the website. The web app uses the same tokens. The logo is applied to the Telegram bot, both class groups, the Discord bot, the Discord app and the Discord server icon. The landing page brief for Claude Design is rewritten to your direction (motion hero, specifications, integrations, footer) and waits in PR #7.</p>
+</div></section>
+
+<section class="band" id="security"><div class="wrap">
+<h2>Security problems found and fixed</h2>
+<p>Every pull request is reviewed and red-teamed before it merges. These are the real problems that process caught.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Problem</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>Anyone could sign in as admin on public staging with the password in the repo</td><td>Staging passwords replaced with a random one</td></tr>
+<tr><td>An admin login on staging could trigger real reminders or rebuild Discord</td><td>Those actions now need a separate secret token outside dev</td></tr>
+<tr><td>Live updates went to every signed-in user, parents included</td><td>Updates filtered per person</td></tr>
+<tr><td>Parents could see a child's "blocked" reason and other work details</td><td>A separate limited parent view</td></tr>
+<tr><td>Teacher-written text could put links, phone numbers, marks or other children's names into parent messages</td><td>Text cleaned before any parent message, with tests for each trick found</td></tr>
+<tr><td>Stored replies (with student work) were never deleted; invite codes were stored in plain text</td><td>Deleted after 24 hours; invite replies never stored</td></tr>
+<tr><td>Discord reconnection could loop or use up the daily login limit</td><td>Proper backoff, fresh sessions where Discord requires them, limit respected</td></tr>
+<tr><td>Teacher positions visible after school hours</td><td>Hidden outside duty hours in the app; server-side check pending</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="process"><div class="wrap">
+<h2>How the team works now</h2>
+<div class="two">
+<div>
+<p>Four engineering seats (UI, Backend, Distributed Systems with red team, AI) each work in their own copy of the repository and own their folders. I own the shared rules, docs, deployment and merging.</p>
+<ul>
+<li>Every change is a small pull request from a short-lived branch; branches are deleted when merged; only squash merges are allowed.</li>
+<li>Before a PR: tests, type check, the seat's own review, then a red-team pass for anything touching logins, permissions, webhooks, uploads, the AI or stored data.</li>
+<li>Before merging: I test the PR combined with current <code>main</code>, then redeploy staging with a script that runs tests and database migrations first. Production can only be deployed from a clean, version-tagged copy.</li>
+</ul>
+</div>
+<div>
+<h3>Versions</h3>
+<div class="scroll"><table>
+<thead><tr><th>Version</th><th>Scope</th><th>State</th></tr></thead>
+<tbody>
+<tr><td>v0.1.0</td><td>Foundation</td><td><span class="tag ok">tagged</span></td></tr>
+<tr><td>v0.2.0</td><td>Deploys and the 8-step scenario on staging</td><td><span class="tag wait">in progress</span></td></tr>
+<tr><td>v0.3.0</td><td>Tracker, briefings, digests, "why", policy Q&amp;A</td><td><span class="tag wait">in progress</span></td></tr>
+<tr><td>v0.4.0</td><td>WhatsApp</td><td><span class="tag no">not started</span></td></tr>
+<tr><td>v0.5.0</td><td>Landing page, production bots, launch setup</td><td><span class="tag no">not started</span></td></tr>
+<tr><td>v1.0.0</td><td>Everything the assignment asks you to submit</td><td><span class="tag no">not started</span></td></tr>
+</tbody></table></div>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="prs"><div class="wrap">
+<h2>Pull requests</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>PR</th><th>What it does</th><th>State</th></tr></thead>
+<tbody id="prt"></tbody>
+</table></div>
+</div></section>
+
+<section class="band" id="left"><div class="wrap">
+<h2>What is left, against the assignment</h2>
+<div class="two">
+<div>
+<h3>Done</h3>
+<p>Domain model, registration and login, invites and linking, document parsing (more than the two types required), the intent layer with an unsafe fallback, the state machines, reminders with quiet hours and escalation, live dashboards, the audit timeline, Telegram end to end, Discord as a second channel, tests and evals, the threat model and the runbook.</p>
+<h3>Still to do</h3>
+<ol>
+<li><b>Run the 8-step demo on staging, end to end, without touching the database.</b> Needs the staging <code>/as</code> switch and server-side tracker privacy (Backend), and your test accounts.</li>
+<li>Merge the open work: #13 (no resends, briefing window), #14 ("why did this happen?"), #7 (landing brief).</li>
+<li>Automatic tests on every PR (GitHub Actions), after Backend fixes one slow test file.</li>
+<li>v0.3.0: cover-desk explanation, allowing safe Hindi titles in digests (#10, #11), indexing policies for search on staging.</li>
+<li>v0.4.0: WhatsApp.</li>
+<li>v0.5.0: the landing page through Claude Design, production bots, a real Turnstile key, a custom domain.</li>
+<li>v1.0.0: README with an architecture diagram, 2 or 3 design decision records, a guide for how a junior adds a feature, the 700-word implementation note, the 8-12 minute demo video, and giving the reviewers access to the repository.</li>
+</ol>
+</div>
+<div>
+<h3 class="red">Needs you</h3>
+<ul>
+<li><b>Workers Paid ($5/month):</b> production cannot run its timed jobs, and the Discord chat connection stays off, until then.</li>
+<li><b>Test accounts:</b> one more Telegram and Discord account for a "student" and one for a "parent".</li>
+<li><b>WhatsApp:</b> a Meta developer account and up to 5 tester phone numbers.</li>
+<li><b>PR #7:</b> merge it yourself, or have another seat review it; I can't merge my own PR without a review.</li>
+<li><b>Before launch:</b> a real Turnstile site key and, if wanted, a domain.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<footer>Hallpass build report. Figures are from the repository, the test runs and the staging environment on 8 December 2026.</footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const PR=[
+[1,'Discord: read ordinary chat through a permanent connection (switched off for now)','merged'],
+[2,'Weekly parent digest in four languages, with text cleaning and a safe fallback','merged'],
+[3,'Every screen of the web app on real data; sample data only in dev builds','merged'],
+[4,'Process messages on the staging and production queues','merged'],
+[5,'Staging and production environments, release rules, local testing guide','merged'],
+[6,'A save submitted twice is stored once; limited parent view','merged'],
+[7,'Landing page brief for Claude Design','open'],
+[8,'Ops actions need a token on staging; briefings survive a missed timer tick','merged'],
+[9,'Tracker map and cover desk on real data','merged'],
+[12,'Live updates go only to people allowed to see them','merged'],
+[13,'Never resend a delivered message; briefing stays in its time window','open'],
+[14,'"Why did this happen?" summary for the admin trace view','open']];
+document.getElementById('prt').innerHTML=PR.map(([n,t,s])=>'<tr><td>#'+n+'</td><td>'+esc(t)+'</td><td><span class="tag '+(s==='merged'?'ok':'wait')+'">'+s+'</span></td></tr>').join('');
+const S=[['1','Telegram','webhook',0],['2','Saved','inbound_messages',0],['3','Queued','Cloudflare Queue',0],['4','Understood','AI intent',1],['5','Checked','can()',0],['6','Saved together','state + audit + reply',0],['7','Sent','outbox + live update',0]];
+const W=132,H=110,G=24,X0=12,Y=70;let g='';
+S.forEach(([n,a,b,ai],i)=>{const x=X0+i*(W+G);g+='<rect x="'+x+'" y="'+Y+'" width="'+W+'" height="'+H+'" rx="8" fill="'+(ai?'#ffc41f':'var(--bg)')+'" stroke="currentColor" stroke-width="'+(ai?1.6:2.4)+'"/>';g+='<text class="h" x="'+(x+12)+'" y="'+(Y+28)+'"'+(ai?' style="fill:#151515"':'')+'>'+n+'. '+esc(a)+'</text><text class="s" x="'+(x+12)+'" y="'+(Y+52)+'"'+(ai?' style="fill:#151515"':'')+'>'+esc(b)+'</text>';if(i<S.length-1)g+='<line x1="'+(x+W)+'" y1="'+(Y+H/2)+'" x2="'+(x+W+G-2)+'" y2="'+(Y+H/2)+'" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>'});
+g+='<text class="s" x="'+X0+'" y="40">plain code with fixed rules: outlined boxes</text><text class="s" x="'+(X0+3*(W+G))+'" y="40">AI suggestion: yellow box</text>';
+g+='<path d="M'+(X0+W/2)+' '+(Y+H+14)+' H'+(X0+6*(W+G)+W/2)+'" stroke="currentColor" stroke-dasharray="4 4" fill="none"/><text class="s" x="'+(X0+2*(W+G))+'" y="'+(Y+H+36)+'">one trace ID follows the message through every step and the audit log</text>';
+document.getElementById('st').innerHTML=g;
+}
+</script>
+</body>
+</html>

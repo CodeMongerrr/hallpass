@@ -1077,7 +1077,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           ops.push(insertIfChanged(db, t.users, { id: gid, schoolId: S, role: "guardian", name: row.guardianName?.trim() || "Guardian", phone: phone || null },
             sql`${studentExists} AND NOT EXISTS ${guardian}`));
           ops.push(db.insert(t.studentGuardians).select(
-            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL WHERE ${studentExists}`,
+            sql`SELECT ${S}, ${studentId}, ${guardian}, NULL, NULL, NULL WHERE ${studentExists}`, // relation, opted in, messages paused
           ).onConflictDoNothing());
         }
       }
@@ -1390,6 +1390,46 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .innerJoin(t.classes, eq(t.classes.id, t.students.classId)).where(and(eq(t.students.schoolId, S), inArray(t.students.id, actor.childIds)));
       return rows.map((r) => ({ studentId: r.id, firstName: r.name.split(" ")[0] ?? r.name, classId: r.classId, className: r.className }));
     },
+    async guardianUpdates(): Promise<T.GuardianUpdate[]> {
+      if (actor.role !== "guardian") { await audit("progress.view", "guardian_updates", null, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      if (!actor.childIds?.length) return [];
+      const rows = await db.select({ d: t.reminderDecisions, a: t.assignments, name: t.students.name, studentId: t.students.id }).from(t.reminderDecisions)
+        .innerJoin(t.workItems, eq(t.workItems.id, t.reminderDecisions.workItemId)).innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId))
+        .innerJoin(t.students, eq(t.students.id, t.workItems.studentId))
+        .where(and(eq(t.reminderDecisions.schoolId, S), inArray(t.workItems.studentId, actor.childIds), inArray(t.reminderDecisions.rule, ["overdue_guardian", "blocked_guardian"]), eq(t.reminderDecisions.decision, "send")))
+        .orderBy(desc(t.reminderDecisions.at)).limit(50);
+      if (!rows.length) return [];
+      const seen = await db.select({ id: t.auditEvents.resourceId, at: t.auditEvents.at }).from(t.auditEvents)
+        .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, "guardian.seen"), eq(t.auditEvents.actorId, actor.userId), inArray(t.auditEvents.resourceId, rows.map((r) => r.d.id))));
+      return rows.map((r) => ({ id: r.d.id, studentId: r.studentId, firstName: r.name.split(" ")[0] ?? r.name, kind: r.d.rule === "blocked_guardian" ? "stuck" : "overdue",
+        assignmentTitle: r.a.title, subject: r.a.subject, dueAt: r.a.dueAt.toISOString(), sentAt: r.d.at.toISOString(),
+        seenAt: seen.filter((x) => x.id === r.d.id).map((x) => x.at.toISOString()).sort()[0] ?? null }));
+    },
+    async markUpdateSeen(id: string): Promise<T.GuardianUpdate> {
+      const u = (await self.guardianUpdates()).find((x) => x.id === id);
+      if (!u) throw new NotFoundError("update");
+      if (u.seenAt) return u; // the first time stays the receipt
+      await audit("guardian.seen", "reminder_decision", id, "ok", { studentId: u.studentId });
+      return (await self.guardianUpdates()).find((x) => x.id === id)!;
+    },
+    async guardianDelivery(): Promise<T.GuardianDelivery> {
+      if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");
+      const u = (await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, actor.userId)) }))!;
+      const linked = !!(await db.query.channelIdentities.findFirst({ where: and(eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.userId, actor.userId), eq(t.channelIdentities.channel, "telegram")) }));
+      const kids = actor.childIds?.length ? await db.select({ id: t.students.id, name: t.students.name, paused: t.studentGuardians.messagesPausedAt }).from(t.studentGuardians)
+        .innerJoin(t.students, eq(t.students.id, t.studentGuardians.studentId))
+        .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.guardianId, actor.userId), inArray(t.studentGuardians.studentId, actor.childIds))) : [];
+      return { telegramLinked: linked, locale: u.locale, children: kids.map((k) => ({ studentId: k.id, firstName: k.name.split(" ")[0] ?? k.name, messages: !k.paused })) };
+    },
+    async setGuardianMessages(studentId: string, messages: boolean): Promise<T.GuardianDelivery> {
+      if (actor.role !== "guardian") throw new ForbiddenError("role_lacks_action");
+      if (!actor.childIds?.includes(studentId)) { await audit("guardian.messages", "student", studentId, "denied", { reason: "not_your_child" }); throw new NotFoundError("student"); }
+      // Takes effect at once: queued family messages are checked against this again just before they go.
+      await batch(db, [db.update(t.studentGuardians).set({ messagesPausedAt: messages ? null : now() })
+        .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.guardianId, actor.userId), eq(t.studentGuardians.studentId, studentId))),
+        audit("guardian.messages", "student", studentId, "ok", { messages })]);
+      return self.guardianDelivery();
+    },
     async transitionWork(id: string, event: WorkEvent, reason?: string): Promise<T.WorkItem> {
       const w = await getWork(id, "work.transition");
       const studentSide = event === "progress" || event === "stuck";
@@ -1429,8 +1469,10 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (actor.role === "guardian") { await audit("progress.view", "work_item", id, "denied", { reason: "guardian_limited_view" }); throw new ForbiddenError("guardian_limited_view"); }
       const subs = await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), eq(t.submissions.workItemId, id))).orderBy(asc(t.submissions.attempt));
       const fb = subs.length ? await db.select().from(t.feedback).where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((s) => s.id)))).orderBy(asc(t.feedback.createdAt)) : [];
+      // The file's type lives with the stored object, so a photo, a PDF and a voice note show as what they are.
+      const mimes = new Map(await Promise.all(subs.filter((s) => s.fileKey).map(async (s) => [s.fileKey!, (await ctx.files?.head(s.fileKey!))?.httpMetadata?.contentType ?? null] as const)));
       return subs.map((s) => ({
-        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: s.text, fileKey: s.fileKey, mime: null, createdAt: s.createdAt.toISOString(),
+        id: s.id, workItemId: s.workItemId, attempt: s.attempt, text: s.text, fileKey: s.fileKey, mime: s.fileKey ? mimes.get(s.fileKey) ?? null : null, createdAt: s.createdAt.toISOString(),
         feedback: fb.filter((f) => f.submissionId === s.id).map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, createdAt: f.createdAt.toISOString() })),
       }));
     },
@@ -2138,7 +2180,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const inClass = new Set(roster.map((x) => x.id));
       const ex = new Map((r.exceptions ?? []).map((e) => [e.studentId, e]));
       for (const id of ex.keys()) if (!inClass.has(id)) throw new ValidationError("student is not in this class", { studentId: id });
-      const res = await writeMarks("student", r.date, source, roster.map((x) => ({ subjectId: x.id, classId: r.classId, status: ex.get(x.id)?.status ?? r.status ?? "present", note: ex.get(x.id)?.note ?? null })),
+      if (r.only) {
+        // A correction says why: the earlier mark stays in the history beside its reason.
+        const cur = await currentFor("student", r.date, [...ex.keys()]);
+        for (const e of ex.values()) if (cur.get(e.studentId) && cur.get(e.studentId)!.status !== e.status && !e.note?.trim()) throw new ValidationError("Give a reason for changing a mark that was already saved.", { studentId: e.studentId });
+      }
+      const res = await writeMarks("student", r.date, source, (r.only ? roster.filter((x) => ex.has(x.id)) : roster).map((x) => ({ subjectId: x.id, classId: r.classId, status: ex.get(x.id)?.status ?? r.status ?? "present", note: ex.get(x.id)?.note ?? null })),
         { action: "attendance.student.mark", kind: "class", id: r.classId });
       return { ...res, coverOpened: 0, correlationId: ctx.correlationId };
     },
@@ -2229,13 +2276,16 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
         .where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.state, "assigned"), gte(t.coverRequests.date, mon), lte(t.coverRequests.date, sun))).groupBy(t.coverRequests.coverTeacherId);
       const coversThisWeek = new Map(weekCovers.filter((x) => x.id).map((x) => [x.id!, Number(x.n)]));
       const absent = new Set(reqs.map((r) => r.absentTeacherId));
+      const declines = await db.select({ id: t.auditEvents.resourceId, detail: t.auditEvents.detail }).from(t.auditEvents)
+        .where(and(eq(t.auditEvents.schoolId, S), eq(t.auditEvents.action, "cover.decline"), eq(t.auditEvents.outcome, "ok"), inArray(t.auditEvents.resourceId, reqs.map((r) => r.id))));
+      const declinedBy = (id: string) => [...new Set(declines.filter((d) => d.id === id).map((d) => (d.detail as { teacherId?: string } | null)?.teacherId).filter((x): x is string => !!x))];
       const bOf = await roomBuildings();
       const wd = weekdayOf(date);
       const overlaps = (a: Slot, b: Slot) => a.start < b.end && b.start < a.end;
       return reqs.filter(visible).flatMap((r) => {
         const slot = slots.find((s) => s.id === r.slotId);
         if (!slot) return [];
-        const busy = new Set<string>(absent);
+        const busy = new Set<string>([...absent, ...declinedBy(r.id)]);
         for (const s of slots) if (s.weekday === wd && overlaps(s, slot)) busy.add(s.teacherId);
         for (const o of reqs) { const os = slots.find((s) => s.id === o.slotId); if (o.id !== r.id && o.coverTeacherId && os && overlaps(os, slot)) busy.add(o.coverTeacherId); }
         const candidates = r.state === "assigned" ? [] : rankCover({
@@ -2248,7 +2298,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
           slot: { start: slot.start, end: slot.end, subject: slot.subject, className: slot.classId ? classNames.get(slot.classId) : null, roomName: roomNames.get(slot.roomId) },
           candidates,
         }));
-        return [{ id: r.id, absentTeacherId: r.absentTeacherId, slot: sl, date: r.date, coverTeacherId: r.coverTeacherId, state: r.state, candidates, explanation }];
+        return [{ id: r.id, absentTeacherId: r.absentTeacherId, slot: sl, date: r.date, coverTeacherId: r.coverTeacherId, state: r.state,
+          acceptedAt: r.acceptedAt?.toISOString() ?? null, declinedBy: declinedBy(r.id), candidates, explanation }];
       }).sort((a, b) => a.slot.start.localeCompare(b.slot.start));
     },
     async missingMarks(date: string): Promise<T.MissingMarks[]> {
@@ -2304,11 +2355,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const changes: T.DayChange[] = [];
       for (const c of covers) {
         if (!slots.some((s) => s.id === c.slotId)) continue;
-        if (c.coverTeacherId === me && c.state === "assigned") changes.push({ ...base(c.slotId), kind: "covering", otherTeacher: names.get(c.absentTeacherId) ?? null, publishedAt: await when("cover.assign", "cover_request", c.id) });
-        else if (c.absentTeacherId === me) changes.push({ ...base(c.slotId), kind: c.state === "assigned" ? "covered" : "not_covered",
+        if (c.coverTeacherId === me && c.state === "assigned") changes.push({ ...base(c.slotId), kind: "covering", coverRequestId: c.id, accepted: !!c.acceptedAt, otherTeacher: names.get(c.absentTeacherId) ?? null, publishedAt: await when("cover.assign", "cover_request", c.id) });
+        else if (c.absentTeacherId === me) changes.push({ ...base(c.slotId), kind: c.state === "assigned" ? "covered" : "not_covered", coverRequestId: null, accepted: null,
           otherTeacher: c.coverTeacherId ? names.get(c.coverTeacherId) ?? null : null, publishedAt: c.state === "assigned" ? await when("cover.assign", "cover_request", c.id) : await when("cover.request", "teacher", me) });
       }
-      for (const m of moves) if (!changes.some((c) => c.slotId === m.slotId && c.kind === "not_covered")) changes.push({ ...base(m.slotId), kind: "room", otherTeacher: null, publishedAt: m.createdAt.toISOString() });
+      for (const m of moves) if (!changes.some((c) => c.slotId === m.slotId && c.kind === "not_covered")) changes.push({ ...base(m.slotId), kind: "room", coverRequestId: null, accepted: null, otherTeacher: null, publishedAt: m.createdAt.toISOString() });
       const weekAgo = new Date(Date.parse(`${date}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10);
       const notes = await db.select({ n: sql<number>`count(*)` }).from(t.lessons).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.teacherId, me),
         inArray(t.lessons.status, ["completed", "partial"]), isNull(t.lessons.notesDocumentId), gte(t.lessons.date, weekAgo), lte(t.lessons.date, date)));
@@ -2456,12 +2507,30 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const clash = sql`NOT EXISTS (SELECT 1 FROM ${t.coverRequests} c JOIN ${t.timetableSlots} s ON s.id = c.slot_id
         WHERE c.school_id = ${S} AND c.date = ${req.date} AND c.cover_teacher_id = ${coverTeacherId} AND c.state = 'assigned' AND s.start < ${slot.end} AND ${slot.start} < s.end)`;
       const res = await batch(db, [
-        db.update(t.coverRequests).set({ coverTeacherId, state: "assigned" }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id), inArray(t.coverRequests.state, ["open", "proposed"]), clash)),
+        db.update(t.coverRequests).set({ coverTeacherId, state: "assigned", acceptedAt: null }).where(and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id), inArray(t.coverRequests.state, ["open", "proposed"]), clash)),
         insertIfChanged(db, t.auditEvents, auditRow("cover.assign", "cover_request", id, "ok", { coverTeacherId })),
       ]);
       if (!changed(res[0])) throw new ConflictError("Someone changed this cover a moment ago. Refresh to see who is free now.");
       live({ type: "cover.changed", coverRequestId: id, state: "assigned" });
-      return { ...current, coverTeacherId, state: "assigned", candidates: [], explanation: "" };
+      return { ...current, coverTeacherId, state: "assigned", acceptedAt: null, candidates: [], explanation: "" };
+    },
+    async respondCover(id: string, r: T.CoverResponseReq): Promise<T.CoverRequest> {
+      const req = await found(await db.query.coverRequests.findFirst({ where: and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id)) }), "cover_request", id, "cover.request");
+      if (req.coverTeacherId !== actor.userId) { await audit(r.accept ? "cover.accept" : "cover.decline", "cover_request", id, "denied", { reason: "not_your_cover" }); throw new ForbiddenError("not_your_cover"); }
+      const mine = and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id), eq(t.coverRequests.state, "assigned"), eq(t.coverRequests.coverTeacherId, actor.userId));
+      const res = await batch(db, r.accept
+        ? [db.update(t.coverRequests).set({ acceptedAt: now() }).where(and(mine, isNull(t.coverRequests.acceptedAt))),
+          insertIfChanged(db, t.auditEvents, auditRow("cover.accept", "cover_request", id, "ok", { teacherId: actor.userId }))]
+        : [db.update(t.coverRequests).set({ state: "open", coverTeacherId: null, acceptedAt: null }).where(mine),
+          insertIfChanged(db, t.auditEvents, auditRow("cover.decline", "cover_request", id, "ok", { teacherId: actor.userId, reason: r.reason?.trim().slice(0, 200) || null }))]);
+      // An accept that changed nothing is a repeat tap; anything else means the cover moved on.
+      if (!changed(res[0]) && !(r.accept && req.state === "assigned" && req.acceptedAt)) throw new ConflictError("This cover changed. Refresh to see your day.");
+      live({ type: "cover.changed", coverRequestId: id, state: r.accept ? "assigned" : "open" });
+      const after = (await db.query.coverRequests.findFirst({ where: eq(t.coverRequests.id, id) }))!;
+      const slot = (await slotsFor()).find((x) => x.id === after.slotId)!;
+      const { schoolId: _s, ...sl } = slot;
+      return { id, absentTeacherId: after.absentTeacherId, slot: sl, date: after.date, coverTeacherId: after.coverTeacherId, state: after.state,
+        acceptedAt: after.acceptedAt?.toISOString() ?? null, declinedBy: r.accept ? [] : [actor.userId], candidates: [], explanation: "" };
     },
   };
 
@@ -2485,7 +2554,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     const changes: T.DayChange[] = [];
     for (const x of slots) {
       const moved = moves.find((m) => m.slotId === x.id), c = covers.find((y) => y.slotId === x.id);
-      const base = { slotId: x.id, start: x.start, end: x.end, className: null, subject: x.subject, roomName: rooms.get(moved?.roomId ?? x.roomId) ?? null };
+      const base = { slotId: x.id, start: x.start, end: x.end, className: null, subject: x.subject, roomName: rooms.get(moved?.roomId ?? x.roomId) ?? null, coverRequestId: null, accepted: null };
       if (c) changes.push({ ...base, kind: c.state === "assigned" ? "covered" : "not_covered", otherTeacher: c.state === "assigned" && c.coverTeacherId ? names.get(c.coverTeacherId) ?? null : null, publishedAt: c.state === "assigned" ? await when(c.id) : null });
       else if (moved) changes.push({ ...base, kind: "room", otherTeacher: null, publishedAt: moved.createdAt.toISOString() });
     }
@@ -2558,6 +2627,7 @@ export function sniffMime(b: Uint8Array): string | null {
   if (at(0, "RIFF") && at(8, "WEBP")) return "image/webp";
   if (at(4, "ftyp")) return at(8, "heic") || at(8, "heix") || at(8, "mif1") ? "image/heic" : at(8, "M4A ") ? "audio/mp4" : "video/mp4";
   if (at(0, "OggS")) return "audio/ogg";
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "audio/webm"; // a voice note recorded in Chrome or Firefox
   if (at(0, "ID3") || (b[0] === 0xff && ((b[1] ?? 0) & 0xe0) === 0xe0)) return "audio/mpeg";
   return null;
 }

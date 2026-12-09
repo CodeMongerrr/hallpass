@@ -2,9 +2,9 @@
 // and lessons whose notes aren't shared yet. Real mode only; the schedule above never waits on it.
 import { useEffect, useState } from "react";
 import type { DayChanges } from "../../worker/api/types";
-import { ApiProblem, DEMO, api } from "../lib/api";
+import { ApiProblem, DEMO, api, useMutation } from "../lib/api";
 import { useStore } from "../lib/store";
-import { Card, LinkButton, ProblemNotice, plural } from "../ui/kit";
+import { Button, Card, LinkButton, ProblemNotice, plural } from "../ui/kit";
 
 const at = (iso: string | null, tz: string) => (iso ? new Intl.DateTimeFormat("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)) : null);
 
@@ -22,6 +22,10 @@ export function useDayChanges(date: string) {
 
 export function WhatChangedToday({ changes: { day, error, load } }: { changes: ReturnType<typeof useDayChanges> }) {
   const tz = useStore().school.timezone;
+  const respond = useMutation(async (idemKey, id: string, accept: boolean) => {
+    await api(`/api/cover/${id}/respond`, { method: "POST", idemKey, body: { accept } });
+    await load();
+  });
   if (DEMO) return null;
   return (
     <Card className="p-5" as="div" aria-live="polite">
@@ -39,9 +43,16 @@ export function WhatChangedToday({ changes: { day, error, load } }: { changes: R
               return <li key={`${c.kind}:${c.slotId}`} className="text-sm">
                 <span className="font-semibold tabular-nums">{c.start}–{c.end}</span> · {what}
                 {at(c.publishedAt, tz) && <span className="block text-ink-2">Published {at(c.publishedAt, tz)}</span>}
+                {c.kind === "covering" && c.coverRequestId && (c.accepted ? <span className="block font-semibold text-go">You accepted</span> : (
+                  <span className="mt-1 flex flex-wrap gap-2">
+                    <Button tone="bus" disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, true)}>Accept</Button>
+                    <Button tone="ghost" disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, false)}>Can't cover</Button>
+                  </span>
+                ))}
               </li>;
             })}</ul>
           )}
+          {respond.error && <div className="mt-2"><ProblemNotice problem={respond.error} compact onRetry={() => void load()} /></div>}
           {day.notesToShare > 0 && <LinkButton to="/teacher/classes" tone="ghost" className="mt-3">Share notes for {plural(day.notesToShare, "lesson")}</LinkButton>}
         </>}
     </Card>
