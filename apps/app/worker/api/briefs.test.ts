@@ -28,6 +28,7 @@ describe("sniffMime", () => {
     expect(sniffMime(zip("word/document.xml"))).toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
     expect(sniffMime(zip("xl/workbook.xml"))).toBeNull();
   });
+  it("knows a browser voice recording (WebM)", () => expect(sniffMime(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]))).toBe("audio/webm"));
 });
 
 describe("briefs", () => {

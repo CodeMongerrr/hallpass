@@ -727,3 +727,26 @@ describe("a student's day", { timeout: 45_000 }, () => {
     expect((await day("meera@hallpass.test")).changes).toEqual([]); // 8-A: not her class
   });
 });
+
+describe("hand-ins and attempts", { timeout: 45_000 }, () => {
+  const send = async (cookie: string, file: File, key: string) => {
+    const form = new FormData(); form.append("file", file);
+    const req = new Request("http://x/", { method: "POST", body: form }); const raw = await req.arrayBuffer();
+    return call("/work/wi_riya_fr/submissions", { method: "POST", headers: { cookie, "idempotency-key": key, "content-type": req.headers.get("content-type")!, "content-length": String(raw.byteLength) }, body: raw });
+  };
+  it("a voice note keeps its type, attempts number up, and only the student and their teacher can see them", async () => {
+    const riya = await signIn("riya@hallpass.test");
+    const voice = new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4])], "voice-note.webm", { type: "audio/webm" });
+    expect((await send(riya, voice, "voice-0001")).status).toBe(201);
+    const rao = await signIn("rao@hallpass.test");
+    const [first] = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: rao } })).json()) as { id: string; attempt: number; mime: string | null }[];
+    expect(first).toMatchObject({ attempt: 1, mime: "audio/webm" });
+    await call(`/submissions/${first!.id}/feedback`, { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ decision: "revision", body: "Say the food chain in order." }) });
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "p.png", { type: "image/png" });
+    expect((await send(riya, png, "photo-0002")).status).toBe(201);
+    const mine = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: riya } })).json()) as { attempt: number; mime: string | null; feedback: { decision: string }[] }[];
+    expect(mine.map((x) => [x.attempt, x.mime, x.feedback.map((f) => f.decision)])).toEqual([[1, "audio/webm", ["revision"]], [2, "image/png", []]]);
+    expect((await call("/work/wi_riya_fr/submissions", { headers: { cookie: await signIn("aarav@hallpass.test") } })).status).toBe(403);
+    expect((await call("/work/wi_riya_fr/submissions", { headers: { cookie: await signIn("das@hallpass.test") } })).status).toBe(403);
+  });
+});
