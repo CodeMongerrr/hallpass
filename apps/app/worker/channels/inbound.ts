@@ -8,6 +8,7 @@ import { setupGuild, syncRoles } from "./discord-guild";
 import { actsAs, personaOn } from "./persona";
 import { PERSONAS } from "../api/repo";
 import { HINT, channelsMenu, myWork, onRoute, status } from "./commands";
+import { briefingMenu, onBriefingButton } from "../jobs/briefing";
 import { onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
 import { chatRepo } from "../api/intents";
@@ -181,6 +182,15 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const actor = await loadActor(env, who);
   // Fixed commands answer privately (a work list never lands in a class group) and never go to the classifier.
   const fixed = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/)[0] : undefined;
+  if (fixed === "/briefing") {
+    const m = await briefingMenu(env, actor);
+    await reply(m.text, { dm: true, buttons: m.buttons.length ? m.buttons : undefined });
+    return true;
+  }
+  if (e.kind === "button" && e.button?.proposalId === "brf") {
+    await reply(await onBriefingButton(env, actor, e.button.choice), { dm: true });
+    return true;
+  }
   if (fixed === "/channels") {
     const m = await channelsMenu(env, actor, { channel: e.channel, id: e.from.channelUserId });
     await reply(m.text, { dm: true, buttons: m.buttons });

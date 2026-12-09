@@ -10,6 +10,7 @@ import { testPapers } from "./test-papers";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
 import { modelFallbackStmt } from "./chain";
 import { announceAssignment } from "../channels/announce";
 import type * as T from "./types";
@@ -484,6 +485,18 @@ api.post("/assignments/:id/insight/draft", async (c) => {
 });
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+// Today at school (jobs/briefing.ts, #86): the same briefing as the morning message, and its settings.
+api.get("/briefing", async (c) => {
+  const a = c.var.actor;
+  if (a.role !== "teacher" && a.role !== "coordinator" && a.role !== "admin") throw new ForbiddenError("role_lacks_action");
+  const p = await c.env.DB.prepare(`SELECT briefing, briefing_at AS at FROM staff_prefs WHERE user_id = ?`).bind(a.userId).first<{ briefing: number; at: string }>();
+  return c.json({ briefing: await composeBriefing(c.env, a), settings: { on: p ? !!p.briefing : true, at: p?.at ?? BRIEFING_DEFAULT_AT } });
+});
+api.patch("/briefing/settings", async (c) => {
+  const r = await setBriefing(c.env, c.var.actor, await body(c, z.object({ on: z.boolean().optional(), at: z.string().max(5).optional() })));
+  if (!r.ok) throw new ValidationError(r.reason);
+  return c.json({ on: r.on, at: r.at });
+});
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
 api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
 api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));

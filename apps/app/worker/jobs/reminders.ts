@@ -249,40 +249,7 @@ function message(rule: string, it: Item, when: string) {
   }
 }
 
-// From 07:30 to 07:59 school time, once per teacher per day (idem key). Any tick in that window sends it, so a skipped
-// cron tick does not lose the day's briefing; a briefing already queued today is skipped before any work.
-export async function morningBriefing(env: Env, now = Date.now(), force = false, onlySchool?: string) {
-  let sent = 0;
-  const schools = (await env.DB.prepare(`SELECT id, timezone FROM schools ${onlySchool ? "WHERE id = ?" : ""}`).bind(...(onlySchool ? [onlySchool] : [])).all<School>()).results;
-  for (const s of schools) try {
-    const c = localClock(now, s.timezone);
-    if (!force && (c.minutes < 450 || c.minutes >= 480)) continue;
-    const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel, ci.channel_user_id AS cid FROM users u JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.school_id = u.school_id AND ${personal(env)}
-      WHERE u.school_id = ? AND u.role = 'teacher'`).bind(s.id).all<{ id: string; name: string; channel: string; cid: string }>()).results;
-    for (const t of teachers) {
-      if (await env.DB.prepare(`SELECT 1 AS x FROM outbox WHERE idem_key = ?`).bind(`brief:${t.id}:${c.date}`).first()) continue;
-      const slots = (await env.DB.prepare(`SELECT ts.start, ts."end", r.name AS room, c.name AS class, ts.subject FROM timetable_slots ts JOIN rooms r ON r.id = ts.room_id
-        LEFT JOIN classes c ON c.id = ts.class_id WHERE ts.teacher_id = ? AND ts.school_id = ? AND ts.weekday = ? ORDER BY ts.start`).bind(t.id, s.id, c.weekday)
-        .all<{ start: string; end: string; room: string; class: string | null; subject: string | null }>()).results;
-      const blocked = await env.DB.prepare(`SELECT count(*) AS n FROM work_items w JOIN assignments a ON a.id = w.assignment_id WHERE w.school_id = ? AND w.state = 'blocked'
-        AND a.class_id IN (SELECT class_id FROM teacher_classes WHERE teacher_id = ?)`).bind(s.id, t.id).first<{ n: number }>();
-      const approvals = await env.DB.prepare(`SELECT count(*) AS n FROM proposals WHERE school_id = ? AND requested_by = ? AND state IN ('pending', 'needs_clarification')`).bind(s.id, t.id).first<{ n: number }>();
-      const cover = (await env.DB.prepare(`SELECT ts.start, r.name AS room FROM cover_requests cr JOIN timetable_slots ts ON ts.id = cr.slot_id JOIN rooms r ON r.id = ts.room_id
-        WHERE cr.school_id = ? AND cr.cover_teacher_id = ? AND cr.date = ? AND cr.state = 'assigned'`).bind(s.id, t.id, c.date).all<{ start: string; room: string }>()).results;
-      const lines = [
-        `Good morning, ${t.name.split(" ")[0]}.`,
-        slots.length ? `Today:\n${slots.map((x) => `- ${x.start}-${x.end} ${x.class ?? x.subject ?? "duty"} in ${x.room}`).join("\n")}` : "No periods on your timetable today.",
-        cover.length ? `Cover: ${cover.map((x) => `${x.start} in ${x.room}`).join(", ")}` : "",
-        blocked?.n ? `${blocked.n} student${blocked.n > 1 ? "s are" : " is"} stuck and waiting for you.` : "",
-        approvals?.n ? `${approvals.n} item${approvals.n > 1 ? "s" : ""} waiting for your approval.` : "",
-      ].filter(Boolean);
-      const to = dest({ channel: t.channel, id: t.cid });
-      await enqueue(env, { idemKey: `brief:${t.id}:${c.date}`, schoolId: s.id, correlationId: `brief:${c.date}`, channel: to.channel, chatId: to.chatId, payload: { kind: "text", text: lines.join("\n\n") } });
-      sent++;
-    }
-  } catch (err) { console.error(JSON.stringify({ at: "reminders.briefing", schoolId: s.id, error: (err as Error)?.name })); }
-  return { sent };
-}
+// Morning briefings moved to jobs/briefing.ts (#86).
 
 // Check-ins that went stale since the last run: tell the live map so avatars fall back to the timetable. The window
 // starts where the last run ended (job_runs), so a skipped tick widens the next window instead of losing check-ins.

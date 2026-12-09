@@ -55,3 +55,11 @@ export const jobRuns = sqliteTable("job_runs", {
   name: text("name").primaryKey(),
   lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+// A staff member's daily briefing (#86): on or off, and the school-time minute it arrives. No row: on, at 07:30.
+export const staffPrefs = sqliteTable("staff_prefs", {
+  userId: text("user_id").primaryKey(), schoolId: text("school_id").notNull(),
+  briefing: integer("briefing", { mode: "boolean" }).notNull().default(true),
+  briefingAt: text("briefing_at").notNull().default("07:30"), // "HH:MM", school time
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
