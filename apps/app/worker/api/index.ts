@@ -80,8 +80,10 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
   if (/\/roster\/(?:file|source|preview|review)$/.test(c.req.path)) return next(); // previews can contain student and guardian data
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
-  const len = Number(c.req.header("content-length") ?? 0);
-  if (c.req.raw.body && !len) throw new ValidationError("content_length_required");
+  const declared = c.req.header("content-length");
+  const len = Number(declared ?? 0);
+  // Only a body of unknown length (chunked) is refused; a button that posts nothing sends Content-Length: 0 and is fine.
+  if (c.req.raw.body && declared === undefined) throw new ValidationError("content_length_required");
   if (len > (isUpload(c.req.path) ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
   const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}${new URL(c.req.url).search}`, key };
   const db = makeDb(c.env.DB);
