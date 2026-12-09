@@ -16,8 +16,18 @@ const tones: Record<Tone, string> = {
 };
 const btnBase = "inline-flex items-center justify-center gap-2 rounded-md border-2 border-ink px-4 py-2 font-semibold shadow-slip-sm transition-[transform,box-shadow] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none";
 
-export function Button({ tone = "ink", className, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: Tone }) {
-  return <button {...p} className={cx(btnBase, tones[tone], className)} />;
+export function Button({ tone = "ink", loading, disabled, className, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: Tone; loading?: boolean }) {
+  return <button {...p} disabled={disabled || loading} aria-busy={loading || p["aria-busy"] || undefined} className={cx(btnBase, tones[tone], loading && "animate-pulse", className)} />;
+}
+export function CopyButton({ text, label = "Copy", tone = "ghost", className }: { text: string; label?: string; tone?: Tone; className?: string }) {
+  const [copied, setCopied] = useState<"" | "Copied" | "Select and copy it">("");
+  const copy = () => navigator.clipboard?.writeText(text).then(() => setCopied("Copied"), () => setCopied("Select and copy it")) ?? setCopied("Select and copy it");
+  return (
+    <span className="inline-flex items-center gap-2">
+      <Button type="button" tone={tone} className={className} onClick={copy}>{copied === "Copied" ? "Copied" : label}</Button>
+      <span role="status" className="text-xs text-ink-2 empty:hidden">{copied === "Select and copy it" ? copied : ""}</span>
+    </span>
+  );
 }
 export function LinkButton({ to, tone = "ink", className, children }: { to: string; tone?: Tone; className?: string; children: ReactNode }) {
   return <Link to={to} className={cx(btnBase, tones[tone], className)}>{children}</Link>;

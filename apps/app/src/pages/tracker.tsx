@@ -115,7 +115,7 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
                     {r.candidates.slice(0, 3).map((c, i) => (
                       <li key={c.teacherId} className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sm"><strong>{i + 1}. {c.name}</strong> <span className="text-ink-2">· {[c.sameSubject && "same subject", c.sameBuilding && "same block", c.coversThisWeek === 0 ? "no cover this week" : `${c.coversThisWeek} cover this week`].filter(Boolean).join(", ")}</span></span>
-                        {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="min-h-11 px-3 py-1 text-sm" disabled={assign.pending} aria-label={`Approve ${c.name} to cover ${r.slot.start}`} onClick={() => void assign.run(r.id, c.teacherId)}>Approve</Button>}
+                        {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="min-h-11 px-3 py-1 text-sm" loading={assign.pending && assign.pendingArgs?.[0] === r.id && assign.pendingArgs?.[1] === c.teacherId} disabled={assign.pending} aria-label={`Approve ${c.name} to cover ${r.slot.start}`} onClick={() => void assign.run(r.id, c.teacherId)}>{assign.pending && assign.pendingArgs?.[0] === r.id && assign.pendingArgs?.[1] === c.teacherId ? "Approving…" : "Approve"}</Button>}
                       </li>
                     ))}
                   </ul>
@@ -131,9 +131,9 @@ function CoverDeskLive({ s, canApprove }: { s: State; canApprove: boolean }) {
         {canApprove ? (
           <>
             <Field label="Mark a teacher away today"><Select value={away} onChange={(e) => setAway(e.target.value)}><option value="">Choose a teacher</option>{s.teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></Field>
-            <Button tone="ghost" disabled={!away || leave.pending} onClick={() => void leave.run(away)}>Plan cover</Button>
+            <Button tone="ghost" loading={leave.pending} disabled={!away} onClick={() => void leave.run(away)}>{leave.pending ? "Planning…" : "Plan cover"}</Button>
           </>
-        ) : <Button tone="ghost" disabled={leave.pending} onClick={() => { if (confirm("Report that you're away today? Every period you teach today will need cover.")) void leave.run(undefined); }}>I'm away today</Button>}
+        ) : <Button tone="ghost" loading={leave.pending} onClick={() => { if (confirm("Report that you're away today? Every period you teach today will need cover.")) void leave.run(undefined); }}>{leave.pending ? "Reporting…" : "I'm away today"}</Button>}
       </div>
       {!canApprove && <p className="mt-3 text-sm text-ink-2">A coordinator approves cover plans.</p>}
     </Card>
@@ -175,7 +175,7 @@ function CoverDesk({ s, canApprove }: { s: State; canApprove: boolean }) {
                         {ranked.map((r, i) => (
                           <li key={r.teacherId} className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-sm"><strong>{i + 1}. {name(r.teacherId)}</strong> <span className="text-ink-2">· {r.reasons.join(", ")}</span></span>
-                            {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" disabled={m.pending} aria-label={`Approve ${name(r.teacherId)} to cover ${slot.start}`} onClick={() => void m.run(slot.id, r.teacherId)}>{m.pendingArgs?.[0] === slot.id && m.pendingArgs[1] === r.teacherId ? "Approving…" : "Approve"}</Button>}
+                            {canApprove && <Button tone={i === 0 ? "ink" : "ghost"} className="px-3 py-1 text-sm" loading={m.pending && m.pendingArgs?.[0] === slot.id && m.pendingArgs[1] === r.teacherId} disabled={m.pending} aria-label={`Approve ${name(r.teacherId)} to cover ${slot.start}`} onClick={() => void m.run(slot.id, r.teacherId)}>{m.pending && m.pendingArgs?.[0] === slot.id && m.pendingArgs[1] === r.teacherId ? "Approving…" : "Approve"}</Button>}
                           </li>
                         ))}
                       </ul>
@@ -338,7 +338,7 @@ export function Tracker({ embedded = false }: { embedded?: boolean }) {
         <div className="space-y-4">
           {sel && selT && (
             <Card className="bg-bus-soft p-4" as="div">
-              <div className="flex items-start justify-between"><h2 className="text-xl font-black">{selT.name}</h2><button className="tight px-2 text-sm underline" onClick={() => setSelected(undefined)}>Close</button></div>
+              <div className="flex items-start justify-between"><h2 className="text-xl font-black">{selT.name}</h2><button type="button" className="min-h-11 px-2 text-sm underline" onClick={() => setSelected(undefined)}>Close</button></div>
               <p className="font-semibold">{STATUS[sel.status].label}{roomOf(sel.roomId) ? `, ${roomOf(sel.roomId)!.name}` : ""}</p>
               <p className="text-sm text-ink-2">{sourceText(sel, now)}</p>
               <h3 className="mt-3 text-sm font-semibold">Today</h3>
@@ -387,7 +387,7 @@ function CheckIn({ s }: { s: State }) {
         <Field label="Room"><Select value={roomId} disabled={!s.rooms.length} onChange={(e) => setRoomId(e.target.value)}>{!s.rooms.length && <option value="">No rooms set up yet</option>}{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
         <Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value as TeacherStatus)}>{(["in_room", "free", "on_duty", "off_campus"] as const).map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}</Select></Field>
         {m.error && <div className="col-span-2"><ProblemNotice compact problem={m.error} /></div>}
-        <Button tone="bus" className="col-span-2" disabled={m.pending}>{m.pending ? "Checking in…" : "Check in"}</Button>
+        <Button tone="bus" className="col-span-2" loading={m.pending}>{m.pending ? "Checking in…" : "Check in"}</Button>
       </form>
     </Card>
   );

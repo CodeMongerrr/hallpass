@@ -9,7 +9,7 @@ import { TurnstileClosed, useTurnstile } from "../ui/Turnstile";
 import { demoAccounts } from "../mocks/data";
 import type { Me, Role } from "../mocks/types";
 import { HOME, Logo, PERSONAS, PERSONA_PASSWORD } from "../ui/Shell";
-import { Button, Card, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
+import { Button, Card, CopyButton, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
 import type { InvitePreview } from "../../worker/api/types";
 
 const BOT = "hallpass_aibot";
@@ -63,7 +63,7 @@ function BookDemo() {
       {ts.widget}
       {!ts.available && <TurnstileClosed />}
       {m.error && <ProblemNotice compact problem={m.error} />}
-      <Button disabled={m.pending || !ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
+      <Button loading={m.pending} disabled={!ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
     </form>
   );
 }
@@ -126,18 +126,21 @@ export function Login() {
             <Field label="Email"><Input name="email" type="email" autoComplete="email" required /></Field>
             <Field label="Password"><Input name="password" type="password" autoComplete="current-password" required minLength={DEMO ? 0 : 8} /></Field>
             {m.error && <ProblemNotice compact problem={m.error} />}
-            <Button className="w-full" disabled={m.pending}>{m.pending ? "Signing in…" : "Sign in"}</Button>
+            <Button className="w-full" loading={m.pending}>{m.pending ? "Signing in…" : "Sign in"}</Button>
           </form>
         </Card>
         {quick.length > 0 && (
           <section className="mt-8">
             <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-ink-2">{DEMO ? "Demo school, sample data" : "Dev only: seeded people"}</h2>
             <div className="mt-3 grid grid-cols-2 gap-2">
-              {quick.map(([key, label, who]) => (
-                <button key={key} disabled={m.pending} onClick={() => void m.run(key, DEMO ? "" : PERSONA_PASSWORD)} className="rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft disabled:opacity-50">
-                  <span className="block font-bold">{label}</span><span className="text-sm text-ink-2">{who}</span>
-                </button>
-              ))}
+              {quick.map(([key, label, who]) => {
+                const busy = m.pending && m.pendingArgs?.[0] === key;
+                return (
+                  <button key={key} disabled={m.pending} aria-busy={busy || undefined} onClick={() => void m.run(key, DEMO ? "" : PERSONA_PASSWORD)} className={cx("rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft disabled:opacity-50", busy && "animate-pulse")}>
+                    <span className="block font-bold">{busy ? "Signing in…" : label}</span><span className="text-sm text-ink-2">{who}</span>
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
@@ -185,7 +188,7 @@ export function Register() {
               {ts.widget}
               {!ts.available && <TurnstileClosed />}
               {create.error && <ProblemNotice compact problem={create.error} />}
-              <Button className="w-full" disabled={create.pending || !ts.available || !ts.ready}>{create.pending ? "Creating…" : "Create school"}</Button>
+              <Button className="w-full" loading={create.pending} disabled={!ts.available || !ts.ready}>{create.pending ? "Creating…" : "Create school"}</Button>
             </form>
           )}
           {step === 2 && (
@@ -195,7 +198,7 @@ export function Register() {
                 <Field label="Class name"><Input name="name" required defaultValue="7-B" maxLength={30} /></Field>
               </div>
               {addClass.error && <ProblemNotice compact problem={addClass.error} />}
-              <Button className="w-full" disabled={addClass.pending}>{addClass.pending ? "Creating…" : "Create class"}</Button>
+              <Button className="w-full" loading={addClass.pending}>{addClass.pending ? "Creating…" : "Create class"}</Button>
             </form>
           )}
           {step === 3 && (
@@ -207,7 +210,7 @@ export function Register() {
               </ol>
               <div className="flex items-center justify-between gap-2 rounded-md border-2 border-ink bg-bus-soft p-3">
                 <code className="font-mono text-lg font-semibold">/link {joinCode || "(code)"}</code>
-                <Button tone="ghost" className="tight px-3 py-1 text-sm" onClick={() => void navigator.clipboard?.writeText(`/link ${joinCode}`)}>Copy</Button>
+                <CopyButton text={`/link ${joinCode}`} className="px-3 py-1 text-sm" />
               </div>
               <Button className="w-full" disabled={!me} onClick={() => me && enter(me)}>Go to the school pulse</Button>
             </div>
@@ -238,7 +241,7 @@ function RedeemForm({ clean }: { clean: string }) {
               {ts.widget}
               {!ts.available && <TurnstileClosed />}
               {m.error && <ProblemNotice compact problem={m.error} />}
-              <Button className="w-full" disabled={m.pending || !ts.available || !ts.ready}>{m.pending ? "Joining…" : "Join"}</Button>
+              <Button className="w-full" loading={m.pending} disabled={!ts.available || !ts.ready}>{m.pending ? "Joining…" : "Join"}</Button>
             </form>
           </Card>
   );

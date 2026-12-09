@@ -128,7 +128,7 @@ export function Activity() {
               </ol>
             )}
           {error && <div className="mt-4"><ProblemNotice compact problem={error} onRetry={() => void loadOlder()} /></div>}
-          {more && <Button tone="ghost" className="mt-4" disabled={loadingMore} onClick={() => void loadOlder()}>{loadingMore ? "Loading older activity…" : "Load older activity"}</Button>}
+          {more && <Button tone="ghost" className="mt-4" loading={loadingMore} onClick={() => void loadOlder()}>{loadingMore ? "Loading older activity…" : "Load older activity"}</Button>}
           {!more && filtered && events.length > 0 && <p className="mt-4 text-sm text-ink-2">That's everything Hallpass has kept for this school.</p>}
         </>
       )}
@@ -164,7 +164,7 @@ export function ActivityDetails() {
     <>
       <Link to={url} className="inline-flex min-h-11 items-center text-sm font-semibold underline">← Activity</Link>
       <PageHeader title="What happened">
-        {events && events.length > 0 && <Button tone="bus" disabled={why.status === "loading"} aria-controls="why-answer" onClick={() => void why.ask()}>{why.status === "loading" ? "Working it out…" : why.status === "ok" ? "Ask again" : "Why did this happen?"}</Button>}
+        {events && events.length > 0 && <Button tone="bus" loading={why.status === "loading"} aria-controls="why-answer" onClick={() => void why.ask()}>{why.status === "loading" ? "Working it out…" : why.status === "ok" ? "Ask again" : "Why did this happen?"}</Button>}
       </PageHeader>
       {error ? <Failure error={error} onRetry={reload} /> : !events ? <Skeleton /> : !events.length ?
         <Empty title="This activity isn't here">The reference may be mistyped, from another school, or older than Hallpass keeps. <Link className="underline" to={url}>Go to Activity</Link> to search.</Empty> : (

@@ -7,7 +7,7 @@ import { ApiProblem, api, useMutation } from "../lib/api";
 import { targets, type Audience } from "../lib/audience";
 import { useAudiencePreview, useGroups } from "../lib/groups";
 import { AudiencePicker } from "../ui/AudiencePicker";
-import { Button, Card, Empty, Field, Input, PageHeader, ProblemNotice, Select, Tag, Textarea, cx } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, PageHeader, ProblemNotice, Select, Tag, Textarea, cx, plural } from "../ui/kit";
 import type * as T from "../../worker/api/types";
 
 type Brief = T.Brief & { source?: string | null };
@@ -88,7 +88,7 @@ export function BriefStart({ classId: initial }: { classId?: string }) {
           </ul>
         </Card>
         {m.error && <ProblemNotice compact problem={m.error} />}
-        <Button className="w-full" tone="bus" disabled={m.pending || tooBig || (!file && !text.trim()) || !classId}>{m.pending ? "Uploading…" : "Read the brief"}</Button>
+        <Button className="w-full" tone="bus" loading={m.pending} disabled={tooBig || (!file && !text.trim()) || !classId}>{m.pending ? "Uploading…" : "Read the brief"}</Button>
       </div>
     </form>
   );
@@ -156,11 +156,11 @@ export function BriefReview() {
   const pv = useAudiencePreview(classId, audience, s.students, grp.groups);
   // Writes return the brief without its source text; keep the one already loaded.
   const keep = (x: Brief) => setB((o) => ({ ...x, source: x.source ?? o?.source }));
-  const save = useMutation(async (key: string) => { keep(await briefs.update(key, id, b!.version, draft)); setDraft({}); });
+  const save = useMutation(async (key: string, values: Partial<Record<T.BriefField, string>>, version: number) => { keep(await briefs.update(key, id, version, values)); setDraft({}); });
   const reread = useMutation(async (key: string) => keep(await briefs.read(key, id)));
   const discard = useMutation(async (key: string) => keep(await briefs.reject(key, id)));
-  const approve = useMutation(async (key: string) => {
-    const r = await briefs.approve(key, id, { version: b!.version, targets: targets(audience, classId), audienceHash: pv.counts?.audienceHash });
+  const approve = useMutation(async (key: string, payload: T.ApproveBriefReq) => {
+    const r = await briefs.approve(key, id, payload);
     nav(`/teacher/work/${r.assignment.id}`);
   });
   useEffect(() => {
@@ -187,7 +187,7 @@ export function BriefReview() {
       <Card className="space-y-3 p-5">
         <p>{b.failure === "unreadable" ? "The file couldn't be read. It may be a blurry photo or a protected document." : "Something went wrong on our side while reading it. Your brief is saved."}</p>
         <div className="flex flex-wrap gap-2">
-          <Button tone="bus" disabled={reread.pending} onClick={() => void reread.run()}>{reread.pending ? "Trying again…" : "Try again"}</Button>
+          <Button tone="bus" loading={reread.pending} onClick={() => void reread.run()}>{reread.pending ? "Trying again…" : "Try again"}</Button>
           <Link to={`/teacher/work/new?from=brief&classId=${encodeURIComponent(classId)}`} className="inline-flex min-h-11 items-center rounded-md border-2 border-ink px-4 font-semibold">Replace the file</Link>
           <Link to={manual} className="inline-flex min-h-11 items-center rounded-md border-2 border-ink px-4 font-semibold">Use the manual editor</Link>
         </div>
@@ -229,7 +229,7 @@ export function BriefReview() {
             <Field label={`Due (${tz.replace("_", " ")} time)`} hint={b.fields.dueAt.sourceQuote ? <>From: “{b.fields.dueAt.sourceQuote}”</> : undefined}>
               <Input type="datetime-local" disabled={!editing} value={due ? zonedLocal(due, tz) : ""} onChange={(e) => setDraft({ ...draft, dueAt: e.target.value ? zonedIso(e.target.value, tz) : "" })} />
             </Field>
-            {editing && <Button tone="ghost" disabled={!dirty || save.pending} onClick={() => void save.run()}>{save.pending ? "Saving…" : "Save changes"}</Button>}
+            {editing && <Button tone="ghost" loading={save.pending} disabled={!dirty || approve.pending || discard.pending} onClick={() => void save.run(draft, b.version)}>{save.pending ? "Saving…" : "Save changes"}</Button>}
             {save.error && <ProblemNotice compact problem={save.error} />}
           </Card>
           {editing && (
@@ -241,10 +241,10 @@ export function BriefReview() {
               {approve.error && approve.error.code !== "audience_changed" && <ProblemNotice compact problem={approve.error} />}
               {discard.error && <ProblemNotice compact problem={discard.error} />}
               <div className="flex flex-wrap gap-2">
-                <Button tone="go" disabled={open.length > 0 || dirty || approve.pending || !pv.counts?.recipients} onClick={() => void approve.run()}>
-                  {open.length ? `Answer ${open.length} question${open.length > 1 ? "s" : ""} first` : dirty ? "Save your changes first" : approve.pending ? "Publishing…" : `Publish to ${pv.counts?.recipients ?? 0} students`}
+                <Button tone="go" loading={approve.pending} disabled={open.length > 0 || dirty || discard.pending || !pv.counts?.recipients} onClick={() => void approve.run({ version: b.version, targets: targets(audience, classId), audienceHash: pv.counts?.audienceHash })}>
+                  {open.length ? `Answer ${open.length} question${open.length > 1 ? "s" : ""} first` : dirty ? "Save your changes first" : approve.pending ? "Publishing…" : `Publish to ${plural(pv.counts?.recipients ?? 0, "student")}`}
                 </Button>
-                <Button tone="ghost" disabled={discard.pending} onClick={() => void discard.run()}>Discard</Button>
+                <Button tone="ghost" loading={discard.pending} disabled={approve.pending} onClick={() => void discard.run()}>{discard.pending ? "Discarding…" : "Discard"}</Button>
               </div>
             </Card>
           )}

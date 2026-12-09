@@ -96,7 +96,7 @@ function Ask({ base }: { base: Base }) {
         <Field label="Ask the school's documents" hint="For example: When can parents receive reminders?">
           <Input value={question} maxLength={500} onChange={(e) => setQuestion(e.target.value)} />
         </Field>
-        <Button tone="bus" disabled={m.pending || question.trim().length < 3}>{m.pending ? "Looking…" : "Ask"}</Button>
+        <Button tone="bus" loading={m.pending} disabled={question.trim().length < 3}>{m.pending ? "Looking…" : "Ask"}</Button>
       </form>
       {m.error && <ProblemNotice compact problem={m.error} />}
       {res && <AnswerView res={res} base={base} />}
@@ -155,7 +155,7 @@ function DocList({ docs, base, onChange }: { docs: T.LibraryDoc[]; base: Base; o
 }
 function PublishButton({ id, m }: { id: string; m: { run: (id: string) => Promise<boolean>; pending: boolean; pendingArgs: [string] | null } }) {
   const busy = m.pending && m.pendingArgs?.[0] === id;
-  return <Button tone="bus" disabled={m.pending} onClick={() => void m.run(id)}>{busy ? "Publishing…" : "Publish"}</Button>;
+  return <Button tone="bus" loading={busy} disabled={m.pending} onClick={() => void m.run(id)}>{busy ? "Publishing…" : "Publish"}</Button>;
 }
 function DocRow({ d, base, action }: { d: T.LibraryDoc; base: Base; action?: ReactNode }) {
   const [label, tone] = STATE[d.state];
@@ -221,7 +221,7 @@ function AddDocument({ docs, onAdded }: { docs: T.LibraryDoc[]; onAdded: () => v
         </Field>
         {m.error && <ProblemNotice compact problem={m.error} />}
         {done && <p role="status" className="text-sm font-semibold text-go">Added as a draft. Publish it from the list when it's ready.</p>}
-        <Button className="w-full" tone="bus" disabled={m.pending || !file || tooBig || !title.trim() || !classId}>{m.pending ? "Uploading…" : "Add as draft"}</Button>
+        <Button className="w-full" tone="bus" loading={m.pending} disabled={!file || tooBig || !title.trim() || !classId}>{m.pending ? "Uploading…" : "Add as draft"}</Button>
       </form>
     </Card>
   );
