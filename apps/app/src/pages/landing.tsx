@@ -114,8 +114,11 @@ function HeroLoop() {
                 <span className="text-ink-2">SCOPE</span><span>assignment.publish · 7-B</span>
                 <span className="text-ink-2">APPROVED BY</span><span>Ms. Rao</span>
               </div>
-              <div className="mt-2 border-t-2 border-dashed border-ink/40" />
-              <span data-step="8" className="absolute top-2 right-3 rounded-sm border-[3px] border-pen px-2 py-0.5 font-display text-base font-black tracking-wider text-pen">APPROVED</span>
+              {/* The stamp sits in its own row under the perforation, so it never covers a field at any width. */}
+              <div className="mt-2 flex items-center justify-between gap-3 border-t-2 border-dashed border-ink/40 pt-2">
+                <span className="text-ink-2">08:14 · Thu</span>
+                <span data-step="8" className="rounded-sm border-[3px] border-pen px-2 py-0.5 font-display text-base font-black tracking-wider text-pen">APPROVED</span>
+              </div>
             </div>
           </div>
 
