@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "1e14abe7-f6be-4243-8b93-41c87d887b88",
+  "id": "af1f1145-cef2-48ea-a2d7-c41079d6f779",
   "prevId": "4ad193cf-6b4d-4b0b-bcce-72ef41f6f07c",
   "tables": {
     "assignment_targets": {
@@ -2219,13 +2219,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "messages_paused_at": {
-          "name": "messages_paused_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -2690,6 +2683,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'open'"
+        },
+        "accepted_at": {
+          "name": "accepted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {

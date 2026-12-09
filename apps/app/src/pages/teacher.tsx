@@ -13,6 +13,7 @@ import { ClassAttendance, ClassAttendanceHistory } from "./attendance";
 import { DoubtList, TriageInbox } from "./doubts";
 import { UnderstandingPanel } from "./understanding";
 import { LessonCompletion } from "./lessons";
+import { useAttempts } from "../lib/submissions";
 import { resolve, targets, type Audience } from "../lib/audience";
 import { saveGroup, useAudiencePreview, useGroups } from "../lib/groups";
 import { AudiencePicker, StudentChecklist } from "../ui/AudiencePicker";
@@ -316,38 +317,21 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
   );
 }
 
-/** Real mode: the work item's attempts with their feedback, reloaded whenever the school reloads. */
-function useRealSubmissions(workItemId: string, syncAt: number | null) {
-  const [data, setData] = useState<{ subs: Submission[] | null; feedback: Feedback[]; error: ApiProblem | null }>({ subs: null, feedback: [], error: null });
-  useEffect(() => {
-    if (DEMO || !workItemId) return;
-    let live = true;
-    remote.submissions(workItemId).then((list) => {
-      if (!live) return;
-      const kind = (mime: string | null): Submission["kind"] => (!mime ? "text" : mime.startsWith("image/") ? "photo" : mime.startsWith("audio/") ? "voice" : "pdf");
-      setData({
-        subs: list.map((x) => ({ id: x.id, workItemId: x.workItemId, attempt: x.attempt, at: Date.parse(x.createdAt), kind: kind(x.mime), text: x.text ?? undefined, fileKey: x.fileKey ?? undefined })),
-        feedback: list.flatMap((x) => x.feedback.map((f) => ({ id: f.id, submissionId: f.submissionId, teacherId: f.teacherId, decision: f.decision, body: f.body, at: Date.parse(f.createdAt) }))),
-        error: null,
-      });
-    }, (e) => live && setData({ subs: null, feedback: [], error: e instanceof ApiProblem ? e : new ApiProblem("Couldn't load the submission.", 0, "internal") }));
-    return () => { live = false; };
-  }, [workItemId, syncAt]);
-  return data;
-}
-
 export function TeacherSubmission() {
   const { id } = useParams();
   const s = useStore();
   const w = s.workItems.find((x) => x.id === id);
   const [body, setBody] = useState("");
   const m = useMutation(write(remote.giveFeedback, actions.giveFeedback));
-  const real = useRealSubmissions(id ?? "", s.sync.at);
+  const real = useAttempts(id ?? "", s.sync.at);
+  const [pickedAttempt, setPickedAttempt] = useState<number | null>(null);
   if (!w) return <Empty title="Not found" />;
   const st = s.students.find((x) => x.id === w.studentId)!, a = s.assignments.find((x) => x.id === w.assignmentId)!;
   const allSubs = DEMO ? s.submissions : real.subs ?? [], allFb = DEMO ? s.feedback : real.feedback;
   const subs = allSubs.filter((x) => x.workItemId === w.id).sort((x, y) => y.attempt - x.attempt);
   const latest = subs[0];
+  // The latest attempt by default; earlier ones on request. Feedback always answers the latest.
+  const shown = subs.find((x) => x.attempt === pickedAttempt) ?? latest;
   const history = subs.flatMap((sub) => allFb.filter((f) => f.submissionId === sub.id).map((f) => ({ f, sub })));
   if (!DEMO && real.error) return <ProblemNotice problem={real.error} />;
   if (!DEMO && !real.subs) return <p aria-busy="true" className="text-ink-2">Loading the submission…</p>;
@@ -357,12 +341,19 @@ export function TeacherSubmission() {
       <PageHeader kicker={`${a.subject} · ${a.title}`} title={st.name}><StatePill state={w.state} /></PageHeader>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.3fr_1fr]">
         <Card className="p-5">
-          {!latest ? <Empty title="Nothing handed in yet" /> : (
+          {!shown ? <Empty title="Nothing handed in yet" /> : (
             <>
-              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {latest.attempt} · {latest.kind} · {ago(latest.at)}{latest.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
-              {(latest.fileName || latest.fileKey) && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{latest.kind === "photo" ? "IMG" : latest.kind === "voice" ? "AUD" : "PDF"}</span>{latest.fileKey ? <a className="font-semibold underline" href={`/api/files/${encodeURIComponent(latest.fileKey)}`}>Download the file</a> : <span className="font-semibold">{latest.fileName}</span>}</div>}
-              {latest.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{latest.transcript}</p></div>}
-              {latest.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{latest.text}</p>}
+              {subs.length > 1 && (
+                <div role="tablist" aria-label="Attempts" className="mb-3 flex flex-wrap gap-1">
+                  {[...subs].reverse().map((x) => <button key={x.id} type="button" role="tab" aria-selected={x === shown} onClick={() => setPickedAttempt(x.attempt)}
+                    className={cx("min-h-11 rounded-md border-2 border-ink px-3 text-sm font-semibold", x === shown ? "bg-ink text-bus" : "bg-white hover:bg-bus-soft")}>Attempt {x.attempt}{x === latest ? " (latest)" : ""}</button>)}
+                </div>
+              )}
+              <p className="font-mono text-xs uppercase tracking-wider text-ink-2">Attempt {shown.attempt} · {shown.kind} · {ago(shown.at)}{shown.at > a.dueAt && <span className="text-pen"> · late</span>}</p>
+              {(shown.fileName || shown.fileKey) && <div className="mt-3 flex items-center gap-3 rounded-md border-2 border-ink bg-paper p-3"><span aria-hidden className="grid size-12 place-items-center rounded border-2 border-ink bg-white font-mono text-xs">{shown.kind === "photo" ? "IMG" : shown.kind === "voice" ? "AUD" : "PDF"}</span>{shown.fileKey ? <a className="font-semibold underline" href={`/api/files/${encodeURIComponent(shown.fileKey)}`}>Download the file</a> : <span className="font-semibold">{shown.fileName}</span>}</div>}
+              {shown.kind === "voice" && shown.fileKey && <audio controls preload="none" src={`/api/files/${encodeURIComponent(shown.fileKey)}`} className="mt-3 w-full" aria-label={`Voice note, attempt ${shown.attempt}`} />}
+              {shown.transcript && <div className="mt-3"><p className="text-sm font-semibold">Voice note, as I heard it</p><p className="mt-1 rounded-md bg-paper p-3 italic">{shown.transcript}</p></div>}
+              {shown.text && <p className="mt-3 whitespace-pre-wrap leading-relaxed">{shown.text}</p>}
             </>
           )}
           {history.length > 0 && (
@@ -460,13 +451,19 @@ export function TeacherOverview() {
   useEffect(() => { const t = setInterval(() => setClock(Date.now()), 60_000); return () => clearInterval(t); }, []);
   const minute = DEMO ? minuteOf(clock) : schoolMinute(s.school.timezone, new Date(clock));
   const date = DEMO ? s.attendance.reduce((d, r) => (r.date > d ? r.date : d), "") : schoolDate(s.school.timezone);
-  const day = dayAround(s.timetable.filter((x) => x.teacherId === me), minute);
+  const changes = useDayChanges(date);
+  // Lessons this teacher has said yes to covering join their day, labelled as cover; ones not yet answered stay
+  // in "What changed today" until they accept.
+  type DaySlot = (typeof s.timetable)[number] & { cover?: { forTeacher: string | null; className: string | null; roomName: string | null } };
+  const covering: DaySlot[] = (changes.day?.changes ?? []).filter((c) => c.kind === "covering" && c.accepted)
+    .map((c) => ({ id: c.slotId, teacherId: me, roomId: "", weekday: 0, start: c.start, end: c.end, subject: c.subject ?? undefined, cover: { forTeacher: c.otherTeacher, className: c.className, roomName: c.roomName } }));
+  const day = dayAround<DaySlot>([...s.timetable.filter((x) => x.teacherId === me), ...covering.filter((c) => !s.timetable.some((x) => x.id === c.id && x.teacherId === me))], minute);
   const list = mine(s);
   const workIds = new Set(list.map((a) => a.id));
-  const cls = (id?: string) => s.classes.find((c) => c.id === id)?.name;
-  const changes = useDayChanges(date);
+  const cls = (slot: DaySlot) => slot.cover?.className ?? s.classes.find((c) => c.id === slot.classId)?.name;
   const room = (id?: string) => s.rooms.find((r) => r.id === id)?.name;
-  const roomOf = (slot: { id: string; roomId?: string }) => changes.movedRoom(slot.id) ?? room(slot.roomId);
+  const roomOf = (slot: DaySlot) => slot.cover?.roomName ?? changes.movedRoom(slot.id) ?? room(slot.roomId);
+  const coverNote = (slot: DaySlot) => slot.cover ? `Cover${slot.cover.forTeacher ? ` for ${slot.cover.forTeacher}` : ""}` : null;
   const waiting = s.proposals.filter((p) => p.requestedBy === me && (p.state === "pending" || p.state === "needs_clarification"));
   // Oldest hand-in first: it has waited longest for feedback.
   const toMark = s.workItems.filter((w) => w.state === "submitted" && workIds.has(w.assignmentId)).sort((a, b) => a.lastActivityAt - b.lastActivityAt);
@@ -485,8 +482,8 @@ export function TeacherOverview() {
     return (
       <Card className={cx("p-5", tag === "Now" && "bg-bus-soft")} as="div">
         <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{tag} · {slot.start}–{slot.end}</p>
-        <p className="mt-1 text-2xl font-black">{cls(slot.classId) ?? "Duty"} {slot.subject}</p>
-        <p className="text-sm text-ink-2">{roomOf(slot) ?? "Room not set"}</p>
+        <p className="mt-1 text-2xl font-black">{cls(slot) ?? "Duty"} {slot.subject}</p>
+        <p className="text-sm text-ink-2">{roomOf(slot) ?? "Room not set"}{coverNote(slot) && <> · <strong className="text-ink">{coverNote(slot)}</strong></>}</p>
         {action && <LinkButton to={action.to} tone={tag === "Now" ? "bus" : "ghost"} className="mt-3">{action.label}</LinkButton>}
       </Card>
     );
@@ -518,7 +515,7 @@ export function TeacherOverview() {
               return (
                 <li key={x.id} aria-current={current ? "time" : undefined} className={cx("flex flex-wrap items-start justify-between gap-2 py-2.5", past && "text-ink-2")}>
                   <span className="tabular-nums">
-                    <strong>{x.start}–{x.end}</strong> · {cls(x.classId)} {x.subject}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
+                    <strong>{x.start}–{x.end}</strong> · {cls(x)} {x.subject}{coverNote(x) && <span className="ml-2"><Tag tone="sky">{coverNote(x)}</Tag></span>}{current && <span className="ml-2"><Tag tone="bus">now</Tag></span>}
                     {why.length > 0 && first && <span className="block text-sm text-ink-2">Why this is here: {why.join(", ")}.</span>}
                   </span>
                   <span className="text-sm text-ink-2">{roomOf(x)}</span>
@@ -545,7 +542,7 @@ export function TeacherOverview() {
             {toMark.slice(0, 3).map((w) => {
               const a = list.find((x) => x.id === w.assignmentId)!, st = s.students.find((x) => x.id === w.studentId);
               return <li key={w.id}><Link to={`/teacher/work/submission/${w.id}`} className="block px-4 py-3 hover:bg-bus-soft">
-                <p className="font-semibold">Give feedback: {st?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {cls(a.classId)} · {a.subject}: {a.title}</span></p>
+                <p className="font-semibold">Give feedback: {st?.name ?? "Student"} <span className="text-sm font-normal text-ink-2">· {s.classes.find((c) => c.id === a.classId)?.name} · {a.subject}: {a.title}</span></p>
                 <p className="text-sm text-ink-2">Handed in {ago(w.lastActivityAt)}.</p>
               </Link></li>;
             })}
@@ -690,7 +687,7 @@ function WorkHeader() {
   return (
     <>
       <PageHeader title="Academic work"><LinkButton to="/teacher/work/new" tone="bus">New assignment</LinkButton></PageHeader>
-      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/library", "Library"]]} />
+      <Tabs items={[["/teacher/work", "Assignments"], ["/teacher/work/briefs", "Briefs to review", briefs], ["/teacher/work/tests", "Tests"], ["/teacher/work/library", "Library"]]} />
     </>
   );
 }

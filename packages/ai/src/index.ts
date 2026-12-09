@@ -15,6 +15,7 @@ import { translateValues, type TranslateCache, type Translated } from "./transla
 import { draftTeachingAction, type TeachingDraft, type TeachingInput } from "./teaching";
 import { parseBrief, type BriefParse, type BriefSchool, type BriefSource } from "./brief";
 import { answerFromLibrary, type LibraryAnswer, type LibrarySection } from "./library";
+import { draftQuestions, type DraftResult, type PaperSection, type QuestionType } from "./paper";
 import { explainCoverPlan, explainTrace, parentDigest, type CoverPlanInput, type DigestInput, type DigestLanguage, type DigestLimits, type TraceEvent } from "./messages";
 
 export * from "./client";
@@ -33,6 +34,8 @@ export * from "./translate";
 export * from "./teaching";
 export * from "./brief";
 export * from "./library";
+export * from "./paper";
+export { PAPER } from "./prompts/paper";
 export { LIBRARY } from "./prompts/library";
 export * from "./injection";
 export * from "./workers-ai";
@@ -63,6 +66,8 @@ export interface Harness {
   parseBrief(input: { source: BriefSource; markdown?: string; school: BriefSchool }, meta: { correlationId: string; schoolId?: string; promptVersion?: string }): Promise<BriefParse>;
   // #80: answer a question from sections of published documents the asker may see, quoting them
   answerFromLibrary(q: { question: string; sections: LibrarySection[] }, meta: { correlationId: string; schoolId?: string }): Promise<LibraryAnswer>;
+  // #82: draft test questions from sections the teacher picked; every question is checked against its source
+  draftQuestions(input: { sections: PaperSection[]; mix: Partial<Record<QuestionType, number>>; marksEach?: Partial<Record<QuestionType, number>>; avoid?: string[] }, meta: { correlationId: string; schoolId?: string }): Promise<DraftResult>;
 }
 
 // Without an OpenRouter key every model task fails with no_model_key: classify() then routes with the
@@ -102,6 +107,7 @@ export function createHarness(env: HarnessEnv, opts: { sink?: RunSink; client?: 
     draftTeachingAction: (input, meta) => draftTeachingAction(client, input, meta),
     parseBrief: (input, meta) => parseBrief(client, env.AI, input, meta),
     answerFromLibrary: (q, meta) => answerFromLibrary(client, q, meta),
+    draftQuestions: (input, meta) => draftQuestions(client, input, meta),
   };
 }
 

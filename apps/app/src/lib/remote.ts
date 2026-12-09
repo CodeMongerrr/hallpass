@@ -1,7 +1,7 @@
 // The real API, mapped onto the store's shapes so screens don't care where data came from.
 // Contract: apps/app/worker/api/types.ts (Backend). Anything with no endpoint yet is listed in MISSING.
 import type * as T from "../../worker/api/types";
-import { api } from "./api";
+import { api, upload } from "./api";
 import { schoolDate } from "./tracker";
 import type { AttendanceConcern, AttendanceRecord, ClassNote, CompleteLessonReq, Lesson, CreateDoubtReq, Doubt, DoubtDetail, DoubtEvent, MarkRes, MarkStudentsReq, MarkTeachersReq } from "../mocks/types";
 import { schoolDays } from "./attendance";
@@ -133,11 +133,13 @@ const WORK_EVENT = { in_progress: "progress", blocked: "stuck", completed: "comp
 export const remote = {
   moveWork: (idemKey: string, workItemId: string, to: keyof typeof WORK_EVENT, reason?: string) =>
     api(`/api/work/${workItemId}/transition`, { method: "POST", idemKey, body: { event: WORK_EVENT[to], reason } }),
-  submitWork: (idemKey: string, workItemId: string, sub: { text?: string; file?: File | null }) => {
+  /** One attempt per key: a retry after a dropped connection returns the same attempt, never a second one. */
+  submitWork: (idemKey: string, workItemId: string, sub: { text?: string; file?: File | null }, onProgress?: (sent: number, total: number) => void) => {
     const form = new FormData();
     if (sub.text) form.append("text", sub.text);
     if (sub.file) form.append("file", sub.file);
-    return api(`/api/work/${workItemId}/submissions`, { method: "POST", idemKey, body: form });
+    return sub.file && onProgress ? upload<T.Submission>(`/api/work/${workItemId}/submissions`, form, idemKey, onProgress)
+      : api<T.Submission>(`/api/work/${workItemId}/submissions`, { method: "POST", idemKey, body: form });
   },
   giveFeedback: (idemKey: string, submissionId: string, decision: "revision" | "complete", body: string) =>
     api(`/api/submissions/${submissionId}/feedback`, { method: "POST", idemKey, body: { decision, body } }),
