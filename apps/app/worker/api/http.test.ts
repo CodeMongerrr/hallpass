@@ -767,7 +767,11 @@ describe("hand-ins and attempts", { timeout: 45_000 }, () => {
     const rao = await signIn("rao@hallpass.test");
     const [first] = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: rao } })).json()) as { id: string; attempt: number; mime: string | null }[];
     expect(first).toMatchObject({ attempt: 1, mime: "audio/webm" });
+    await env.d1.prepare("INSERT OR IGNORE INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '555', 'usr_riya', 'sch_demo', ?)").bind(Date.now()).run();
     await call(`/submissions/${first!.id}/feedback`, { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ decision: "revision", body: "Say the food chain in order." }) });
+    // The page says the student gets this in chat: a private message is queued to their linked Telegram.
+    const dm = await env.d1.prepare("SELECT chat_id AS chat, json_extract(payload, '$.text') AS text FROM outbox WHERE idem_key LIKE 'feedback:%'").all<{ chat: string; text: string }>();
+    expect(dm.results.map((r) => [r.chat, r.text.includes("Say the food chain in order.")])).toEqual([["555", true]]);
     const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "p.png", { type: "image/png" });
     expect((await send(riya, png, "photo-0002")).status).toBe(201);
     const mine = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: riya } })).json()) as { attempt: number; mime: string | null; feedback: { decision: string }[] }[];
