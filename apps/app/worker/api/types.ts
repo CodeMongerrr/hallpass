@@ -179,6 +179,9 @@ export type GuardianWorkItem = {
   title: string; subject: string | null; dueAt: string; state: WorkState; overdue: boolean;
 };
 // GET /api/guardian/children -> GuardianChild[]  (guardians only: their opted-in children)
+// GET /api/search?q= -> SearchResult[]   staff only; results stay inside what the person may already open:
+//   admin the school, teachers and coordinators their classes. At most 5 of each kind; q needs 2 or more characters.
+export type SearchResult = { kind: "student" | "class" | "assignment" | "teacher"; id: string; title: string; detail: string | null; classId: string | null };
 export type GuardianChild = { studentId: string; firstName: string; classId: string; className: string };
 // POST /api/work/:id/transition -> WorkItem   (student: progress|stuck|submit; teacher: unblock|request_revision|complete)
 export type WorkTransitionReq = { event: WorkEvent; reason?: string };

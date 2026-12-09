@@ -1,7 +1,7 @@
 // Public pages: a minimal home with "Book a demo" (the full landing page is being designed separately,
 // see docs/landing-brief.md), sign in, school registration and invite redemption.
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams, useLocation } from "react-router";
 import { actions } from "../lib/store";
 import { ApiProblem, DEMO, api, mockRequest, useMutation } from "../lib/api";
 import { progress, signIn, whoAmI } from "../lib/remote";
@@ -89,9 +89,14 @@ export function Landing() {
   );
 }
 
+/** After sign-in, back to the page that sent them here (same site only); a page their role can't open sends them home. */
 function useEnter() {
-  const nav = useNavigate();
-  return (me: Me) => { actions.signIn(me); nav(HOME[me.role]); };
+  const nav = useNavigate(), loc = useLocation();
+  return (me: Me) => {
+    actions.signIn(me);
+    const next = new URLSearchParams(loc.search).get("next") ?? "";
+    nav(next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/login") ? next : HOME[me.role]);
+  };
 }
 
 export function Login() {

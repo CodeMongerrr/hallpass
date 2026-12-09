@@ -415,6 +415,7 @@ api.get("/files/*", async (c) => {
   if (!obj) throw new NotFoundError("file");
   return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-disposition": "attachment" } });
 });
+api.get("/search", async (c) => c.json(await c.var.repo.search(z.string().max(80).catch("").parse(c.req.query("q")))));
 api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 // Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.

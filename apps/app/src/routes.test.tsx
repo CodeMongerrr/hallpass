@@ -83,6 +83,7 @@ describe("direct routes: a wrong role or no session never sees the page", () => 
     await act(() => actions.signOut());
     const p = await open("/teacher/work/a1");
     await p.until("redirect to /login", () => p.at() === "/login");
+    expect(p.router.state.location.search).toBe(`?next=${encodeURIComponent("/teacher/work/a1")}`); // comes back here after sign-in
   });
 
   it("ROUTE-3 an old address forwards to its new place", async () => {
