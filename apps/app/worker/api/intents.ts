@@ -21,8 +21,11 @@ async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult, ask = true) {
   const open = await r.myOpenWork();
   const ref = ir.entities.assignmentRef;
   const byRef = ref ?? ctx.topicAssignmentId;
-  let hits = byRef ? open.filter((w) => w.assignmentId === byRef || normName(w.title).includes(normName(byRef))) : open;
-  if (!ref && ctx.envelope.chat.topicId) {
+  const named = namedWorkCommand(ctx);
+  let hits = named
+    ? open.filter((w) => w.assignmentId === named[1]!.trim() || normName(w.title) === normName(named[1]!))
+    : byRef ? open.filter((w) => w.assignmentId === byRef || normName(w.title).includes(normName(byRef))) : open;
+  if (!named && !ref && ctx.envelope.chat.topicId) {
     const inTopic = open.filter((w) => w.topic === ctx.envelope.chat.topicId);
     if (inTopic.length) hits = inTopic;
   }
@@ -32,7 +35,15 @@ async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult, ask = true) {
   return null;
 }
 
-const text = (ctx: ChatCtx, ir: IntentResult) => ir.entities.text ?? ctx.envelope.text ?? "";
+const namedWorkCommand = (ctx: ChatCtx) => ctx.envelope.kind === "command"
+  ? /^\/(?:stuck|submit)(?:@\w+)?\s+([^:\n]+):\s*([\s\S]+)$/i.exec(ctx.envelope.text?.trim() ?? "") : null;
+const text = (ctx: ChatCtx, ir: IntentResult) => {
+  const named = namedWorkCommand(ctx)?.[2]?.trim();
+  if (named) return named;
+  if (ir.entities.text !== undefined) return ir.entities.text;
+  const raw = ctx.envelope.text ?? "";
+  return ctx.envelope.kind === "command" ? raw.replace(/^\/\w+(@\w+)?\s*/, "").trim() : raw;
+};
 
 function feedback(decision: "revision" | "complete" | "comment"): Handler {
   return async (r, ctx, ir) => {

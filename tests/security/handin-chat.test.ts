@@ -79,4 +79,38 @@ describe("hand-ins from chat", () => {
     expect(subs()).toEqual([{ w: "w_asgF", attempt: 1 }, { w: "w_asgF", attempt: 2 }]);
     expect(to("501").at(-1).buttons[0][0].url).toBe("https://app.example/student/submit/w_asgF?attempt=2");
   });
+
+  it("tapping Submit -> choosing an assignment -> sending a PDF submits it instead of throwing ValidationError", async () => {
+    // Tap the Submit menu button (same as sending /submit with no file or text)
+    await tap(501, "p:menu:submit");
+    const ask = to("501").at(-1);
+    expect(ask.text).toBe("Which work is this for?");
+    const ratios = ask.buttons[1][0].id;
+    await tap(501, ratios);
+    expect(h.sql(`SELECT status, error FROM inbound_messages WHERE status = 'dead'`)).toEqual([]);
+    const prompt = to("501").at(-1);
+    expect(prompt.text).toMatch(/Send your PDF, photo, voice note, or typed answer for "Ratios"/);
+    expect(subs()).toEqual([]);
+
+    // Now send the PDF in the next message; submits straight to Ratios without asking again
+    await deliver(pdf(501, 501));
+    expect(subs()).toEqual([{ w: "w_asgR", attempt: 1 }]);
+    expect(to("501").at(-1).text).toMatch(/^Got it: "Ratios" submitted \(attempt 1\) with your file\./);
+  });
+
+  it("supports legacy numeric p:hand:<index>:<id> buttons already sent in chat", async () => {
+    await deliver(msgUpdate({ from: 501, chat: 501, text: "/submit" }));
+    const originalId = h.sql(`SELECT id FROM inbound_messages ORDER BY rowid DESC LIMIT 1`)[0]!.id;
+    await tap(501, `p:hand:1:${originalId}`);
+    expect(h.sql(`SELECT status, error FROM inbound_messages WHERE status = 'dead'`)).toEqual([]);
+    expect(to("501").at(-1).text).toMatch(/Send your PDF, photo, voice note, or typed answer for "Ratios"/);
+  });
+
+  it("sending an uncaptioned PDF in Telegram private chat works without calling the model", async () => {
+    deps.classify = async () => { throw new Error("uncaptioned PDF should not need the classifier"); };
+    await deliver(pdf(501, 501));
+    expect(to("501").at(-1).text).toBe("Which work is this for?");
+    await tap(501, to("501").at(-1).buttons[0][0].id);
+    expect(subs()).toEqual([{ w: "w_asgF", attempt: 1 }]);
+  });
 });
