@@ -1,8 +1,51 @@
-# Hallpass
+<p align="center"><img src="brand/logo/mark.svg" width="72" alt="Hallpass"></p>
 
-School operations agent platform for Telegram class groups, 1:1 WhatsApp chats, and Discord school servers, paired with a role-aware web app for registration, administration, document review, live operations, and audit trails.
+<h1 align="center">Hallpass</h1>
 
-Runs on **Cloudflare Workers**, **D1 (SQLite + Drizzle)**, **R2**, **Queues**, **Durable Objects**, **Workflows**, **Workers AI**, **Vectorize**, and **OpenRouter** (optionally via Cloudflare AI Gateway).
+<p align="center">School operations in the chat apps teachers, students and families already use, with a web app for staff.<br>The model proposes, fixed rules check every action, and a person approves anything that matters.</p>
+
+<p align="center">
+  <a href="https://hallpass-production.joshionchain.workers.dev"><b>Live app</b></a> ·
+  <a href="https://t.me/hallpass_aibot"><b>Telegram bot</b></a> ·
+  <a href="https://github.com/CodeMongerrr/hallpass/releases/tag/v1.0.1"><b>Demo video and docs</b></a> ·
+  <a href="docs/implementation-note.md"><b>Implementation note</b></a>
+</p>
+
+Built for the SIM Senior Engineering take-home, "School Operations Agent Platform" (v2.0).
+
+## Try it
+
+| | Link | What it is |
+|---|---|---|
+| Live app | https://hallpass-production.joshionchain.workers.dev | Production. Starts empty: register your own school and run the scenario from step one. |
+| Sample school | https://hallpass-staging.joshionchain.workers.dev | Staging, pre-filled with Lodha World School (classes 7-B and 8-A, assignments, submissions, attendance). Web only. |
+| Telegram | [@hallpass_aibot](https://t.me/hallpass_aibot) | Connected to the live app. Link an account with `/start <invite code>`. |
+| WhatsApp | +1 555 628 9742 | Meta Cloud API test number. Test mode only reaches pre-registered phones, so it is shown in the demo video rather than open to everyone. |
+| Demo video | [Release v1.0.1](https://github.com/CodeMongerrr/hallpass/releases/tag/v1.0.1) | 10 minutes: registration, roster import, brief parsing, chat, reminders, feedback, access denial, audit trail. |
+
+### Demo accounts (sample school)
+
+All accounts below use the password `TgPDjS0A-zimcZsDHsgbYkzB` on the sample school only. Data there is test data and is reset from time to time.
+
+| Role | Email | Good for |
+|---|---|---|
+| Admin | `admin@hallpass.test` | Overview, people and invites, roster import, operations, reminders, activity log |
+| Coordinator | `coord@hallpass.test` | Morning briefing, teachers, cover |
+| Teacher, 7-B Maths | `rao@hallpass.test` | Brief upload and review, class boards, feedback, attendance, inbox |
+| Teacher, 8-A | `das@hallpass.test` | Wrong-class checks against 7-B |
+| Student, 7-B | `riya@hallpass.test` | Student home, hand-in, doubts with voice |
+| Student, 7-B | `aarav@hallpass.test` | Same, linked to Telegram in the video |
+| Parent | `sunita@hallpass.test` | Two children, Hindi translation, weekly digest and messages |
+
+### Five-minute tour
+
+1. **Brief:** sign in as Ms. Rao › Academic work › New assignment › Start from a brief. Click *Try a sample brief* (it has no due date), then *Read the brief*. Hallpass quotes where each field came from and asks for the missing date before anything can be published.
+2. **Roster:** sign in as admin › People › Roster import. Paste or upload a roster; near-duplicates are flagged and nothing is created until you approve.
+3. **Reminders:** admin › Operations › Reminders › *Preview* (sends nothing), then *Run now*. Quiet hours, stuck and submitted students each get a different decision.
+4. **Access:** as Riya, open `/admin`; as Ms. Rao, open `/teacher/classes/cls_8a`. Both are refused on the server.
+5. **Audit:** admin › Operations › Activity › Outcome *Needs attention*. Open any entry to follow its trace.
+
+Sample files for the parser (rosters, a brief, a reminder policy, an attendance register) are attached to the release as `Hallpass_Test_Pack.zip`.
 
 ## Architecture
 
