@@ -13,7 +13,7 @@ import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders
 import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
 import { digestCadence, guardianDigests, markDigestSeen, setDigestCadence } from "../jobs/family-digest";
 import { modelFallbackStmt } from "./chain";
-import { announceAssignment } from "../channels/announce";
+import { announceAssignment, notifyFeedback } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 import { policyDraft } from "./policy-draft";
@@ -411,7 +411,11 @@ api.post("/work/:id/submissions", async (c) => {
   }), 201);
 });
 api.get("/work/:id/submissions", async (c) => c.json(await c.var.repo.listSubmissions(param(c, "id"))));
-api.post("/submissions/:id/feedback", async (c) => c.json(await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) }))), 201));
+api.post("/submissions/:id/feedback", async (c) => {
+  const fb = await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) })));
+  await notifyFeedback(c.env, c.var.actor.schoolId, fb, c.get("correlationId")).catch((err) => console.error(JSON.stringify({ at: "feedback_notify", error: String(err).slice(0, 200) }))); // the web save stands even if chat is down
+  return c.json(fb, 201);
+});
 api.get("/files/*", async (c) => {
   const obj = await c.var.repo.readFile(z.string().max(200).parse(decodeURIComponent(c.req.path.replace(/^.*?\/files\//, ""))));
   if (!obj) throw new NotFoundError("file");
