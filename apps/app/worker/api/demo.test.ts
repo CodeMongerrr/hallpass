@@ -91,7 +91,7 @@ describe("demo reset", () => {
     expect(pw.results.map((x) => x.password)).toEqual(["rotated-hash"]); // Kabir's fresh login took the rotated hash too
     expect(await count("SELECT count(*) AS n FROM audit_events WHERE action = 'demo.reset' AND correlation_id = 'corr-reset'")).toBe(1);
     expect(await count("SELECT count(*) AS n FROM outbox")).toBe(outboxBefore); // operational rows are left alone
-    expect((await env.d1.prepare("SELECT id FROM reminder_decisions ORDER BY id").all<{ id: string }>()).results.map((x) => x.id)).toEqual(["rd2"]); // seeded items only
+    expect((await env.d1.prepare("SELECT id FROM reminder_decisions ORDER BY id").all<{ id: string }>()).results.map((x) => x.id)).toEqual(["rd2", "rd_demo_riya_dec", "rd_demo_riya_geo"]); // seeded items only, plus the seed's own demo rows
     // Running it twice lands in the same place.
     await resetDemoSchool(env.d1, "corr-reset-2");
     expect(await count("SELECT count(*) AS n FROM work_items WHERE school_id = 'sch_demo'")).toBe(works);

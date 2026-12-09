@@ -734,7 +734,8 @@ describe("family updates and consent", { timeout: 45_000 }, () => {
     await env.d1.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES ('rd1', 'sch_demo', 'wi_riya_fr', 'overdue_guardian', 'x', 'send', 1, NULL, ?)`).bind(Date.now()).run();
     const sunita = await signIn("sunita@hallpass.test");
     const list = (await (await json(sunita, "/guardian/updates")).json()) as { id: string; firstName: string; kind: string; seenAt: string | null }[];
-    expect(list).toEqual([expect.objectContaining({ id: "rd1", firstName: "Riya", kind: "overdue", seenAt: null })]);
+    expect(list[0]).toEqual(expect.objectContaining({ id: "rd1", firstName: "Riya", kind: "overdue", seenAt: null })); // newest first, then the seed's demo rows
+    expect(list.every((u) => u.firstName === "Riya")).toBe(true);
     const first = (await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string };
     expect(first.seenAt).toBeTruthy();
     expect(((await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string }).seenAt).toBe(first.seenAt);
