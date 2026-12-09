@@ -1,5 +1,4 @@
-// Public pages: a minimal home with "Book a demo" (the full landing page is being designed separately,
-// see docs/landing-brief.md), sign in, school registration and invite redemption.
+// Public pages: sign in, school registration and invite redemption. The home page is pages/landing.tsx.
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { actions } from "../lib/store";
@@ -33,7 +32,7 @@ const asProblem = (e: unknown, fallback: string) => (e instanceof ApiProblem ? e
 
 const ROLES = [["principal", "Principal"], ["coordinator", "Coordinator"], ["teacher", "Teacher"], ["it", "IT or office"], ["parent", "Parent"], ["other", "Something else"]] as const;
 
-function BookDemo() {
+export function BookDemo() {
   const [done, setDone] = useState(false);
   const ts = useTurnstile();
   const m = useMutation(async (idemKey: string, body: Record<string, string>) => {
@@ -65,28 +64,6 @@ function BookDemo() {
       {m.error && <ProblemNotice compact problem={m.error} />}
       <Button loading={m.pending} disabled={!ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
     </form>
-  );
-}
-
-export function Landing() {
-  return (
-    <PublicFrame yellow>
-      <main className="mx-auto grid max-w-6xl items-start gap-10 px-4 pt-8 pb-16 sm:px-8 lg:grid-cols-[1fr_1fr] lg:pt-16">
-        <div>
-          <h1 className="text-5xl leading-[0.95] font-black sm:text-6xl">Nobody slips through the hallway.</h1>
-          <p className="mt-6 max-w-xl text-lg">
-            Hallpass is a school operations agent that lives in each class's Telegram group. It turns a forwarded brief into an assignment,
-            tells a teacher exactly what a stuck student is stuck on, and sends parents a short note in their own language. A person approves anything that matters.
-          </p>
-          <p className="mt-6 flex flex-wrap gap-4 text-sm font-semibold">
-            <Link to="/login" className="inline-flex min-h-11 items-center underline">Sign in</Link>
-            <Link to="/join" className="inline-flex min-h-11 items-center underline">I have an invite code</Link>
-            <Link to="/register" className="inline-flex min-h-11 items-center underline">Register a school</Link>
-          </p>
-        </div>
-        <BookDemo />
-      </main>
-    </PublicFrame>
   );
 }
 
