@@ -180,6 +180,13 @@ export type GuardianWorkItem = {
 };
 // GET /api/guardian/children -> GuardianChild[]  (guardians only: their opted-in children)
 export type GuardianChild = { studentId: string; firstName: string; classId: string; className: string };
+// GET  /api/guardian/updates -> GuardianUpdate[]   messages sent to this family about their own children, newest first
+// POST /api/guardian/updates/:id/seen -> GuardianUpdate   a lasting receipt; seen twice keeps the first time.
+//   Seen never closes anything for the child.
+export type GuardianUpdate = { id: string; studentId: string; firstName: string; kind: "overdue" | "stuck"; assignmentTitle: string; subject: string | null; dueAt: string; sentAt: string; seenAt: string | null };
+// GET /api/guardian/delivery -> GuardianDelivery     PUT /api/guardian/delivery { studentId, messages } -> GuardianDelivery
+//   Seeing a child's page and getting chat messages about them are separate: pausing messages keeps the page.
+export type GuardianDelivery = { telegramLinked: boolean; locale: string; children: { studentId: string; firstName: string; messages: boolean }[] };
 // POST /api/work/:id/transition -> WorkItem   (student: progress|stuck|submit; teacher: unblock|request_revision|complete)
 export type WorkTransitionReq = { event: WorkEvent; reason?: string };
 
