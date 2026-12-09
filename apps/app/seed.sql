@@ -175,3 +175,16 @@ INSERT OR IGNORE INTO lessons (id, school_id, class_id, slot_id, date, teacher_i
     CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000
   FROM timetable_slots WHERE id = 'tt_usr_rao_' || strftime('%w', 'now', '+330 minutes') || '_0900';
 
+;
+
+-- Sunita's Updates page: two messages the school already sent about Riya, and last week's digest.
+-- Fixed ids so a reset replaces them; the reset clears wi_* reminder decisions before replaying this.
+INSERT OR REPLACE INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES
+  ('rd_demo_riya_geo', 'sch_demo', 'wi_riya_geo', 'overdue_guardian', 'demo', 'send', 1, NULL, (CAST(strftime('%s','now') AS INTEGER) - 20 * 3600) * 1000),
+  ('rd_demo_riya_dec', 'sch_demo', 'wi_riya_dec', 'blocked_guardian', 'demo', 'send', 1, NULL, (CAST(strftime('%s','now') AS INTEGER) - 2 * 86400) * 1000);
+
+INSERT OR REPLACE INTO family_digests (id, school_id, guardian_id, student_id, week_of, text, language, source, note, todo, created_at, seen_at) VALUES
+  ('fd_demo_riya', 'sch_demo', 'usr_g_riya', 'stu_riya', date('now', '-3 days'),
+   'This week Riya handed in Angles in triangles and finished the Mental maths quiz. Ms. Rao asked her to redo Decimals practice, which is still open. The Fractions worksheet is due on Thursday.',
+   'en', 'template', NULL, '["Ask Riya to show you her Decimals corrections","Check the Fractions worksheet goes in by Thursday"]',
+   (CAST(strftime('%s','now') AS INTEGER) - 3 * 86400) * 1000, NULL);
