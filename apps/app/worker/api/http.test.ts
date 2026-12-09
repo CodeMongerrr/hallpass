@@ -202,6 +202,10 @@ describe("Idempotency-Key", SLOW, () => {
     const cookie = await signIn("rao@hallpass.test");
     const noLen = await call("/assignments", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": "nolen-key-01" }, body: "{}" });
     expect(noLen.status).toBe(400);
+    // A button that posts nothing (Content-Length: 0) still goes through, keyed.
+    const admin = await signIn("admin@hallpass.test");
+    const empty = await call("/reminders/preview", { method: "POST", headers: { cookie: admin, "idempotency-key": "empty-key-01", "content-length": "0" }, body: "" });
+    expect(empty.status).toBe(200);
     // A 409 is not stored: the same key runs again.
     const t1 = await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }));
     expect(t1.status).toBe(409);
