@@ -4,7 +4,7 @@
 // for anything published in the last 6 hours and not yet announced, so a failed first try is picked up.
 // Every message has a fixed idem key, so running it twice sends nothing twice.
 import { enqueue } from "./outbox";
-import { actsAs } from "./persona";
+import { actsAs, dest, personal } from "./persona";
 import { policyFor, quietUntil } from "../jobs/reminders";
 
 const WINDOW_MS = 6 * 3_600_000;
@@ -37,13 +37,13 @@ export async function announceAssignment(env: Env, schoolId: string, assignmentI
   // Private messages wait out the school's quiet hours; the class post does not wake anyone.
   const pol = await policyFor(env, schoolId);
   const quiet = quietUntil(now, a.timezone, pol.quietStart, pol.quietEnd);
-  const students = (await env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel_user_id AS chatId FROM work_items w
+  const students = (await env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
     JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
-    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
-    WHERE w.assignment_id = ? AND w.school_id = ?`).bind(a.id, schoolId).all<{ studentId: string; chatId: string }>()).results;
+    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(env)}
+    WHERE w.assignment_id = ? AND w.school_id = ?`).bind(a.id, schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
   for (const s of students) {
     await enqueue(env, {
-      idemKey: `assigned:${a.id}:${s.studentId}`, schoolId, correlationId, chatId: s.chatId, notBefore: quiet ?? undefined,
+      idemKey: `assigned:${a.id}:${s.studentId}`, schoolId, correlationId, channel: s.channel, chatId: dest({ channel: s.channel, id: s.cid }).chatId, notBefore: quiet ?? undefined,
       payload: { kind: "text", text: `New work: "${a.title}" (${label}), due ${when}.`, buttons: [[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }]] },
     });
     n++;

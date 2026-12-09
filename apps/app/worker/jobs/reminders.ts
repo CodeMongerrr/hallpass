@@ -4,7 +4,7 @@
 import { assignmentChain } from "../api/chain";
 import { ForbiddenError, NotFoundError, can, type Action, type Actor, type WorkState } from "@hallpass/core";
 import { enqueue } from "../channels/outbox";
-import { actsAs } from "../channels/persona";
+import { actsAs, dest, personal, type Dest } from "../channels/persona";
 import type { ReminderSettings } from "../api/types";
 
 const H = 3_600_000;
@@ -87,9 +87,11 @@ export async function policyFor(env: Env, schoolId: string): Promise<Policy> {
   return { version: p.version, ...reminderSettings(p.quiet_start, p.quiet_end, ladder) };
 }
 
-async function telegramChat(env: Env, userId: string, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities ci WHERE channel = 'telegram' AND ${actsAs(env)} = ? AND school_id = ?`).bind(userId, schoolId).first<{ id: string }>();
-  return r?.id ?? null; // a private chat id equals the Telegram user id
+// The account a person's private messages go to (channels/persona.ts personal()), or null when none is linked.
+async function personalChat(env: Env, userId: string, schoolId: string): Promise<Dest | null> {
+  const r = await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id FROM channel_identities ci WHERE ${actsAs(env)} = ? AND ci.school_id = ? AND ${personal(env)}`)
+    .bind(userId, schoolId).first<{ channel: string; id: string }>();
+  return r ? dest(r) : null;
 }
 
 const due = (ms: number, tz: string) => new Intl.DateTimeFormat("en-IN", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
@@ -165,12 +167,12 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
     }
     for (const [assignmentId, list] of teacherDigest) {
       const first = list[0]!.it;
-      const chatId = await telegramChat(env, first.teacherId, s.id);
-      const o = deliveryOutcome({ rule: "overdue_teacher", decision: "send", audience: "teacher" }, { destinations: chatId ? 1 : 0, quiet, approval });
+      const to = await personalChat(env, first.teacherId, s.id);
+      const o = deliveryOutcome({ rule: "overdue_teacher", decision: "send", audience: "teacher" }, { destinations: to ? 1 : 0, quiet, approval });
       tally(o.outcome!, "teacher");
       const names = list.map(({ it }) => `- ${it.studentName}${it.state === "revision_requested" ? " (revision)" : ""}`).join("\n");
-      const outboxId = chatId && !opts.dryRun ? await enqueue(env, {
-        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId: await assignmentChain(env, s.id, assignmentId, chains), chatId, notBefore: quiet ?? undefined,
+      const outboxId = to && !opts.dryRun ? await enqueue(env, {
+        idemKey: `digest:${assignmentId}:${list.map((x) => x.it.id).sort().join(",")}`, schoolId: s.id, correlationId: await assignmentChain(env, s.id, assignmentId, chains), channel: to.channel, chatId: to.chatId, notBefore: quiet ?? undefined,
         payload: { kind: "text", text: `${first.className} · ${first.title} is overdue for ${list.length}:\n${names}` },
       }) : null;
       for (const x of list) await record(x.it, x.rule, x.slot, o.decision, outboxId);
@@ -182,7 +184,7 @@ async function sweepSchool(env: Env, s: School, now: number, correlationId: stri
 // can't promise something a run won't do.
 export function deliveryOutcome(d: Decision, p: { destinations: number; quiet: number | null; approval: boolean }): { decision: string; outcome: RunOutcome | null; sends: boolean } {
   if (!d.audience) return { decision: d.decision, outcome: null, sends: false };
-  if (!p.destinations) return { decision: "skip_optout", outcome: "no_destination", sends: false }; // guardian not opted in, or nobody linked on Telegram
+  if (!p.destinations) return { decision: "skip_optout", outcome: "no_destination", sends: false }; // guardian not opted in, or no linked account
   if (d.audience === "guardian" && p.approval) return { decision: "pending_approval", outcome: "waiting_approval", sends: false };
   return { decision: d.decision, outcome: p.quiet ? "held_quiet" : "queued", sends: true };
 }
@@ -217,22 +219,22 @@ export function previewDelivery(pol: ReminderSettings, tz: string, now: number):
   ] };
 }
 
-const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, chatId: string, quiet: number | null, tz: string) =>
+const enqueueReminder = (env: Env, schoolId: string, correlationId: string, it: Item, rule: string, slot: string, to: Dest, quiet: number | null, tz: string) =>
   enqueue(env, {
-    idemKey: `remind:${it.id}:${rule}:${slot}:${chatId}`, schoolId, correlationId, chatId, notBefore: quiet ?? undefined,
+    idemKey: `remind:${it.id}:${rule}:${slot}:${to.id}`, schoolId, correlationId, channel: to.channel, chatId: to.chatId, notBefore: quiet ?? undefined,
     payload: { kind: "text", text: message(rule, it, due(it.dueAt, tz)) },
   });
 
-async function studentChat(env: Env, it: Item, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM students s JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
-    WHERE s.id = ? AND s.school_id = ?`).bind(it.studentId, schoolId).first<{ id: string }>();
-  return r ? [r.id] : [];
+async function studentChat(env: Env, it: Item, schoolId: string): Promise<Dest[]> {
+  const r = await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id FROM students s JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(env)}
+    WHERE s.id = ? AND s.school_id = ?`).bind(it.studentId, schoolId).first<{ channel: string; id: string }>();
+  return r ? [dest(r)] : [];
 }
 
-async function guardianChats(env: Env, it: Item, schoolId: string) {
-  const r = await env.DB.prepare(`SELECT ci.channel_user_id AS id FROM student_guardians g JOIN channel_identities ci ON ${actsAs(env)} = g.guardian_id AND ci.channel = 'telegram' AND ci.school_id = g.school_id
-    WHERE g.student_id = ? AND g.school_id = ? AND g.opted_in_at IS NOT NULL AND g.messages_paused_at IS NULL`).bind(it.studentId, schoolId).all<{ id: string }>();
-  return r.results.map((x) => x.id);
+async function guardianChats(env: Env, it: Item, schoolId: string): Promise<Dest[]> {
+  const r = await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id FROM student_guardians g JOIN channel_identities ci ON ${actsAs(env)} = g.guardian_id AND ci.school_id = g.school_id AND ${personal(env)}
+    WHERE g.student_id = ? AND g.school_id = ? AND g.opted_in_at IS NOT NULL AND g.messages_paused_at IS NULL`).bind(it.studentId, schoolId).all<{ channel: string; id: string }>();
+  return r.results.map(dest);
 }
 
 // Plain words. Guardians get no grades, no other names, no class chatter.
@@ -255,8 +257,8 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
   for (const s of schools) try {
     const c = localClock(now, s.timezone);
     if (!force && (c.minutes < 450 || c.minutes >= 480)) continue;
-    const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel_user_id AS chatId FROM users u JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.channel = 'telegram'
-      WHERE u.school_id = ? AND u.role = 'teacher'`).bind(s.id).all<{ id: string; name: string; chatId: string }>()).results;
+    const teachers = (await env.DB.prepare(`SELECT u.id, u.name, ci.channel, ci.channel_user_id AS cid FROM users u JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.school_id = u.school_id AND ${personal(env)}
+      WHERE u.school_id = ? AND u.role = 'teacher'`).bind(s.id).all<{ id: string; name: string; channel: string; cid: string }>()).results;
     for (const t of teachers) {
       if (await env.DB.prepare(`SELECT 1 AS x FROM outbox WHERE idem_key = ?`).bind(`brief:${t.id}:${c.date}`).first()) continue;
       const slots = (await env.DB.prepare(`SELECT ts.start, ts."end", r.name AS room, c.name AS class, ts.subject FROM timetable_slots ts JOIN rooms r ON r.id = ts.room_id
@@ -274,7 +276,8 @@ export async function morningBriefing(env: Env, now = Date.now(), force = false,
         blocked?.n ? `${blocked.n} student${blocked.n > 1 ? "s are" : " is"} stuck and waiting for you.` : "",
         approvals?.n ? `${approvals.n} item${approvals.n > 1 ? "s" : ""} waiting for your approval.` : "",
       ].filter(Boolean);
-      await enqueue(env, { idemKey: `brief:${t.id}:${c.date}`, schoolId: s.id, correlationId: `brief:${c.date}`, chatId: t.chatId, payload: { kind: "text", text: lines.join("\n\n") } });
+      const to = dest({ channel: t.channel, id: t.cid });
+      await enqueue(env, { idemKey: `brief:${t.id}:${c.date}`, schoolId: s.id, correlationId: `brief:${c.date}`, channel: to.channel, chatId: to.chatId, payload: { kind: "text", text: lines.join("\n\n") } });
       sent++;
     }
   } catch (err) { console.error(JSON.stringify({ at: "reminders.briefing", schoolId: s.id, error: (err as Error)?.name })); }

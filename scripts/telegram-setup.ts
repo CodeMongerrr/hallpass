@@ -43,6 +43,7 @@ const scopes: [object, ReturnType<typeof cmd>[]][] = [
     cmd("mywork", "What's due and what your teacher said"), cmd("stuck", "Tell your teacher you're stuck"), cmd("submit", "Hand in work"),
     cmd("status", "Class progress (teachers)"), cmd("here", "Check in to a room (teachers)"), cmd("cover", "Report an absence (teachers)"),
     cmd("digest", "This week for your child (parents)"), cmd("quiet", "Pause messages for a while (parents)"), cmd("start", "Link your account"),
+    cmd("channels", "Where your messages go, or unlink this account"),
     cmd("as", "Dev only: act as a test persona"),
   ]],
   [{ type: "all_group_chats" }, [cmd("mywork", "What's due for this class"), cmd("stuck", "Tell your teacher you're stuck")]],

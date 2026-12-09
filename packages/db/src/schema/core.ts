@@ -149,6 +149,9 @@ export const channelIdentities = sqliteTable("channel_identities", {
   userId: text("user_id").notNull(), schoolId: schoolId(), linkedAt: createdAt(),
   // Dev-only persona switch: user_id is always the real link; this is read only when ENVIRONMENT=dev.
   personaUserId: text("persona_user_id"),
+  // The account the person chose for their private messages (/channels). At most one per person by convention;
+  // with none chosen, Telegram, then WhatsApp, then Discord (channels/persona.ts personal()).
+  preferred: integer("preferred", { mode: "boolean" }).notNull().default(false),
 }, (t) => [uniqueIndex("ci_pk").on(t.channel, t.channelUserId)]);
 
 // Landing page "Book a demo" form. Not school data: the sender is not a user yet.

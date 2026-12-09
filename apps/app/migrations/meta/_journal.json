@@ -176,6 +176,13 @@
       "when": 1796797436117,
       "tag": "0024_warm_the_stranger",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1796798482675,
+      "tag": "0025_sweet_gargoyle",
+      "breakpoints": true
     }
   ]
 }

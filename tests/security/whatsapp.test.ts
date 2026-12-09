@@ -193,3 +193,69 @@ describe("sending shapes", () => {
     expect(graph.at(-1)!.body.text.body).toBe("Open\nWeb app: https://x/app");
   });
 });
+
+describe("one person, several accounts (#85)", () => {
+  const tap = (id: string, n: number) => run(msg("919800000001", `wamid.T${n}`, { type: "interactive", interactive: { type: "button_reply", button_reply: { id, title: "x" } } }));
+  const lastTo = (chat: string) => JSON.parse(h.sql(`SELECT payload FROM outbox WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1`, chat)[0].payload);
+  const overdue = () => {
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('asg', 'schA', 'clsA', 'tchA', 'Essay', 'x', ?, 'published', 0)`, Date.now() - 3_600_000);
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wi', 'schA', 'asg', 'stuA', 'assigned')`);
+  };
+
+  it("updates go to Telegram until the person chooses WhatsApp with /channels; then reminders go there", async () => {
+    const { reminderSweep } = await import("../../apps/app/worker/jobs/reminders");
+    await run(msg("919800000001", "wamid.C1", { type: "text", text: { body: "/channels" } }));
+    const menu = lastTo("919800000001");
+    expect(menu.text).toMatch(/^Your Hallpass accounts:\n- Telegram ending 501: your messages go here\n- WhatsApp \(this chat\)/);
+    expect(menu.buttons.flat().map((b: { id: string }) => b.id)).toEqual(["p:route:prefer:whatsapp", "p:route:unlink:whatsapp"]);
+    await tap("p:route:prefer:whatsapp", 1);
+    expect(lastTo("919800000001").text).toMatch(/^Done\. Your Hallpass messages go to WhatsApp from now on\./);
+    overdue();
+    await reminderSweep(h.env, Date.now(), "schA");
+    expect(h.sql(`SELECT channel, chat_id FROM outbox WHERE idem_key LIKE 'remind:%'`)).toEqual([{ channel: "whatsapp", chat_id: "919800000001" }]);
+    expect(h.sql(`SELECT action FROM audit_events WHERE action = 'channel.prefer'`)).toHaveLength(1);
+  });
+
+  it("unlinking asks first, says where messages go next, removes only this account and keeps the past", async () => {
+    await run(msg("919800000001", "wamid.C2", { type: "text", text: { body: "/channels" } }));
+    await tap("p:route:unlink:whatsapp", 2);
+    expect(lastTo("919800000001").text).toMatch(/^Unlink this WhatsApp account from Hallpass\? .*Your messages will go to Telegram instead\. Past messages and your work stay\./);
+    await tap("p:route:unlink:telegram", 3); // the Telegram account can only be unlinked from Telegram
+    expect(lastTo("919800000001").text).toBe("To unlink your Telegram account, send /channels from Telegram.");
+    const kept = h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n;
+    await tap("p:route:unlinkok:whatsapp", 4);
+    expect(h.sql(`SELECT channel FROM channel_identities WHERE user_id = 'usrA'`)).toEqual([{ channel: "telegram" }]);
+    expect(h.sql(`SELECT count(*) AS n FROM inbound_messages`)[0].n).toBeGreaterThanOrEqual(kept);
+    expect(h.sql(`SELECT action FROM audit_events WHERE action = 'channel.unlink'`)).toHaveLength(1);
+    overdue();
+    const { reminderSweep } = await import("../../apps/app/worker/jobs/reminders");
+    await reminderSweep(h.env, Date.now(), "schA");
+    expect(h.sql(`SELECT channel, chat_id FROM outbox WHERE idem_key LIKE 'remind:%'`)).toEqual([{ channel: "telegram", chat_id: "501" }]);
+  });
+
+  it("after 24 hours WhatsApp sends the school's approved template, on one line; without one it fails clearly", async () => {
+    const send = async (id: string) => {
+      await enqueue(h.env, { idemKey: id, schoolId: "schA", correlationId: "c", channel: "whatsapp", chatId: "919800000009", payload: { kind: "text", text: "\"Essay\" is due Fri.\n\nTap My work." } });
+      const row = h.sql(`SELECT id FROM outbox WHERE idem_key = ?`, id)[0].id;
+      await deliver(h.env, queueMsg({ outboxId: row }) as any);
+      return row;
+    };
+    const failed = await send("t1");
+    expect(h.sql(`SELECT status, error FROM outbox WHERE id = ?`, failed)[0]).toMatchObject({ status: "failed", error: expect.stringMatching(/outside_24h_window/) });
+    (h.env as any).WHATSAPP_TEMPLATE = "hallpass_update";
+    const ok = await send("t2");
+    expect(h.sql(`SELECT status FROM outbox WHERE id = ?`, ok)[0].status).toBe("sent");
+    expect(graph.at(-1)!.body).toMatchObject({ type: "template", template: { name: "hallpass_update", language: { code: "en" }, components: [{ type: "body", parameters: [{ type: "text", text: "\"Essay\" is due Fri. · Tap My work." }] }] } });
+  });
+
+  it("the same command gets the same words on WhatsApp and Telegram", async () => {
+    const { telegramWebhook } = await import("../../apps/app/worker/channels/gateway");
+    const { msgUpdate, post: tgPost } = await import("./harness");
+    await run(msg("919800000001", "wamid.M1", { type: "text", text: { body: "/mywork" } }));
+    const before = h.inbound.length;
+    await telegramWebhook(tgPost(msgUpdate({ from: 501, chat: 501, text: "/mywork" })), h.env);
+    for (const m of h.inbound.slice(before)) await processInbound(h.env, m.body.inboundId);
+    expect(lastTo("919800000001").text).toBe(lastTo("501").text);
+    expect(lastTo("501").text).toBe("Nothing open right now.");
+  });
+});
