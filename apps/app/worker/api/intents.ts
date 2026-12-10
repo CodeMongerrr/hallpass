@@ -2,7 +2,8 @@
 // The inbound consumer resolves who and where; this file only decides what to do and what to say.
 import { ruleClassify } from "@hallpass/ai";
 import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
-import { HINT } from "../channels/commands";
+import { heldNote } from "../channels/announce";
+import { HINT, myWork } from "../channels/commands";
 import { askWhich, handIn } from "../channels/handin";
 import { audit } from "../channels/inbound";
 import { enqueue } from "../channels/outbox";
@@ -58,7 +59,8 @@ function feedback(decision: "revision" | "complete" | "comment"): Handler {
     const sub = await r.latestSubmission(hits[0]!.id);
     if (!sub) return ctx.reply(`${hits[0]!.name} hasn't submitted "${hits[0]!.title}" yet.`, { dm: true });
     await r.giveFeedback(sub.id, { decision, body: text(ctx, ir) || (decision === "complete" ? "Marked complete." : "Please revise.") });
-    await ctx.reply(`Sent to ${hits[0]!.name}: ${decision === "revision" ? "revision requested" : decision === "complete" ? "marked complete" : "comment added"}.`, { dm: true });
+    const held = await heldNote(ctx.env, ctx.actor.schoolId);
+    await ctx.reply(`Sent to ${hits[0]!.name}: ${decision === "revision" ? "revision requested" : decision === "complete" ? "marked complete" : "comment added"}.${held ? ` ${held}` : ""}`, { dm: true });
   };
 }
 
@@ -200,6 +202,9 @@ export async function handleIntent(ctx: ChatCtx, ir: IntentResult) {
   if (ir.intent === "unsafe") return onUnsafe(ctx);
   const h = HANDLERS[ir.intent];
   if (!h || ir.confidence < MIN_CONFIDENCE) {
+    // A student asking about their work in their own words gets the list, in their private chat only.
+    if (ctx.actor.role === "student" && ctx.envelope.chat.type === "private" && /\b(home ?work|assignments?|due|pending)\b/i.test(ctx.envelope.text ?? ""))
+      return ctx.reply(await myWork(ctx.env, ctx.actor), { dm: true });
     if (ctx.addressed ?? ctx.envelope.chat.type === "private") await ctx.reply(`I didn't catch that. ${HINT[ctx.actor.role]}`);
     return;
   }

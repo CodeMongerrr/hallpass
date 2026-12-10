@@ -51,6 +51,16 @@ const brief = () => h.sql(`SELECT id, state, version, assignment_id AS a FROM br
 const button = (label: string) => last().buttons.flat().find((b: { label: string }) => b.label === label)?.id as string | undefined;
 
 describe("draft, answer, publish", () => {
+  it.each([["by reply", 910], ["as a plain message", undefined]])("\"yes\" %s to \"is the title right?\" keeps the title instead of becoming it", async (_how, replyTo) => {
+    deps.readBrief = async () => ({ fields: { title: { value: "Ratio practice", confidence: 0.3, sourceQuote: "" }, subject: f("Maths"), dueAt: f(FRIDAY), instructions: f("Q1"), classRef: f(null) }, ambiguities: [{ field: "title", reason: "low_confidence", question: "I'm not sure about the title. Is it right?" }], injection: [], promptVersion: "t", model: "t" }) as never;
+    await say("Set 7-A ratio practice, due Friday"); delivered(910);
+    expect(brief()).toMatchObject({ state: "needs_input" });
+    expect(last().text).toMatch(/title/i);
+    await say("yes that is right", replyTo);
+    expect(brief()).toMatchObject({ state: "ready" });
+    expect(last().text).toMatch(/^Draft for 7-A: Ratio practice\n/);
+  });
+
   it("one question at a time; the answer by reply makes it ready; Publish publishes once and the class hears", async () => {
     await say("Set 7-A fractions practice");
     expect(brief()).toMatchObject({ state: "needs_input" });

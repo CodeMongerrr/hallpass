@@ -12,7 +12,7 @@ import { db as makeDb } from "@hallpass/db";
 import { chatRepo } from "../api/intents";
 import { normName } from "../api/repo";
 import type { Brief, BriefField } from "../api/types";
-import { announceAssignment, notifyCancelled, quietNow } from "./announce";
+import { announceAssignment, heldNote, notifyCancelled, quietNow } from "./announce";
 import { deps, type IntentCtx } from "./deps";
 import { enqueue } from "./outbox";
 import { actsAs, dest, personal } from "./persona";
@@ -74,8 +74,8 @@ const bare = (s: string) => normName(s.replace(/\b(class|grade|std|section)\b/gi
 type File = { bytes: ArrayBuffer };
 export async function startDraft(ctx: IntentCtx, ir: IntentResult, text: string, classId?: string, file?: File) {
   const r = repoFor(ctx);
-  if (!text.trim() && !file) return ctx.reply("Tell me the homework in one message, e.g. \"Set 7-B fractions practice for Friday\".", { dm: true });
   const mine = (await myClasses(ctx, r)).sort((a, b) => a.id.localeCompare(b.id));
+  if (!text.trim() && !file) return ctx.reply(`Tell me the homework in one message, e.g. "Set ${mine[0]?.name ?? "7-B"} fractions practice for Friday".`, { dm: true });
   if (!mine.length) return ctx.reply("You have no classes yet. Your school admin adds you to a class.", { dm: true });
   let cls = classId ? mine.find((c) => c.id === classId)
     : ctx.envelope.chat.classId ? mine.find((c) => c.id === ctx.envelope.chat.classId) : undefined;
@@ -117,12 +117,18 @@ export const stripCommand = (t: string) => t.replace(/^\/\w+(@\w+)?\s*/, "");
 
 // ---------- answering and changing: a reply to the draft message ----------
 
-// The draft this message replies to, if it is one of ours in this person's own chat.
+// "Is it right?" is answered "yes": that keeps the suggested value, it is never the value itself.
+const YES = /^(yes|yeah|yep|ok|okay|correct|haan)([\s,]+(it|that|this)('s| is)?)?([\s,]+(right|correct|fine|good))?[\s.!]*$/i;
+
+// The draft this message replies to, if it is one of ours in this person's own chat. A bare "yes" needs no reply
+// gesture: it goes to the draft sent here in the last hour.
 async function boundDraft(ctx: IntentCtx) {
   const e = ctx.envelope;
-  if (e.chat.type !== "private" || !e.replyToMessageId) return null;
-  const r = await ctx.env.DB.prepare(`SELECT idem_key AS k FROM outbox WHERE channel = ? AND chat_id = ? AND provider_message_id = ? AND idem_key LIKE '${DRAFT_KEY}%'`)
-    .bind(e.channel, e.chat.id, e.replyToMessageId).first<{ k: string }>();
+  if (e.chat.type !== "private" || (!e.replyToMessageId && !YES.test(e.text?.trim() ?? ""))) return null;
+  const q = `SELECT idem_key AS k FROM outbox WHERE channel = ? AND chat_id = ? AND idem_key LIKE '${DRAFT_KEY}%'`;
+  const r = e.replyToMessageId
+    ? await ctx.env.DB.prepare(`${q} AND provider_message_id = ?`).bind(e.channel, e.chat.id, e.replyToMessageId).first<{ k: string }>()
+    : await ctx.env.DB.prepare(`${q} AND created_at > ? ORDER BY created_at DESC LIMIT 1`).bind(e.channel, e.chat.id, Date.now() - 3_600_000).first<{ k: string }>();
   const m = r && /^draft:([\w-]+):(\d+):/.exec(r.k);
   return m ? { id: m[1]!, version: Number(m[2]) } : null;
 }
@@ -134,6 +140,8 @@ export async function onDraftReply(ctx: IntentCtx): Promise<boolean> {
   const bound = await boundDraft(ctx);
   if (!bound || !ctx.envelope.text?.trim()) return false;
   const r = repoFor(ctx);
+  // An unprompted "yes" only counts while that draft is still asking something.
+  if (!ctx.envelope.replyToMessageId && (await r.getBrief(bound.id)).state !== "needs_input") return false;
   await safely(ctx, async () => {
     const b = await r.getBrief(bound.id);
     if (b.state === "published" || b.state === "rejected" || b.state === "expired") return ctx.reply(`This draft is ${b.state === "rejected" ? "discarded" : b.state}. Start a new one with /assign.`, { dm: true });
@@ -144,7 +152,10 @@ export async function onDraftReply(ctx: IntentCtx): Promise<boolean> {
     else field = b.questions.find((q) => !q.answered)?.field as BriefField | undefined;
     if (!field || !["title", "subject", "dueAt", "instructions"].includes(field)) return ctx.reply("Which detail? Start your reply with \"due\", \"title:\" or \"subject:\".", { dm: true });
     let value: string | null = text.slice(0, 20_000);
-    if (field === "dueAt") {
+    if (YES.test(text)) {
+      value = val(b, field);
+      if (!value) return ctx.reply("I don't have a suggestion for that one. Reply with the value itself.", { dm: true });
+    } else if (field === "dueAt") {
       // A date in the teacher's words, read in the school's time zone by the same extractor as the brief.
       const tz = (await r.me()).school.timezone;
       const x = await deps.readBriefText(ctx.env, `Due: ${text}`, tz, ctx.envelope.correlationId, ctx.actor.schoolId);
@@ -181,7 +192,7 @@ export async function onDraftButton(ctx: IntentCtx, proposalId: string, choice: 
     try {
       const { assignment } = await r.approveBrief(b.id, { version: b.version });
       await announceAssignment(ctx.env, ctx.actor.schoolId, assignment.id, Date.now(), ctx.envelope.correlationId); // idempotent with the Ticker's catch-up
-      return ctx.reply(`Published "${assignment.title}". The class and each student get it now.`, { dm: true });
+      return ctx.reply(`Published "${assignment.title}". ${await heldNote(ctx.env, ctx.actor.schoolId) ?? "The class and each student get it now."}`, { dm: true });
     } catch (err) {
       if (err instanceof ValidationError && /future/.test(err.message)) return ctx.reply("The due date has passed. Reply to the draft with a new one, e.g. \"due Monday 9 am\".", { dm: true });
       if (err instanceof ValidationError || err instanceof ConflictError) return summary(ctx, r, await r.getBrief(b.id), "This draft isn't ready to publish:");
