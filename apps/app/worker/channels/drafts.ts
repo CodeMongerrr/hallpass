@@ -12,7 +12,7 @@ import { db as makeDb } from "@hallpass/db";
 import { chatRepo } from "../api/intents";
 import { normName } from "../api/repo";
 import type { Brief, BriefField } from "../api/types";
-import { announceAssignment } from "./announce";
+import { announceAssignment, notifyCancelled, quietNow } from "./announce";
 import { deps, type IntentCtx } from "./deps";
 import { enqueue } from "./outbox";
 import { actsAs, dest, personal } from "./persona";
@@ -238,14 +238,8 @@ async function onCancelButton(ctx: IntentCtx, choice: string) {
     const a = await r.getAssignment(id!);
     if (a.state === "cancelled") return ctx.reply("Already cancelled.", { dm: true });
     await r.transitionAssignment(id!, "cancel");
-    // Linked students hear about it once (fixed key), on their own account; their earlier submissions are untouched.
-    const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
-      JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
-      JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(ctx.env)}
-      WHERE w.assignment_id = ? AND w.school_id = ?`).bind(id, ctx.actor.schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
-    for (const k of kids) await enqueue(ctx.env, { idemKey: `cancelled:${id}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId,
-      payload: { kind: "text", text: `"${a.title}" has been cancelled by your teacher. You don't need to hand it in. Anything you already sent is kept.` } });
-    return ctx.reply(`Cancelled "${a.title}". ${kids.length} student${kids.length === 1 ? "" : "s"} told.`, { dm: true });
+    const n = await notifyCancelled(ctx.env, ctx.actor.schoolId, id!, ctx.envelope.correlationId);
+    return ctx.reply(`Cancelled "${a.title}". ${n} student${n === 1 ? "" : "s"} told.`, { dm: true });
   });
 }
 
@@ -325,7 +319,11 @@ async function announceDue(ctx: IntentCtx, id: string, title: string, fromIso: s
     JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
     JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(ctx.env)}
     WHERE w.assignment_id = ? AND w.school_id = ? AND w.state <> 'completed'`).bind(id, ctx.actor.schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
-  for (const k of kids) await enqueue(ctx.env, { idemKey: `due-moved:${id}:${toIso}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId,
+  // A "New work" message still held for the morning is rewritten with the new date.
+  await ctx.env.DB.prepare(`UPDATE outbox SET payload = json_set(payload, '$.text', replace(json_extract(payload, '$.text'), ?, ?)) WHERE school_id = ? AND status = 'pending' AND idem_key LIKE ?`)
+    .bind(`due ${when(fromIso, tz)}.`, `due ${when(toIso, tz)}.`, ctx.actor.schoolId, `assigned:${id}:%`).run();
+  const notBefore = await quietNow(ctx.env, ctx.actor.schoolId);
+  for (const k of kids) await enqueue(ctx.env, { idemKey: `due-moved:${id}:${toIso}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId, notBefore,
     payload: { kind: "text", text: `New date for "${title}": due ${when(toIso, tz)} (was ${when(fromIso, tz)}).` } });
   return kids.length;
 }
