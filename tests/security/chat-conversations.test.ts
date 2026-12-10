@@ -99,7 +99,9 @@ describe("asking instead of guessing", () => {
     intent("blocked_help");
     await say(501, "/stuck");
     expect(last().buttons.map((r: { label: string }[]) => r[0]!.label.split(" · ")[0])).toEqual(["Fractions", "Ratios"]);
-    await tap(501, last().buttons[1][0].id);
+    const ratios = last().buttons[1][0].id;
+    await tap(501, ratios);
+    await tap(501, ratios);
     expect(h.sql(`SELECT assignment_id AS a FROM doubts`)).toEqual([{ a: "asgR" }]);
     expect(last().text).toContain('stuck on "Ratios"');
   });

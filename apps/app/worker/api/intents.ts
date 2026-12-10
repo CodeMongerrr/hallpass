@@ -73,7 +73,13 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
       return open.length ? askWhich(ctx, open, { id: "hask", question: "Which one are you stuck on?" }) : ctx.reply("You have no open work right now.", { dm: true });
     }
     // A doubt is the one record of being stuck: the teacher's inbox, the student's home and chat all read it.
-    { await r.createDoubt({ assignmentId: w.assignmentId, body: text(ctx, ir) || "I'm stuck." }, "chat"); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
+    const body = text(ctx, ir) || "I'm stuck.";
+    // A second tap on the same picker button must not ask the teacher twice.
+    const sent = await ctx.env.DB.prepare(`SELECT 1 AS x FROM doubts d JOIN doubt_messages m ON m.doubt_id = d.id AND m.school_id = d.school_id
+        WHERE d.school_id = ? AND d.assignment_id = ? AND d.state = 'open' AND m.author_id = ? AND m.body = ?`)
+      .bind(ctx.actor.schoolId, w.assignmentId, ctx.actor.userId, body).first();
+    if (!sent) await r.createDoubt({ assignmentId: w.assignmentId, body }, "chat");
+    await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true });
   },
   // Receipts, the "which work?" choice and the once-per-file rule live in channels/handin.ts (#75).
   submission: async (r, ctx, ir) => {
