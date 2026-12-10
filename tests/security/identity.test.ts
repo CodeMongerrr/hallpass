@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramWebhook } from "../../apps/app/worker/channels/gateway";
 import { processInbound } from "../../apps/app/worker/channels/inbound";
 import { deps, type IntentCtx } from "../../apps/app/worker/channels/deps";
+import { PERSONAS, switchPersona } from "../../apps/app/worker/api/repo";
+import { db as makeDb } from "../../packages/db/src";
 import { fakeTelegram, makeEnv, msgUpdate, post, seed } from "./harness";
 
 let h: ReturnType<typeof makeEnv>;
@@ -91,6 +93,37 @@ describe("linking", () => {
     h.sql(`INSERT INTO classes (id, school_id, grade_id, name, join_code) VALUES ('clsA2', 'schA', 'grA', '8-A', 'JOINA2')`);
     await deliver(msgUpdate({ from: 503, chat: -1001, text: "/link JOINA2" }));
     expect(h.sql(`SELECT class_id FROM class_chats WHERE chat_id = '-1001'`)[0].class_id).toBe("clsA");
+  });
+
+  it("a Telegram admin acting as a student cannot link a group until they return to their teacher role", async () => {
+    Object.assign(h.env, { ENVIRONMENT: "staging" });
+    deps.switchPersona = (env, input) => switchPersona(makeDb(env.DB), env, input);
+    h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES (?, 'schA', 'student', 'Riya', 'en', 0)`, PERSONAS.riya!.userId);
+    await deliver(msgUpdate({ from: 502, chat: 502, text: "/as riya" }));
+    await deliver(msgUpdate({ from: 502, chat: -1014, text: "/link JOINA" }));
+    expect(outboxRows().at(-1)!.payload.text).toMatch(/^Testing as Student Riya \(7-B\)\nOnly a linked teacher/);
+    expect(h.sql(`SELECT class_id FROM class_chats WHERE chat_id = '-1014'`)).toEqual([]);
+    expect(tgApi.calls.some((c) => c.method === "getChatMember")).toBe(false);
+
+    await deliver(msgUpdate({ from: 502, chat: 502, text: "/as me" }));
+    await deliver(msgUpdate({ from: 502, chat: -1014, text: "/link JOINA" }));
+    expect(outboxRows().at(-1)!.payload.text).toMatch(/^This group is now 7-A/);
+    expect(h.sql(`SELECT class_id, linked_by FROM class_chats WHERE chat_id = '-1014'`)).toEqual([{ class_id: "clsA", linked_by: "tchA" }]);
+  });
+
+  it("two Telegram admins racing to link one group only confirm and audit the stored class", async () => {
+    const chat = -1015;
+    await telegramWebhook(post(msgUpdate({ from: 503, chat, text: "/link JOINA" })), h.env);
+    await telegramWebhook(post(msgUpdate({ from: 603, chat, text: "/link JOINB" })), h.env);
+    await Promise.all(h.inbound.map((m) => processInbound(h.env, m.body.inboundId)));
+
+    const binding = h.sql(`SELECT school_id, class_id FROM class_chats WHERE chat_id = ?`, String(chat))[0];
+    expect(tgApi.calls.filter((c) => c.method === "getChat")).toHaveLength(2);
+    expect(outboxRows().map((r) => r.payload.text)).toEqual(expect.arrayContaining([
+      expect.stringMatching(`^This group is now 7-${binding.school_id.at(-1)}`),
+      "This group is already linked to another class.",
+    ]));
+    expect(h.sql(`SELECT school_id, json_extract(detail, '$.classId') AS class_id FROM audit_events WHERE action = 'class_chat.link' AND outcome = 'ok'`)).toEqual([binding]);
   });
 
   it("an invite code links once; the second person gets nothing", async () => {

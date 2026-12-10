@@ -502,8 +502,13 @@ async function onLink(env: Env, e: Envelope, who: Identity | null, code: string 
   if (!ok) { await audit(env, e, who.userId, "class_chat.link", "denied", { reason: cls ? "not_your_class" : "bad_code" }); return reply("That code doesn't match a class you teach."); }
   if (cc) return reply(cc.classId === cls.id ? `Already linked to ${cls.name}.` : "This group is already linked to another class.");
   const chat = await tg(env).call<{ is_forum?: boolean }>("getChat", { chat_id: e.chat.id });
-  await env.DB.prepare(`INSERT INTO class_chats (channel, chat_id, school_id, class_id, is_forum, linked_by, created_at) VALUES ('telegram', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+  const inserted = await env.DB.prepare(`INSERT INTO class_chats (channel, chat_id, school_id, class_id, is_forum, linked_by, created_at) VALUES ('telegram', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
     .bind(e.chat.id, who.schoolId, cls.id, chat.is_forum ? 1 : 0, who.userId, Date.now()).run();
+  if (!inserted.meta.changes) {
+    const sameClass = await env.DB.prepare(`SELECT 1 FROM class_chats WHERE channel = 'telegram' AND chat_id = ? AND school_id = ? AND class_id = ?`)
+      .bind(e.chat.id, who.schoolId, cls.id).first();
+    return reply(sameClass ? `Already linked to ${cls.name}.` : "This group is already linked to another class.");
+  }
   e.schoolId = who.schoolId; e.chat.classId = cls.id;
   await audit(env, e, who.userId, "class_chat.link", "ok", { classId: cls.id });
   return reply(`This group is now ${cls.name}. Students: open the invite link your teacher sent you to get your work.`);
