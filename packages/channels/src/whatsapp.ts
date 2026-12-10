@@ -45,8 +45,8 @@ export class WhatsApp {
     const j = (await res.json().catch(() => ({}))) as any;
     if (!res.ok || j.error) {
       const code = j.error?.code;
-      // 131047: outside the 24 h window; 131026: undeliverable; 130429 / 80007: rate limits (retryable)
-      const status = code === 130429 || code === 80007 ? 429 : res.ok ? 400 : res.status;
+      // 131047: outside the 24 h window; 131026: undeliverable; the codes listed here are rate limits (retryable)
+      const status = [130429, 80007, 131056, 131048].includes(code) ? 429 : res.ok ? 400 : res.status;
       throw new ProviderError(`${method} graph`, status, `${code ?? ""} ${String(j.error?.message ?? "error").slice(0, 160)}`.trim());
     }
     return j as T;
@@ -118,15 +118,32 @@ export class WhatsApp {
     const urls = flat.filter((b): b is Extract<Button, { url: string }> => "url" in b);
     const replies = flat.filter((b): b is Extract<Button, { id: string }> => "id" in b);
     const text = [m.text, ...urls.map((b) => `${b.label}: ${b.url}`)].join("\n").slice(0, 4096);
-    const context = m.replyTo ? { context: { message_id: m.replyTo } } : {};
+    let context = m.replyTo ? { context: { message_id: m.replyTo } } : {};
+    const post = (b: object) => this.call<{ messages: { id: string }[] }>("POST", `/${this.phoneNumberId}/messages`, { messaging_product: "whatsapp", to: m.chatId, ...context, ...b });
+    const plain = (t: string) => ({ type: "text", text: { body: t.slice(0, 4096), preview_url: false } });
+    // A button or list message takes 1024 characters: longer text goes first on its own, whole.
+    let head = text;
+    if (replies.length && replies.length <= MAX_ROWS && text.length > 1024) {
+      await post(plain(text));
+      context = {};
+      head = "Choose an option:";
+    }
+    // Titles are cut to the provider's limit; if two then read the same, number them.
+    const titles = (n: number) => {
+      const cut = replies.map((b) => b.label.slice(0, n));
+      return new Set(cut).size === cut.length ? cut : replies.map((b, i) => `${i + 1}. ${b.label}`.slice(0, n));
+    };
+    const fits = replies.every((b) => b.label.length <= 20) && new Set(replies.map((b) => b.label)).size === replies.length;
     let body: Record<string, unknown>;
-    if (!replies.length) body = { type: "text", text: { body: text, preview_url: false } };
-    else if (replies.length <= MAX_BUTTONS) body = { type: "interactive", interactive: { type: "button", body: { text: text.slice(0, 1024) },
-      action: { buttons: replies.map((b) => ({ type: "reply", reply: { id: b.id.slice(0, 256), title: b.label.slice(0, 20) } })) } } };
-    else if (replies.length <= MAX_ROWS) body = { type: "interactive", interactive: { type: "list", body: { text: text.slice(0, 1024) },
-      action: { button: "Choose", sections: [{ rows: replies.map((b) => ({ id: b.id.slice(0, 200), title: b.label.slice(0, 24) })) }] } } };
-    else body = { type: "text", text: { body: `${text}\n${replies.map((b, i) => `${i + 1}. ${b.label}`).join("\n")}`.slice(0, 4096), preview_url: false } };
-    const r = await this.call<{ messages: { id: string }[] }>("POST", `/${this.phoneNumberId}/messages`, { messaging_product: "whatsapp", to: m.chatId, ...context, ...body });
+    if (!replies.length) body = plain(head);
+    else if (replies.length <= MAX_BUTTONS && fits) body = { type: "interactive", interactive: { type: "button", body: { text: head },
+      action: { buttons: replies.map((b) => ({ type: "reply", reply: { id: b.id.slice(0, 256), title: b.label } })) } } };
+    else if (replies.length <= MAX_ROWS) {
+      const t = titles(24);
+      body = { type: "interactive", interactive: { type: "list", body: { text: head },
+        action: { button: "Choose", sections: [{ rows: replies.map((b, i) => ({ id: b.id.slice(0, 200), title: t[i]!, ...(t[i] === b.label ? {} : { description: b.label.slice(0, 72) }) })) }] } } };
+    } else body = plain(`${text}\n${replies.map((b, i) => `${i + 1}. ${b.label}`).join("\n")}`);
+    const r = await post(body);
     return { providerMessageId: r.messages[0]!.id };
   }
 
