@@ -237,7 +237,7 @@ export function StudentDoubtsPage() {
         // Only link an assignment that is actually this student's work.
         const linked = work.some((x) => x.id === assignmentId) ? assignmentId : undefined;
         if (await m.run({ assignmentId: linked, questionRef: ref.trim() || undefined, body: body.trim() })) {
-          setSent("Sent to your teacher. You'll see their answer here and in Telegram."); setBody(""); setRef("");
+          setSent("Sent to your teacher. You'll see their answer here and in chat."); setBody(""); setRef("");
         }
       }}>
         <h2 className="text-lg font-extrabold">Ask a doubt</h2>
@@ -245,7 +245,7 @@ export function StudentDoubtsPage() {
           <Field label="About"><Select value={assignmentId} onChange={(e) => setAssignmentId(e.target.value)}><option value="">Something general</option>{work.map((a) => <option key={a.id} value={a.id}>{a.subject}: {a.title}</option>)}</Select></Field>
           <Field label="Which question or part (optional)"><Input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="Q9" maxLength={60} /></Field>
         </div>
-        <Field label="Your doubt" hint="Say what you tried. A voice note in Telegram works too."><Textarea rows={3} required value={body} onChange={(e) => { setBody(e.target.value); setSent(""); }} /></Field>
+        <Field label="Your doubt" hint="Say what you tried. A voice note in chat works too."><Textarea rows={3} required value={body} onChange={(e) => { setBody(e.target.value); setSent(""); }} /></Field>
         <VoiceQuestion onText={(text) => { setBody(body.trim() ? `${body.trim()} ${text}` : text); setSent(""); }} />
         {m.error && <ProblemNotice compact problem={m.error} />}
         <div className="flex flex-wrap items-center gap-3">

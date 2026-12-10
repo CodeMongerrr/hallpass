@@ -194,6 +194,10 @@ describe("follow-ups that close #68", () => {
     const wi = h.sql(`SELECT id FROM work_items WHERE assignment_id = ?`, id)[0].id;
     h.sql(`INSERT INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, created_at) VALUES ('ob1', ?, 'schA', 'c', 'telegram', '501', '{"kind":"text","text":"due soon"}', 'pending', 0, 0)`,
       `remind:${wi}:second_nudge:${new Date(old).toISOString()}:501`);
+    // A "New work" message still held for the morning, with the date as it was then.
+    const shown = (ms: number) => new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+    h.sql(`INSERT OR REPLACE INTO outbox (id, idem_key, school_id, correlation_id, channel, chat_id, payload, status, attempts, created_at) VALUES ('ob2', ?, 'schA', 'c', 'telegram', '501', ?, 'pending', 0, 0)`,
+      `assigned:${id}:stuA`, JSON.stringify({ kind: "text", text: `New work: "Fractions practice" (7-A), due ${shown(old)}.` }));
     dueAt = new Date(Date.now() + 6 * 86_400_000).toISOString();
     await say("move the fractions homework to next week");
     expect(last().text).toMatch(/^Move "Fractions practice" from .* to .*\?\n- 1 student will be told the new date\./);
@@ -202,6 +206,7 @@ describe("follow-ups that close #68", () => {
     const now = h.sql(`SELECT due_at FROM assignments WHERE id = ?`, id)[0].due_at;
     expect(now).toBe(Math.round(Date.parse(dueAt) / 60_000) * 60_000);
     expect(last().text).toBe("Already moved.");
+    expect(JSON.parse(h.sql(`SELECT payload FROM outbox WHERE idem_key = ?`, `assigned:${id}:stuA`)[0].payload).text).toContain(`due ${shown(now)}.`);
     expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'assignment.reschedule'`)[0].n).toBe(1);
     expect(JSON.parse(h.sql(`SELECT payload FROM outbox WHERE idem_key LIKE 'due-moved:%'`)[0].payload).text).toMatch(/^New date for "Fractions practice": due .* \(was .*\)\.$/);
     const { deliver: send } = await import("../../apps/app/worker/channels/outbox");

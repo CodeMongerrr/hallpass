@@ -199,7 +199,7 @@ export function StudentHome({ view = "home" }: { view?: "home" | "learning" }) {
       <WeekStrip items={items} />
       </>}
       <h2 className={cx("mb-3 text-xl font-black", view === "home" && "mt-8")}>{view === "home" ? "Due next" : "Assignments"}</h2>
-      {items.length === 0 && <Empty title="Nothing assigned yet">When a teacher sets work for your class it shows up here and in Telegram.</Empty>}
+      {items.length === 0 && <Empty title="Nothing assigned yet">When a teacher sets work for your class it shows up here and in chat.</Empty>}
       {view === "home" && items.length > 0 && open.length === 0 && <Empty title="Nothing due right now" />}
       <ul className="grid gap-3 md:grid-cols-2">
         {(view === "home" ? open.slice(0, 3) : items).map(({ w, a }) => {
@@ -344,7 +344,7 @@ export function StudentSubmit() {
           {receipt && (
             <Card className="bg-go-soft p-5" as="div">
               <p role="status" className="text-lg font-semibold">Received: attempt {receipt.attempt}, at {new Date(receipt.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.</p>
-              <p className="mt-1 text-sm">{receipt.at > a.dueAt ? "It was after the due time, so it's marked late." : "On time."} Awaiting feedback; you'll hear back here and in Telegram.</p>
+              <p className="mt-1 text-sm">{receipt.at > a.dueAt ? "It was after the due time, so it's marked late." : "On time."} Awaiting feedback; you'll hear back here and in chat.</p>
             </Card>
           )}
           {done ? <Card className="p-5" as="div"><p className="font-semibold">Your teacher marked this done. Nothing more to hand in.</p></Card> : (
