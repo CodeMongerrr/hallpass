@@ -1,5 +1,6 @@
 // Owner: Backend. Chat intents -> repo calls, with the same scoping as the web API.
 // The inbound consumer resolves who and where; this file only decides what to do and what to say.
+import { ruleClassify } from "@hallpass/ai";
 import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
 import { HINT } from "../channels/commands";
 import { askWhich, handIn } from "../channels/handin";
@@ -179,6 +180,12 @@ async function onUnsafe(ctx: ChatCtx) {
   await audit(env, e, actor.userId, "safety.concern", actor.role !== "student" ? "skipped" : to ? "ok" : "failed", { alerted: to?.role ?? null });
   const told = to ? `\nI've asked ${to.role === "admin" ? "a member of staff" : "your class teacher"} to check in with you.` : "";
   await ctx.reply(`I'm sorry, this sounds serious, and you don't have to handle it alone. Please talk to a trusted adult or a teacher now.\nTele-MANAS (free, India): 14416. Emergency: 112.${told}`, { dm: true });
+}
+
+// A student's text that never reaches the classifier (a command's text, an answer after Submit, a moved file's
+// caption) gets the same support and alert, from the keyword rules alone. The caller still saves the work or doubt.
+export async function flagUnsafe(ctx: ChatCtx) {
+  if (ctx.actor.role === "student" && ruleClassify(ctx.envelope.text ?? "").intent === "unsafe") await onUnsafe(ctx);
 }
 
 // "Today" / "Tomorrow" under the leave question: p:leave:<date>. An old question never files a past day.

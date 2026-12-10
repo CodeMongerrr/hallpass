@@ -3,6 +3,7 @@
 // gets a choice from the student's own open work; the tap hands in the original message, once.
 import { sha256Hex } from "@hallpass/channels";
 import { AppError } from "@hallpass/core";
+import { flagUnsafe } from "../api/intents";
 import type { IntentCtx } from "./deps";
 
 export type HandInRepo = {
@@ -123,6 +124,7 @@ export async function maybePendingHandIn(ctx: IntentCtx, r: HandInRepo): Promise
   if (!workId) return false;
   const w = (await r.myOpenWork()).find((x) => x.id === workId);
   if (!w) return false;
+  await flagUnsafe(ctx);
   // A question typed after the prompt is not quietly recorded as the answer. Replying to the prompt still submits.
   if (!quoted && !e.media && content?.endsWith("?")) {
     const ref = await workRef(w.id);

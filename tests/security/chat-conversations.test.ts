@@ -63,6 +63,32 @@ describe("safety", () => {
   });
 });
 
+describe("safety in text that skips the classifier", () => {
+  const helped = () => {
+    expect(to("501").map((p) => p.text).join("\n")).toMatch(/Tele-MANAS.*14416/);
+    expect(to("502").filter((p) => /Please check in with Riya A/.test(p.text))).toHaveLength(1);
+  };
+
+  it("an answer typed after Submit is saved and gets help", async () => {
+    intent("submission");
+    await say(501, "/submit");
+    await tap(501, last().buttons[0][0].id);
+    deps.classify = async () => { throw new Error("no model call"); };
+    await say(501, "I want to end it all");
+    expect(subs()).toEqual([{ w: "w_asgF", text: "I want to end it all" }]);
+    helped();
+  });
+
+  it("/stuck text is checked on receipt, and still reaches the teacher as a doubt", async () => {
+    intent("blocked_help");
+    await say(501, "/stuck they bully me");
+    helped();
+    await tap(501, to("501").find((p) => p.text === "Which one are you stuck on?").buttons[0][0].id);
+    expect(h.sql(`SELECT body FROM doubt_messages`)).toEqual([{ body: "they bully me" }]);
+    helped(); // the tap does not alert twice
+  });
+});
+
 describe("asking instead of guessing", () => {
   it("/cover asks which day and files leave only on the tap", async () => {
     intent("leave_request");

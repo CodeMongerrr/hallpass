@@ -12,7 +12,7 @@ import { briefingMenu, onBriefingButton } from "../jobs/briefing";
 import { ackLatestInChat, digestForChat, onDigestButton, onEscalationButton, onQuietButton, quietMenu } from "../jobs/family-digest";
 import { handIn, maybePendingHandIn, onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
-import { chatRepo, handleIntent, onLeaveButton } from "../api/intents";
+import { chatRepo, flagUnsafe, handleIntent, onLeaveButton } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
 import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
 
@@ -298,6 +298,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
 
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   const studentRepo = actor.role === "student" ? chatRepo(env, makeDb(env.DB), actor, e.correlationId) : null;
+  if (e.kind === "command" || movedToDm) await flagUnsafe(dmCtx);
   if (studentRepo && (await maybePendingHandIn(dmCtx, studentRepo))) return true;
   // A student's file taken out of a class group is a hand-in, captioned or not; sent privately, only without a caption.
   if (studentRepo && e.media && (movedToDm || (e.chat.type === "private" && !e.text?.trim()))) {
