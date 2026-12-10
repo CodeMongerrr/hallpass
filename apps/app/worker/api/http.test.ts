@@ -214,6 +214,10 @@ describe("Idempotency-Key", SLOW, () => {
     const cookie = await signIn("rao@hallpass.test");
     const noLen = await call("/assignments", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": "nolen-key-01" }, body: "{}" });
     expect(noLen.status).toBe(400);
+    // A button that posts nothing (Content-Length: 0) still goes through, keyed.
+    const admin = await signIn("admin@hallpass.test");
+    const empty = await call("/reminders/preview", { method: "POST", headers: { cookie: admin, "idempotency-key": "empty-key-01", "content-length": "0" }, body: "" });
+    expect(empty.status).toBe(200);
     // A 409 is not stored: the same key runs again.
     const t1 = await call("/assignments/asg_fractions/transition", json(cookie, "conf-key-001", { event: "approve" }));
     expect(t1.status).toBe(409);
@@ -740,6 +744,33 @@ describe("a student's day", { timeout: 45_000 }, () => {
   });
 });
 
+describe("family updates and consent", { timeout: 45_000 }, () => {
+  const json = (cookie: string, path: string, method = "GET", body?: unknown) => call(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  it("shows a family the messages about their own children, keeps the first Seen time, and hides them from other families", async () => {
+    await env.d1.prepare(`INSERT INTO reminder_decisions (id, school_id, work_item_id, rule, slot, decision, policy_version, outbox_id, at) VALUES ('rd1', 'sch_demo', 'wi_riya_fr', 'overdue_guardian', 'x', 'send', 1, NULL, ?)`).bind(Date.now()).run();
+    const sunita = await signIn("sunita@hallpass.test");
+    const list = (await (await json(sunita, "/guardian/updates")).json()) as { id: string; firstName: string; kind: string; seenAt: string | null }[];
+    expect(list[0]).toEqual(expect.objectContaining({ id: "rd1", firstName: "Riya", kind: "overdue", seenAt: null })); // newest first, then the seed's demo rows
+    expect(list.every((u) => u.firstName === "Riya")).toBe(true);
+    const first = (await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string };
+    expect(first.seenAt).toBeTruthy();
+    expect(((await (await json(sunita, "/guardian/updates/rd1/seen", "POST")).json()) as { seenAt: string }).seenAt).toBe(first.seenAt);
+    expect(await env.d1.prepare(`SELECT state FROM work_items WHERE id = 'wi_riya_fr'`).first()).toEqual({ state: expect.not.stringMatching(/completed/) }); // Seen closes nothing
+    const neha = await signIn("neha@hallpass.test");
+    expect(await (await json(neha, "/guardian/updates")).json()).toEqual([]);
+    expect((await json(neha, "/guardian/updates/rd1/seen", "POST")).status).toBe(404);
+  });
+  it("pausing messages about one child keeps that child's page", async () => {
+    const sunita = await signIn("sunita@hallpass.test");
+    const before = (await (await json(sunita, "/guardian/delivery")).json()) as { children: { studentId: string; messages: boolean }[] };
+    expect(before.children.every((c) => c.messages)).toBe(true);
+    const after = (await (await json(sunita, "/guardian/delivery", "PUT", { studentId: "stu_riya", messages: false })).json()) as { children: { studentId: string; messages: boolean }[] };
+    expect(after.children.find((c) => c.studentId === "stu_riya")!.messages).toBe(false);
+    expect(((await (await json(sunita, "/guardian/children")).json()) as { studentId: string }[]).map((c) => c.studentId)).toContain("stu_riya");
+    expect((await json(await signIn("neha@hallpass.test"), "/guardian/delivery", "PUT", { studentId: "stu_riya", messages: false })).status).toBe(404);
+  });
+});
+
 describe("hand-ins and attempts", { timeout: 45_000 }, () => {
   const send = async (cookie: string, file: File, key: string) => {
     const form = new FormData(); form.append("file", file);
@@ -753,7 +784,11 @@ describe("hand-ins and attempts", { timeout: 45_000 }, () => {
     const rao = await signIn("rao@hallpass.test");
     const [first] = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: rao } })).json()) as { id: string; attempt: number; mime: string | null }[];
     expect(first).toMatchObject({ attempt: 1, mime: "audio/webm" });
+    await env.d1.prepare("INSERT OR IGNORE INTO channel_identities (channel, channel_user_id, user_id, school_id, created_at) VALUES ('telegram', '555', 'usr_riya', 'sch_demo', ?)").bind(Date.now()).run();
     await call(`/submissions/${first!.id}/feedback`, { method: "POST", headers: { cookie: rao, "content-type": "application/json" }, body: JSON.stringify({ decision: "revision", body: "Say the food chain in order." }) });
+    // The page says the student gets this in chat: a private message is queued to their linked Telegram.
+    const dm = await env.d1.prepare("SELECT chat_id AS chat, json_extract(payload, '$.text') AS text FROM outbox WHERE idem_key LIKE 'feedback:%'").all<{ chat: string; text: string }>();
+    expect(dm.results.map((r) => [r.chat, r.text.includes("Say the food chain in order.")])).toEqual([["555", true]]);
     const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "p.png", { type: "image/png" });
     expect((await send(riya, png, "photo-0002")).status).toBe(201);
     const mine = (await (await call("/work/wi_riya_fr/submissions", { headers: { cookie: riya } })).json()) as { attempt: number; mime: string | null; feedback: { decision: string }[] }[];

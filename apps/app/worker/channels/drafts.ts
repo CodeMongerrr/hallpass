@@ -15,7 +15,7 @@ import type { Brief, BriefField } from "../api/types";
 import { announceAssignment } from "./announce";
 import { deps, type IntentCtx } from "./deps";
 import { enqueue } from "./outbox";
-import { actsAs } from "./persona";
+import { actsAs, dest, personal } from "./persona";
 
 type Repo = ReturnType<typeof chatRepo>;
 const repoFor = (ctx: IntentCtx) => chatRepo(ctx.env, makeDb(ctx.env.DB), ctx.actor, ctx.envelope.correlationId);
@@ -238,12 +238,12 @@ async function onCancelButton(ctx: IntentCtx, choice: string) {
     const a = await r.getAssignment(id!);
     if (a.state === "cancelled") return ctx.reply("Already cancelled.", { dm: true });
     await r.transitionAssignment(id!, "cancel");
-    // Students linked on Telegram hear about it once (fixed key); their earlier submissions are untouched.
-    const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel_user_id AS chatId FROM work_items w
+    // Linked students hear about it once (fixed key), on their own account; their earlier submissions are untouched.
+    const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
       JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
-      JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
-      WHERE w.assignment_id = ? AND w.school_id = ?`).bind(id, ctx.actor.schoolId).all<{ studentId: string; chatId: string }>()).results;
-    for (const k of kids) await enqueue(ctx.env, { idemKey: `cancelled:${id}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, chatId: k.chatId,
+      JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(ctx.env)}
+      WHERE w.assignment_id = ? AND w.school_id = ?`).bind(id, ctx.actor.schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
+    for (const k of kids) await enqueue(ctx.env, { idemKey: `cancelled:${id}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId,
       payload: { kind: "text", text: `"${a.title}" has been cancelled by your teacher. You don't need to hand it in. Anything you already sent is kept.` } });
     return ctx.reply(`Cancelled "${a.title}". ${kids.length} student${kids.length === 1 ? "" : "s"} told.`, { dm: true });
   });
@@ -321,11 +321,11 @@ async function onMoveButton(ctx: IntentCtx, choice: string) {
 // Students who still have the work to do hear the new date once (key on the new date).
 async function announceDue(ctx: IntentCtx, id: string, title: string, fromIso: string, toIso: string) {
   const tz = (await repoFor(ctx).me()).school.timezone;
-  const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel_user_id AS chatId FROM work_items w
+  const kids = (await ctx.env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
     JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
-    JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
-    WHERE w.assignment_id = ? AND w.school_id = ? AND w.state <> 'completed'`).bind(id, ctx.actor.schoolId).all<{ studentId: string; chatId: string }>()).results;
-  for (const k of kids) await enqueue(ctx.env, { idemKey: `due-moved:${id}:${toIso}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, chatId: k.chatId,
+    JOIN channel_identities ci ON ${actsAs(ctx.env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(ctx.env)}
+    WHERE w.assignment_id = ? AND w.school_id = ? AND w.state <> 'completed'`).bind(id, ctx.actor.schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
+  for (const k of kids) await enqueue(ctx.env, { idemKey: `due-moved:${id}:${toIso}:${k.studentId}`, schoolId: ctx.actor.schoolId, correlationId: ctx.envelope.correlationId, channel: k.channel, chatId: dest({ channel: k.channel, id: k.cid }).chatId,
     payload: { kind: "text", text: `New date for "${title}": due ${when(toIso, tz)} (was ${when(fromIso, tz)}).` } });
   return kids.length;
 }

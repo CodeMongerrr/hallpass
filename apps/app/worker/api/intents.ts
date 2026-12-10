@@ -2,12 +2,14 @@
 // The inbound consumer resolves who and where; this file only decides what to do and what to say.
 import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
 import { HINT } from "../channels/commands";
+import { askWhich, handIn } from "../channels/handin";
+import { ackLatestInChat, digestForChat, quietMenu } from "../jobs/family-digest";
 import { db as makeDb, type DB } from "@hallpass/db";
 import { localParts } from "./tracker";
 import { normName, repo, type Repo } from "./repo";
 import type { Whereabouts } from "./types";
 
-type Reply = (text: string, opts?: { dm?: boolean }) => Promise<void>;
+type Reply = (text: string, opts?: { dm?: boolean; buttons?: ({ id: string; label: string } | { url: string; label: string })[][] }) => Promise<void>;
 // topicAssignmentId: the assignment whose forum topic or thread the message came from, set by the channel layer.
 export type ChatCtx = { env: Env; envelope: Envelope; actor: Actor; reply: Reply; topicAssignmentId?: string; addressed?: boolean };
 type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
@@ -15,21 +17,33 @@ type Handler = (r: Repo, ctx: ChatCtx, ir: IntentResult) => Promise<void>;
 const STATUS: Record<Whereabouts["status"], string> = { in_class: "teaching", free: "free", on_duty: "on duty", off_campus: "off campus", on_leave: "on leave", unknown: "not known right now" };
 
 // Which of the student's open items "it" means: explicit ref, then the forum topic, then the only one.
-async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult) {
+async function pickWork(r: Repo, ctx: ChatCtx, ir: IntentResult, ask = true) {
   const open = await r.myOpenWork();
   const ref = ir.entities.assignmentRef;
   const byRef = ref ?? ctx.topicAssignmentId;
-  let hits = byRef ? open.filter((w) => w.assignmentId === byRef || normName(w.title).includes(normName(byRef))) : open;
-  if (!ref && ctx.envelope.chat.topicId) {
+  const named = namedWorkCommand(ctx);
+  let hits = named
+    ? open.filter((w) => w.assignmentId === named[1]!.trim() || normName(w.title) === normName(named[1]!))
+    : byRef ? open.filter((w) => w.assignmentId === byRef || normName(w.title).includes(normName(byRef))) : open;
+  if (!named && !ref && ctx.envelope.chat.topicId) {
     const inTopic = open.filter((w) => w.topic === ctx.envelope.chat.topicId);
     if (inTopic.length) hits = inTopic;
   }
   if (hits.length === 1) return hits[0]!;
+  if (!ask) return null;
   await ctx.reply(open.length ? `Which one do you mean? ${open.slice(0, 5).map((w) => `"${w.title}"`).join(", ")}` : "You have no open work right now.", { dm: true });
   return null;
 }
 
-const text = (ctx: ChatCtx, ir: IntentResult) => ir.entities.text ?? ctx.envelope.text ?? "";
+const namedWorkCommand = (ctx: ChatCtx) => ctx.envelope.kind === "command"
+  ? /^\/(?:stuck|submit)(?:@\w+)?\s+([^:\n]+):\s*([\s\S]+)$/i.exec(ctx.envelope.text?.trim() ?? "") : null;
+const text = (ctx: ChatCtx, ir: IntentResult) => {
+  const named = namedWorkCommand(ctx)?.[2]?.trim();
+  if (named) return named;
+  if (ir.entities.text !== undefined) return ir.entities.text;
+  const raw = ctx.envelope.text ?? "";
+  return ctx.envelope.kind === "command" ? raw.replace(/^\/\w+(@\w+)?\s*/, "").trim() : raw;
+};
 
 function feedback(decision: "revision" | "complete" | "comment"): Handler {
   return async (r, ctx, ir) => {
@@ -54,12 +68,12 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     // A doubt is the one record of being stuck: the teacher's inbox, the student's home and chat all read it.
     if (w) { await r.createDoubt({ assignmentId: w.assignmentId, body: text(ctx, ir) || "I'm stuck." }, "chat"); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
   },
+  // Receipts, the "which work?" choice and the once-per-file rule live in channels/handin.ts (#75).
   submission: async (r, ctx, ir) => {
-    const w = await pickWork(r, ctx, ir);
-    if (!w) return;
+    const w = await pickWork(r, ctx, ir, false);
+    if (!w) return askWhich(ctx, await r.myOpenWork());
     const m = ctx.envelope.media;
-    const s = await r.submit(w.id, { text: text(ctx, ir) || undefined, fileKey: m?.key, mime: m?.mime });
-    await ctx.reply(`Got it: "${w.title}" submitted (attempt ${s.attempt})${m ? ` with your ${m.mime.split("/")[0] === "application" ? "file" : m.mime.split("/")[0]}` : ""}.`, { dm: true });
+    await handIn(ctx, r, w, { text: text(ctx, ir) || undefined, fileKey: m?.key, mime: m?.mime });
   },
   teacher_checkin: async (r, ctx, ir) => {
     const ref = ir.entities.roomRef;
@@ -95,6 +109,24 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     const date = ir.entities.dueAt ? localParts(new Date(ir.entities.dueAt), tz).date : localParts(new Date(), tz).date;
     const covers = await r.requestLeave({ date });
     await ctx.reply(covers.length ? `Logged your leave for ${date}. ${covers.length} period(s) need cover; the coordinator will confirm.` : `Logged your leave for ${date}. You have no periods that day.`, { dm: true });
+  },
+  parent_digest_request: async (_r, ctx) => {
+    if (ctx.actor.role !== "guardian") return ctx.reply("/digest is for families. Send /status or /mywork.", { dm: true });
+    const m = await digestForChat(ctx.env, ctx.actor, ctx.envelope.correlationId);
+    await ctx.reply(m.text, { dm: true, buttons: m.buttons });
+  },
+  escalation_ack: async (_r, ctx) => {
+    if (ctx.actor.role !== "guardian") {
+      if (ctx.addressed ?? ctx.envelope.chat.type === "private") await ctx.reply(`Noted. ${HINT[ctx.actor.role]}`, { dm: true });
+      return;
+    }
+    const m = await ackLatestInChat(ctx.env, ctx.actor, ctx.envelope.correlationId);
+    await ctx.reply(m.text, { dm: true, buttons: m.buttons });
+  },
+  parent_opt_in: async (_r, ctx) => {
+    if (ctx.actor.role !== "guardian") return ctx.reply("Parents get updates through the invite link from their school.", { dm: true });
+    const m = await quietMenu(ctx.env, ctx.actor, "status", ctx.envelope.correlationId);
+    await ctx.reply(m.text, { dm: true, buttons: m.buttons });
   },
 };
 HANDLERS.resubmission = HANDLERS.submission;

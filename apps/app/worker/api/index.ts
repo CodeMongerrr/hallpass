@@ -1,17 +1,18 @@
 // Owner: Backend. HTTP API mounted at /api. Request shapes are in ./types; every body is validated here.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { hashPassword } from "better-auth/crypto";
 import { AppError, AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimited, UpstreamError, ValidationError, toProblem, type Actor } from "@hallpass/core";
 import { db as makeDb } from "@hallpass/db";
-import { makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
+import { hashPassword, makeAuth, rateLimited, verifyTurnstile, type ApiEnv } from "./auth";
 import { library } from "./library";
 import { testPapers } from "./test-papers";
 import { createHarness, d1RunSink, d1TranslateCache, indexDoubt, similarDoubts, toText, transcribe } from "@hallpass/ai";
 import { claimIdempotency, decidingEvent, previewInvite, finishIdempotency, loadActor, redeemInvite, registerSchool, repo, sha256Hex, sniffMime, submitDemoRequest, type Repo } from "./repo";
 import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders";
+import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
+import { digestCadence, guardianDigests, markDigestSeen, setDigestCadence } from "../jobs/family-digest";
 import { modelFallbackStmt } from "./chain";
-import { announceAssignment } from "../channels/announce";
+import { announceAssignment, notifyFeedback } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 import { policyDraft } from "./policy-draft";
@@ -79,8 +80,10 @@ const idempotent = (scope: (c: C) => string) => async (c: C, next: () => Promise
   if (/\/roster\/(?:file|source|preview|review)$/.test(c.req.path)) return next(); // previews can contain student and guardian data
   if (!/^[\w.:-]{8,128}$/.test(key)) throw new ValidationError("bad_idempotency_key");
   // Size first: the hash reads the whole body, so a chunked or oversized body is refused before that.
-  const len = Number(c.req.header("content-length") ?? 0);
-  if (c.req.raw.body && !len) throw new ValidationError("content_length_required");
+  const declared = c.req.header("content-length");
+  const len = Number(declared ?? 0);
+  // Only a body of unknown length (chunked) is refused; a button that posts nothing sends Content-Length: 0 and is fine.
+  if (c.req.raw.body && declared === undefined) throw new ValidationError("content_length_required");
   if (len > (isUpload(c.req.path) ? MAX_UPLOAD_BODY : MAX_JSON_BODY)) throw new ValidationError("too_large");
   const ref = { scope: scope(c), route: `${c.req.method} ${c.req.path}${new URL(c.req.url).search}`, key };
   const db = makeDb(c.env.DB);
@@ -172,7 +175,7 @@ api.post("/demo-requests", async (c, next) => { await limit(c, "demo"); await ne
 // What an invite link is for, before sign-in. Public, so rate limited per IP; no names in the answer.
 api.get("/invites/preview", async (c) => {
   await limit(c, "invite-preview");
-  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code"))));
+  return c.json(await previewInvite(makeDb(c.env.DB), z.string().trim().min(6).max(16).parse(c.req.query("code")), new Date(), c.env.WHATSAPP_PHONE_NUMBER));
 });
 
 // ---------- everything below needs a session ----------
@@ -252,7 +255,7 @@ api.post("/invites", async (c) => {
     z.object({ role: z.literal("student"), studentId: id }),
     z.object({ role: z.literal("guardian"), studentId: id }),
   ]));
-  return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME), 201);
+  return c.json(await c.var.repo.createInvite(r, c.env.TELEGRAM_BOT_USERNAME, c.env.WHATSAPP_PHONE_NUMBER), 201);
 });
 
 // ---------- setup, invitations and access changes ----------
@@ -415,13 +418,21 @@ api.post("/work/:id/submissions", async (c) => {
   }), 201);
 });
 api.get("/work/:id/submissions", async (c) => c.json(await c.var.repo.listSubmissions(param(c, "id"))));
-api.post("/submissions/:id/feedback", async (c) => c.json(await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) }))), 201));
+api.post("/submissions/:id/feedback", async (c) => {
+  const fb = await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) })));
+  await notifyFeedback(c.env, c.var.actor.schoolId, fb, c.get("correlationId")).catch((err) => console.error(JSON.stringify({ at: "feedback_notify", error: String(err).slice(0, 200) }))); // the web save stands even if chat is down
+  return c.json(fb, 201);
+});
 api.get("/files/*", async (c) => {
   const obj = await c.var.repo.readFile(z.string().max(200).parse(decodeURIComponent(c.req.path.replace(/^.*?\/files\//, ""))));
   if (!obj) throw new NotFoundError("file");
   return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-disposition": "attachment" } });
 });
 api.get("/guardian/children", async (c) => c.json(await c.var.repo.guardianChildren()));
+api.get("/guardian/updates", async (c) => c.json(await c.var.repo.guardianUpdates()));
+api.post("/guardian/updates/:id/seen", async (c) => c.json(await c.var.repo.markUpdateSeen(param(c, "id"))));
+api.get("/guardian/delivery", async (c) => c.json(await c.var.repo.guardianDelivery()));
+api.put("/guardian/delivery", async (c) => { const r = await body(c, z.object({ studentId: id, messages: z.boolean() })); return c.json(await c.var.repo.setGuardianMessages(r.studentId, r.messages)); });
 api.get("/students/:id/work", async (c) => c.json(await c.var.repo.studentWork(param(c, "id"))));
 // Admin trace view: a plain explanation of one correlation chain, and which audit event decided it.
 api.get("/trace/:correlationId/why", async (c) => {
@@ -486,6 +497,23 @@ api.post("/assignments/:id/insight/draft", async (c) => {
 });
 
 // Reminders (Distributed Systems' jobs/reminders.ts): who gets what and why, family-message approvals, preview and run.
+// Weekly family digests (jobs/family-digest.ts, #79): this guardian's cards, their Seen receipts and their cadence.
+api.get("/guardian/digests", async (c) => c.json(await guardianDigests(c.env, c.var.actor)));
+api.post("/guardian/digests/:id/seen", async (c) => c.json(await markDigestSeen(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
+api.get("/guardian/digest-cadence", async (c) => c.json({ digest: await digestCadence(c.env, c.var.actor) }));
+api.put("/guardian/digest-cadence", async (c) => c.json({ digest: await setDigestCadence(c.env, c.var.actor, (await body(c, z.object({ digest: z.string().max(12) }))).digest, c.get("correlationId")) }));
+// Today at school (jobs/briefing.ts, #86): the same briefing as the morning message, and its settings.
+api.get("/briefing", async (c) => {
+  const a = c.var.actor;
+  if (a.role !== "teacher" && a.role !== "coordinator" && a.role !== "admin") throw new ForbiddenError("role_lacks_action");
+  const p = await c.env.DB.prepare(`SELECT briefing, briefing_at AS at FROM staff_prefs WHERE user_id = ?`).bind(a.userId).first<{ briefing: number; at: string }>();
+  return c.json({ briefing: await composeBriefing(c.env, a), settings: { on: p ? !!p.briefing : true, at: p?.at ?? BRIEFING_DEFAULT_AT } });
+});
+api.patch("/briefing/settings", async (c) => {
+  const r = await setBriefing(c.env, c.var.actor, await body(c, z.object({ on: z.boolean().optional(), at: z.string().max(5).optional() })));
+  if (!r.ok) throw new ValidationError(r.reason);
+  return c.json({ on: r.on, at: r.at });
+});
 api.get("/assignments/:id/reminders", async (c) => c.json(await assignmentReminders(c.env, c.var.actor, param(c, "id"), c.get("correlationId"))));
 api.post("/reminders/:id/approve", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "approve", c.get("correlationId"))));
 api.post("/reminders/:id/skip", async (c) => c.json(await decideReminder(c.env, c.var.actor, param(c, "id"), "skip", c.get("correlationId"))));

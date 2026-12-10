@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hallpass Decisions</title>
+<meta name="claude:search" content="A decisions form for the Hallpass build: the product owner answers multiple-choice questions and fills in values (demo date, duty hours, attendance thresholds, languages, merge policy, WhatsApp setup steps) that the engineering team reads and acts on. It looks like a tidy yellow and white checklist form with a save button.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a short decision form the founder fills in, plain and fast
+   IDEA a hall pass slip: each answer is a signed field the team acts on
+   PICTURE the form itself, grouped into numbered cards, with a status strip at the top
+   COLOUR school-bus yellow band, ink text, red pen for steps waiting on you
+   TYPE Archivo headings, IBM Plex Sans text
+   LAYOUT one calm column of cards; sticky save bar; stacks naturally on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121210);--ink:light-dark(#151515,#f1efe6);--soft:light-dark(#5b5850,#aaa79b);--line:light-dark(#e4e1d7,#2e2d28);--card:light-dark(#faf8f1,#1a1a17);--bus:#ffc41f;--red:light-dark(#c8231a,#ff6a5c);--ok:light-dark(#1f6b3a,#6fd39a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Archivo,system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+.top{background:var(--bus);color:#151515;padding:clamp(22px,4vw,40px) max(5vw,16px)}
+.top h1{font-size:clamp(30px,4.5vw,44px)}
+.top p{margin:8px 0 0;max-width:62ch}
+.wrap{max-width:820px;margin:0 auto;padding:18px max(4vw,16px) 120px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0}
+.card h2{font-size:19px;margin-bottom:4px}
+.hint{color:var(--soft);font-size:14.5px;margin:2px 0 10px}
+.q{margin:12px 0 0}
+.q>label,.q>.lbl{display:block;font-weight:600;margin-bottom:6px}
+.opts{display:grid;gap:6px}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;min-height:44px}
+.opt input{margin-top:3px;width:18px;height:18px;flex:none;accent-color:#151515}
+.opt:has(input:checked){border-color:var(--ink);box-shadow:inset 3px 0 0 var(--bus)}
+.opt small{display:block;color:var(--soft)}
+input[type=text],input[type=date],input[type=time],input[type=number],textarea{font:16px "IBM Plex Sans",sans-serif;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%;min-height:44px}
+textarea{min-height:80px}
+input:focus-visible,textarea:focus-visible,.opt:focus-within{outline:2px solid var(--red);outline-offset:1px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px}
+.todo{color:var(--red);font-weight:600}
+.done{color:var(--ok);font-weight:600}
+.bar{position:fixed;inset:auto 0 0 0;background:var(--bg);border-top:1px solid var(--line);padding:10px max(4vw,16px);display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+button{font:600 16px "IBM Plex Sans",sans-serif;padding:10px 18px;border-radius:8px;border:2px solid #151515;background:var(--bus);color:#151515;cursor:pointer;min-height:44px}
+button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+#status{font-size:14.5px;color:var(--soft)}
+code{font-size:14px;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+</style>
+</head>
+<body>
+<header class="top">
+<h1>Hallpass: your decisions</h1>
+<p>Everything the team can't do without you. Pick or fill in, then Save; the CTO reads this page and acts on it. Never type passwords, tokens or keys here; those go in your <code>.env</code> or stay with you.</p>
+</header>
+<main class="wrap">
+<form id="f">
+
+<section class="card">
+<h2>1. Merging pull requests</h2>
+<p class="hint">The permission check now blocks me from merging PRs, even after review, red-team and a passing test run. Waiting for a merge: #23 (coordinator role, unblocks all of Phase 1), #26 (Hindi titles in parent digests), #7 (landing brief).</p>
+<div class="q"><span class="lbl">How should merges happen from now on?</span><div class="opts">
+<label class="opt"><input type="radio" name="merge" value="rule"><span>Let the CTO merge after review, red-team and a passing test run<small>You add a permission rule once in Claude Code settings; I'll tell you the exact line.</small></span></label>
+<label class="opt"><input type="radio" name="merge" value="me"><span>I'll click merge on GitHub myself<small>I'll list what's ready here each time.</small></span></label>
+</div></div>
+<div class="q"><span class="lbl">Already merged by you</span><div class="opts">
+<label class="opt"><input type="checkbox" name="merged" value="23"><span>#23 coordinator role and Phase 1 permissions</span></label>
+<label class="opt"><input type="checkbox" name="merged" value="26"><span>#26 Hindi titles in parent digests</span></label>
+<label class="opt"><input type="checkbox" name="merged" value="7"><span>#7 landing page brief</span></label>
+</div></div>
+</section>
+
+<section class="card">
+<h2>2. WhatsApp test number</h2>
+<p class="hint">Test number +1 555 628 9742 on the Hallpass Meta app (Autosta). The webhook on staging is ready.</p>
+<div class="q"><div class="opts">
+<label class="opt"><input type="checkbox" name="wa" value="token"><span>I completed the Facebook permission pop-up after "Generate token"</span></label>
+<label class="opt"><input type="checkbox" name="wa" value="tester"><span>I added my own phone as a tester in Meta (API Setup → "To" → Manage phone number list) and entered the code WhatsApp sent me</span></label>
+</div></div>
+<div class="q"><span class="lbl">The app secret (App settings → Basic) is needed to check that messages really come from Meta.</span><div class="opts">
+<label class="opt"><input type="radio" name="secret" value="chrome"><span>Fetch it in Chrome<small>Meta will ask for your password once; you type it.</small></span></label>
+<label class="opt"><input type="radio" name="secret" value="env"><span>I'll put it in <code>.env</code> as WHATSAPP_APP_SECRET myself</span></label>
+</div></div>
+</section>
+
+<section class="card">
+<h2>3. Demo</h2>
+<div class="row">
+<div class="q"><label for="demoDate">Demo date</label><input type="date" id="demoDate" name="demoDate"></div>
+<div class="q"><label for="school">School name shown in the demo</label><input type="text" id="school" name="school" placeholder="Hallpass Demo School"></div>
+</div>
+<div class="q"><span class="lbl">Chat apps to show in the demo</span><div class="opts">
+<label class="opt"><input type="checkbox" name="channels" value="whatsapp"><span>WhatsApp (students and parents)</span></label>
+<label class="opt"><input type="checkbox" name="channels" value="telegram"><span>Telegram (class groups)</span></label>
+<label class="opt"><input type="checkbox" name="channels" value="discord"><span>Discord (school server)</span></label>
+</div></div>
+<div class="q"><span class="lbl">Web logins you'll use (one per stakeholder)</span><div class="opts">
+<label class="opt"><input type="checkbox" name="logins" value="admin"><span>Admin</span></label>
+<label class="opt"><input type="checkbox" name="logins" value="coordinator"><span>Coordinator</span></label>
+<label class="opt"><input type="checkbox" name="logins" value="teacher"><span>Teacher</span></label>
+<label class="opt"><input type="checkbox" name="logins" value="student"><span>Student</span></label>
+<label class="opt"><input type="checkbox" name="logins" value="parent"><span>Parent (with two children)</span></label>
+</div></div>
+</section>
+
+<section class="card">
+<h2>4. School rules</h2>
+<div class="row">
+<div class="q"><label for="dutyStart">Teacher duty starts</label><input type="time" id="dutyStart" name="dutyStart" value="07:30"></div>
+<div class="q"><label for="dutyEnd">Teacher duty ends</label><input type="time" id="dutyEnd" name="dutyEnd" value="15:30"></div>
+</div>
+<div class="row">
+<div class="q"><label for="attPct">Flag a student below this attendance %</label><input type="number" id="attPct" name="attPct" min="50" max="100" value="85"></div>
+<div class="q"><label for="attDays">…over this many days</label><input type="number" id="attDays" name="attDays" min="7" max="120" value="30"></div>
+<div class="q"><label for="attRun">…or after this many absences in a row</label><input type="number" id="attRun" name="attRun" min="2" max="10" value="3"></div>
+</div>
+<div class="q"><span class="lbl">When should the "did the lecture get completed?" message go to the teacher?</span><div class="opts">
+<label class="opt"><input type="radio" name="lessonAsk" value="1"><span>1 minute after the class ends</span></label>
+<label class="opt"><input type="radio" name="lessonAsk" value="5"><span>5 minutes after</span></label>
+<label class="opt"><input type="radio" name="lessonAsk" value="15"><span>15 minutes after</span></label>
+</div></div>
+<div class="q"><span class="lbl">Languages for parent messages</span><div class="opts">
+<label class="opt"><input type="checkbox" name="langs" value="en"><span>English</span></label>
+<label class="opt"><input type="checkbox" name="langs" value="hi"><span>Hindi</span></label>
+<label class="opt"><input type="checkbox" name="langs" value="kn"><span>Kannada</span></label>
+<label class="opt"><input type="checkbox" name="langs" value="ta"><span>Tamil</span></label>
+<label class="opt"><input type="checkbox" name="langs" value="mr"><span>Marathi</span></label>
+<label class="opt"><input type="checkbox" name="langs" value="bn"><span>Bengali</span></label>
+</div></div>
+</section>
+
+<section class="card">
+<h2>5. Money and limits</h2>
+<div class="q"><span class="lbl">Cloudflare plan</span><div class="opts">
+<label class="opt"><input type="radio" name="plan" value="free"><span>Stay on the free plan<small>Everything works; the Discord "read normal chat" connection stays off.</small></span></label>
+<label class="opt"><input type="radio" name="plan" value="paid"><span>Move to Workers Paid ($5/month)<small>You upgrade in the Cloudflare dashboard; I switch the Discord connection on.</small></span></label>
+</div></div>
+<div class="q"><label for="aiCap">Daily AI spending cap per school (USD)</label><input type="number" id="aiCap" name="aiCap" min="0.1" step="0.1" value="1"></div>
+<div class="q"><span class="lbl">AI models</span><div class="opts">
+<label class="opt"><input type="radio" name="models" value="keep"><span>Keep: Haiku 5.5 for quick tasks, Sonnet 5.5 for documents and tests</span></label>
+<label class="opt"><input type="radio" name="models" value="cheaper"><span>Cheapest that passes our test sets, even if slightly worse</span></label>
+</div></div>
+</section>
+
+<section class="card">
+<h2>6. Launch, later</h2>
+<div class="q"><label for="domain">Custom domain for production (leave empty to use workers.dev)</label><input type="text" id="domain" name="domain" placeholder="e.g. hallpass.school"></div>
+<div class="q"><span class="lbl">Landing page in Claude Design</span><div class="opts">
+<label class="opt"><input type="radio" name="landing" value="notyet"><span>Not started</span></label>
+<label class="opt"><input type="radio" name="landing" value="doing"><span>In progress</span></label>
+<label class="opt"><input type="radio" name="landing" value="done"><span>Done; I'll share the design</span></label>
+</div></div>
+<div class="q"><label for="notes">Anything else the team should know</label><textarea id="notes" name="notes"></textarea></div>
+</section>
+
+</form>
+</main>
+<div class="bar"><span id="status">Loading saved answers…</span><button type="button" id="save">Save decisions</button></div>
+<script>
+{
+const f=document.getElementById('f'),st=document.getElementById('status'),btn=document.getElementById('save');
+const MULTI=['merged','wa','channels','logins','langs'];
+const collect=()=>{const o={};const fd=new FormData(f);for(const k of MULTI)o[k]=fd.getAll(k);for(const [k,v] of fd.entries())if(!MULTI.includes(k))o[k]=String(v).slice(0,2000);return o};
+const apply=o=>{for(const el of f.elements){if(!el.name||!(el.name in o))continue;const v=o[el.name];if(el.type==='checkbox')el.checked=Array.isArray(v)&&v.includes(el.value);else if(el.type==='radio')el.checked=v===el.value;else el.value=v??''}};
+let ref=null,loaded=false;
+const timer=setTimeout(()=>{if(!loaded)st.textContent='Could not reach saved answers. You can still fill in and save.'},10000);
+(async()=>{
+  const db=await window.claude?.use?.('db');
+  if(!db){clearTimeout(timer);st.textContent='Saving needs you to be signed in to Claude. Answers stay in this tab only.';return}
+  ref=db.doc('decisions/main');
+  try{const snap=await ref.get();loaded=true;clearTimeout(timer);if(snap.exists){const d=snap.data();apply(d.answers||{});st.textContent='Last saved '+new Date(d.savedAt).toLocaleString()}else st.textContent='Nothing saved yet.'}
+  catch(e){clearTimeout(timer);st.textContent='Could not load saved answers: '+(e&&e.message||'error')}
+})();
+let busy=false;
+btn.addEventListener('click',async()=>{
+  if(!ref){st.textContent='Not connected; answers are not saved.';return}
+  if(busy)return;busy=true;btn.disabled=true;st.textContent='Saving…';
+  try{const now=Date.now();await ref.set({answers:collect(),savedAt:now});st.textContent='Saved '+new Date(now).toLocaleString()+'. The CTO will pick it up.'}
+  catch(e){st.textContent='Save failed: '+(e&&e.message||'error')+'. Try again.'}
+  finally{busy=false;btn.disabled=false}
+});
+}
+</script>
+</body>
+</html>

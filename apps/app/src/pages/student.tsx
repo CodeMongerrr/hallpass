@@ -51,7 +51,7 @@ function StuckForm({ workId, onDone }: { workId: string; onDone: () => void }) {
     <form className="mt-3 space-y-2 rounded-md border-2 border-pen bg-pen-soft p-3" onSubmit={async (e) => { e.preventDefault(); if (await m.run(workId, reason)) onDone(); }}>
       <Field label="What are you stuck on?" hint="Your teacher sees exactly this. Reminders pause while they look."><Input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Q9, I don't know how to find a common denominator" /></Field>
       {m.error && <ProblemNotice compact problem={m.error} />}
-      <div className="flex gap-2"><Button tone="pen" disabled={m.pending}>{m.pending ? "Sending…" : "Tell my teacher"}</Button><Button tone="ghost" type="button" onClick={onDone}>Cancel</Button></div>
+      <div className="flex gap-2"><Button tone="pen" loading={m.pending}>{m.pending ? "Sending…" : "Tell my teacher"}</Button><Button tone="ghost" type="button" disabled={m.pending} onClick={onDone}>Cancel</Button></div>
     </form>
   );
 }
@@ -60,7 +60,7 @@ function OnIt({ workId }: { workId: string }) {
   const m = useMutation(write((k, id: string) => remote.moveWork(k, id, "in_progress"), (id: string) => actions.moveWork(id, "in_progress")));
   return (
     <>
-      <Button tone="ghost" disabled={m.pending} onClick={() => void m.run(workId)}>I'm on it</Button>
+      <Button tone="ghost" loading={m.pending} onClick={() => void m.run(workId)}>{m.pending ? "Saving…" : "I'm on it"}</Button>
       {m.error && <div className="w-full"><ProblemNotice compact problem={m.error} /></div>}
     </>
   );
@@ -383,7 +383,7 @@ export function StudentSubmit() {
                     <div className="mt-1 h-2 w-full overflow-hidden rounded bg-rule"><div className="h-full bg-ink" style={{ width: `${Math.round(progress * 100)}%` }} /></div></div>
                 )}
                 {m.error && <ProblemNotice compact problem={{ ...m.error, title: `${m.error.title} Nothing was lost; try again and it stays one attempt.` }} />}
-                <Button tone="bus" className="w-full" disabled={m.pending || !ready}>{m.pending ? "Sending…" : m.error ? "Try again" : `Hand in as attempt ${(subs[0]?.attempt ?? 0) + 1}`}</Button>
+                <Button tone="bus" className="w-full" loading={m.pending} disabled={!ready}>{m.pending ? "Sending…" : m.error ? "Try again" : `Hand in as attempt ${(subs[0]?.attempt ?? 0) + 1}`}</Button>
                 <p className="text-center text-sm text-ink-2">You can also send it to @hallpass_aibot in Telegram.</p>
               </form>
             </Card>

@@ -6,7 +6,7 @@ import { db as makeDb } from "@hallpass/db";
 import { loadActor } from "../api/repo";
 import { chatRepo } from "../api/intents";
 import { enqueue } from "../channels/outbox";
-import { actsAs } from "../channels/persona";
+import { actsAs, dest, personal } from "../channels/persona";
 import { localClock, policyFor, quietUntil } from "./reminders";
 
 const AFTER_MIN = 5, LATE_MIN = 60;
@@ -44,9 +44,10 @@ async function promptSchool(env: Env, s: { id: string; timezone: string }, now: 
   const db = makeDb(env.DB);
   let asked = 0;
   for (const x of slots) {
-    const chat = await env.DB.prepare(`SELECT channel_user_id AS id FROM channel_identities ci WHERE channel = 'telegram' AND ${actsAs(env)} = ? AND school_id = ?`)
-      .bind(x.teacherId, s.id).first<{ id: string }>();
-    if (!chat) continue; // not on Telegram: the web Lessons page asks instead
+    const row = await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id FROM channel_identities ci WHERE ${actsAs(env)} = ? AND ci.school_id = ? AND ${personal(env)}`)
+      .bind(x.teacherId, s.id).first<{ channel: string; id: string }>();
+    if (!row) continue; // not linked on any chat: the web Lessons page asks instead
+    const chat = dest(row);
     const actor = await loadActor(db, x.teacherId);
     if (!actor || actor.schoolId !== s.id) continue;
     // Backend's openLesson: one row per slot and day, carries over an unfinished topic, checks the teacher has the class.
@@ -54,7 +55,7 @@ async function promptSchool(env: Env, s: { id: string; timezone: string }, now: 
     if (lesson.answeredAt) continue;
     const label = [x.className, x.subject].filter(Boolean).join(" ");
     await enqueue(env, {
-      idemKey: `${LESSON_ASK}${lesson.id}`, schoolId: s.id, correlationId: `lesson:${lesson.id}`, chatId: chat.id, notBefore: quiet ?? undefined,
+      idemKey: `${LESSON_ASK}${lesson.id}`, schoolId: s.id, correlationId: `lesson:${lesson.id}`, channel: chat.channel, chatId: chat.chatId, notBefore: quiet ?? undefined,
       payload: { kind: "text", text: `How did ${label} (${x.start}-${x.end}) go?\nReply to this message with a photo or PDF of your notes to share them with the class.`,
         buttons: [[{ id: lessonButton(lesson.id, "completed"), label: "Completed" }, { id: lessonButton(lesson.id, "partial"), label: "Partly" }, { id: lessonButton(lesson.id, "not_held"), label: "Not held" }]] },
     });

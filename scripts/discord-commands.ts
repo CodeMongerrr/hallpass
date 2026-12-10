@@ -15,6 +15,8 @@ const opt = (name: string, description: string, type = STRING, required = true) 
 export const COMMANDS = [
   { name: "Raise as doubt", type: 3 }, // right-click a message: Apps > Raise as doubt
   { name: "mywork", description: "What's due and what your teacher said" },
+  { name: "channels", description: "Where your messages go, or unlink this account" },
+  { name: "briefing", description: "Today at school, and your daily briefing (staff)" },
   { name: "stuck", description: "Tell your teacher you're stuck", options: [opt("what", "What are you stuck on?", STRING, false)] },
   { name: "submit", description: "Hand in work", options: [opt("file", "Photo, PDF, Word file or voice note", ATTACHMENT), opt("note", "Anything to add", STRING, false)] },
   { name: "here", description: "Check in to a room (teachers)", options: [opt("room", "Room name, e.g. Lab 2")] },

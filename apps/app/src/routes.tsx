@@ -7,10 +7,12 @@ import { redirect, type RouteObject, useRouteError } from "react-router";
 import { ProblemNotice } from "./ui/kit";
 import { Allow, Shell, HOME } from "./ui/Shell";
 import { actions, getState } from "./lib/store";
-import { Join, Landing, Login, NotFound, Register } from "./pages/public";
+import { Join, Login, NotFound, Register } from "./pages/public";
+import { Landing } from "./pages/landing";
 import { AdminAcademics, AdminClasses, AdminOperations, AdminOpsAttendance, AdminOpsTracker, AdminPolicy, AdminPulse, AdminRoster } from "./pages/admin";
 import { Activity, ActivityDetails } from "./pages/activity";
 import { AdminChannels } from "./pages/channels";
+import { BriefingPage } from "./pages/briefing";
 import { CoordClasses, CoordMap, CoordOverview, CoordTeachers } from "./pages/coordinator";
 import { TeacherAssignment, TeacherClass, TeacherClasses, TeacherInbox, TeacherNew, TeacherOverview, TeacherReview, TeacherReviewList, TeacherSubmission, TeacherWork } from "./pages/teacher";
 import { StudentSchedule } from "./pages/student-schedule";
@@ -59,7 +61,7 @@ export const routes: RouteObject[] = [
         ["/teacher/work/submission/:id", <TeacherSubmission />], ["/teacher/inbox", <TeacherInbox />],
         [LIBRARY_BASE.teacher, <LibraryPage base={LIBRARY_BASE.teacher} />], ["/teacher/work/tests", <TestsPage />], ["/teacher/work/tests/:id", <TestEditor />], [`${LIBRARY_BASE.teacher}/:id/:sectionId`, <LibrarySectionPage base={LIBRARY_BASE.teacher} />],
       ]),
-      ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />]]),
+      ...only(["admin", "coordinator", "teacher"], [["/tracker", <Tracker />], ["/briefing", <BriefingPage />]]),
       ...only(["student"], [["/student", <StudentHome />], ["/student/learning", <StudentHome view="learning" />], ["/student/learning/schedule", <StudentSchedule />], ["/student/doubts", <StudentDoubtsPage />], ["/student/submit/:workId", <StudentSubmit />]]),
       ...only(["guardian"], [["/guardian", <GuardianHome />], ["/guardian/children", <GuardianHome view="children" />], ["/guardian/updates", <GuardianHome view="updates" />]]),
     ],

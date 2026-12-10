@@ -45,8 +45,8 @@ export function WhatChangedToday({ changes: { day, error, load } }: { changes: R
                 {at(c.publishedAt, tz) && <span className="block text-ink-2">Published {at(c.publishedAt, tz)}</span>}
                 {c.kind === "covering" && c.coverRequestId && (c.accepted ? <span className="block font-semibold text-go">You accepted</span> : (
                   <span className="mt-1 flex flex-wrap gap-2">
-                    <Button tone="bus" disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, true)}>Accept</Button>
-                    <Button tone="ghost" disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, false)}>Can't cover</Button>
+                    <Button tone="bus" loading={respond.pending && respond.pendingArgs?.[0] === c.coverRequestId && respond.pendingArgs?.[1] === true} disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, true)}>{respond.pending && respond.pendingArgs?.[0] === c.coverRequestId && respond.pendingArgs?.[1] === true ? "Accepting…" : "Accept"}</Button>
+                    <Button tone="ghost" loading={respond.pending && respond.pendingArgs?.[0] === c.coverRequestId && respond.pendingArgs?.[1] === false} disabled={respond.pending} onClick={() => void respond.run(c.coverRequestId!, false)}>{respond.pending && respond.pendingArgs?.[0] === c.coverRequestId && respond.pendingArgs?.[1] === false ? "Declining…" : "Can't cover"}</Button>
                   </span>
                 ))}
               </li>;

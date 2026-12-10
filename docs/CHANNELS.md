@@ -61,6 +61,20 @@ and delivery status while the 24-hour customer-service window is open. Outside t
 an approved template; it does not fall back to an unsolicited free-form message. Keep the demo on one-to-one
 chats: the test number is not a class-group channel.
 
+**The template after 24 hours.** Approve one utility template in Meta with a single body parameter (for example
+"Hallpass update: {{1}}") and set its name as `WHATSAPP_TEMPLATE` (and `WHATSAPP_TEMPLATE_LANG` if not `en`).
+Any message past the window then goes out in it. The text becomes one line (new lines turn into " · ") and the
+buttons are dropped. Without it, such a message fails with `outside_24h_window` and shows in Operations.
+
+## One person, several accounts
+
+A person can be linked on Telegram, WhatsApp and Discord at once. Their private messages (reminders, new work,
+doubt replies, lesson check-ins, briefings) go to one account: the one they chose, else Telegram, then WhatsApp,
+then Discord (`personal()` in `channels/persona.ts`). `/channels`, in any of the three, lists their accounts.
+From there they can choose one, or unlink the account they're writing from (after a confirmation that says where
+messages go next). Unlinking removes only that link: past messages, work and records stay. Linking again needs a
+new invite. Settings → Channels shows the school's view of the same three channels.
+
 ## Discord
 
 ### Shape: one server per school, built by the bot from Hallpass data
