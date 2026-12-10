@@ -83,7 +83,7 @@ export function AudiencePicker({ classId, students, groups, groupsAvailable, val
       {value.mode === "students" && <StudentChecklist students={roster} selected={value.studentIds.filter((id) => !left.includes(id))} onChange={(studentIds) => onChange({ mode: "students", studentIds })} />}
       {left.length > 0 && <p role="status" className="text-sm text-pen">{left.length === 1 ? "1 student you chose has" : `${left.length} students you chose have`} left this class and won't get it.</p>}
       <p aria-live="polite" aria-busy={!counts} className={cx("rounded-md p-3 text-sm", counts?.recipients === 0 ? "bg-pen-soft font-semibold text-pen" : "bg-paper")}>
-        {!counts ? "Counting who gets it…" : counts.recipients === 0 ? "No one is chosen yet." : <><strong>{counts.recipients} {counts.recipients === 1 ? "student" : "students"}</strong> · {counts.chat} in Telegram · {counts.webOnly} only on the web{value.mode !== "class" && ". Only they see it; classmates don't."}</>}
+        {!counts ? "Counting who gets it…" : counts.recipients === 0 ? "No one is chosen yet." : <><strong>{counts.recipients} {counts.recipients === 1 ? "student" : "students"}</strong> · {counts.chat} in chat · {counts.webOnly} only on the web{value.mode !== "class" && ". Only they see it; classmates don't."}</>}
       </p>
     </fieldset>
   );
