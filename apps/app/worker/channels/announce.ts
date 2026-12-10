@@ -20,6 +20,14 @@ export async function quietNow(env: Env, schoolId: string, now = Date.now()): Pr
   return quietUntil(now, sc!.timezone, pol.quietStart, pol.quietEnd) ?? undefined;
 }
 
+// Tells a sender their message is being held, and until when. Undefined outside quiet hours.
+export async function heldNote(env: Env, schoolId: string, now = Date.now()): Promise<string | undefined> {
+  const at = await quietNow(env, schoolId, now);
+  if (!at) return;
+  const tz = (await env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(schoolId).first<{ timezone: string }>())!.timezone;
+  return `It's quiet hours, so they get it at ${new Intl.DateTimeFormat("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(new Date(at))}.`;
+}
+
 // chain: the reference of the request that published it, so the announcement and its deliveries join that story.
 export async function announceAssignment(env: Env, schoolId: string, assignmentId: string, now = Date.now(), chain?: string): Promise<number> {
   const a = await env.DB.prepare(`SELECT a.id, a.title, a.subject, a.instructions, a.due_at AS dueAt, a.class_id AS classId, c.name AS className, sc.timezone

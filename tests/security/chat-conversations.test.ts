@@ -240,3 +240,13 @@ describe("WhatsApp limits", () => {
     expect((await whatsappWebhook(req(3_000_001), h.env)).status).toBe(413);
   });
 });
+
+describe("a student asking about work in their own words", () => {
+  it("gets the list, not \"I didn't catch that\"", async () => {
+    intent("unknown");
+    await say(501, "when is my homework due?");
+    expect(last().text).toMatch(/^Your work \(2\):/);
+    await say(501, "banana");
+    expect(last().text).toMatch(/^I didn't catch that/);
+  });
+});
