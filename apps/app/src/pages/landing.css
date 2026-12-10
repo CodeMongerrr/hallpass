@@ -1,0 +1,47 @@
+/* Hero motion (docs/landing-brief.md, section 2): one 14 s loop, one step moving at a time.
+   Each step fades in at its own point of the loop, holds, and everything clears together at the end. */
+.hp-run [data-step] { opacity: 0; animation: 14s cubic-bezier(.2, .7, .2, 1) infinite both; }
+.hp-run [data-step="1"] { animation-name: hp-in-00; }
+.hp-run [data-step="2"] { animation-name: hp-in-08; }
+.hp-run [data-step="3"] { animation-name: hp-in-14; }
+.hp-run [data-step="4"] { animation-name: hp-in-19; }
+.hp-run [data-step="5"] { animation-name: hp-in-24; }
+.hp-run [data-step="6"] { animation-name: hp-in-30; }
+.hp-run [data-step="7"] { animation-name: hp-in-38; }
+.hp-run [data-step="8"] { animation-name: hp-stamp; }
+.hp-run [data-step="9"] { animation-name: hp-in-58; }
+.hp-run [data-step="10"] { animation-name: hp-in-63; }
+.hp-run [data-step="11"] { animation-name: hp-in-68; }
+.hp-run [data-step="12"] { animation-name: hp-type; }
+.hp-run [data-line] { animation: hp-line 14s cubic-bezier(.2, .7, .2, 1) infinite both; transform-origin: top; }
+
+@keyframes hp-in-00 { 0% { opacity: 0; transform: translateY(10px); } 4%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-08 { 0%, 8% { opacity: 0; transform: translateY(10px); } 12%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-14 { 0%, 14% { opacity: 0; transform: translateX(-6px); } 17%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-19 { 0%, 19% { opacity: 0; transform: translateX(-6px); } 22%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-24 { 0%, 24% { opacity: 0; transform: translateX(-6px); } 27%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-30 { 0%, 30% { opacity: 0; transform: translateY(8px); } 34%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-38 { 0%, 38% { opacity: 0; transform: translateY(14px); } 43%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-stamp { 0%, 48% { opacity: 0; transform: rotate(-8deg) scale(1.6); } 51% { opacity: 1; transform: rotate(-8deg) scale(1); } 93% { opacity: 1; transform: rotate(-8deg) scale(1); } 98%, 100% { opacity: 0; transform: rotate(-8deg) scale(1); } }
+@keyframes hp-in-58 { 0%, 58% { opacity: 0; transform: translateY(8px); } 62%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-63 { 0%, 63% { opacity: 0; transform: translateY(8px); } 67%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-in-68 { 0%, 68% { opacity: 0; transform: translateY(8px); } 72%, 93% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; } }
+@keyframes hp-type { 0%, 76% { opacity: 0; clip-path: inset(0 100% 0 0); } 77% { opacity: 1; clip-path: inset(0 100% 0 0); } 85%, 93% { opacity: 1; clip-path: inset(0 0 0 0); } 98%, 100% { opacity: 0; clip-path: inset(0 0 0 0); } }
+@keyframes hp-line { 0%, 4% { transform: scaleY(0); } 88% { transform: scaleY(1); } 93% { transform: scaleY(1); opacity: 1; } 98%, 100% { transform: scaleY(1); opacity: 0; } }
+
+/* Off screen: hold still. */
+.hp-paused [data-step], .hp-paused [data-line] { animation-play-state: paused; }
+
+/* Reduced motion: one still frame with everything shown. */
+@media (prefers-reduced-motion: reduce) {
+  .hp-run [data-step], .hp-run [data-line] { animation: none; opacity: 1; transform: none; clip-path: none; }
+  .hp-run [data-step="8"] { transform: rotate(-8deg); }
+}
+
+/* Faint ruled-paper grid behind the hero, like an exercise book. */
+.hp-grid { background-image: linear-gradient(to right, rgb(21 21 21 / .06) 1px, transparent 1px), linear-gradient(to bottom, rgb(21 21 21 / .06) 1px, transparent 1px); background-size: 32px 32px; }
+
+/* Sections ease in once as they scroll into view; visible by default so nothing waits on script. */
+.hp-reveal { transition: opacity .6s ease, transform .6s cubic-bezier(.2, .7, .2, 1); }
+.hp-reveal[data-hidden="true"] { opacity: 0; transform: translateY(16px); }
+@media (prefers-reduced-motion: reduce) { .hp-reveal { transition: none; } .hp-reveal[data-hidden="true"] { opacity: 1; transform: none; } }

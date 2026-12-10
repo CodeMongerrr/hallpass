@@ -50,7 +50,7 @@ export function AdminChannels() {
               <li>Delivery and read reports: {c.capabilities.receipts ? "yes" : "no"}</li>
               <li>{c.capabilities.note}</li>
             </ul>
-            <Button tone="ghost" className="mt-3" type="button" disabled={!c.canTest || test.pending || c.state === "needs_setup"} onClick={() => { setSent(""); void test.run(c.channel); }}>Send me a test</Button>
+            <Button tone="ghost" className="mt-3" type="button" loading={test.pending && test.pendingArgs?.[0] === c.channel} disabled={!c.canTest || test.pending || c.state === "needs_setup"} onClick={() => { setSent(""); void test.run(c.channel); }}>{test.pending && test.pendingArgs?.[0] === c.channel ? "Sending…" : "Send me a test"}</Button>
             {!c.canTest && <p className="mt-1 text-xs text-ink-2">Link your own account on this channel to send yourself a test.</p>}
           </Card>
         ))}

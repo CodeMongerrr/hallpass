@@ -244,3 +244,108 @@ describe("test papers (#82)", () => {
     expect(preview).not.toMatch(/Correct option|Model answer|rubric|What it tests/i);
   });
 });
+
+describe("accessible routes and demo UX feedback", () => {
+  it.each(ROLES)("A11Y-2 %s: every nav route has skip link, named links/buttons, and labelled inputs", async (role) => {
+    signInAs(role);
+    for (const [path] of NAV[role]) {
+      const p = await open(path);
+      await p.loaded();
+      expect(p.el.querySelector('a[href="#main"]'), `${path} skip link`).not.toBeNull();
+      expect(p.el.querySelector("main#main"), `${path} main#main`).not.toBeNull();
+      const unnamed = [...p.el.querySelectorAll("a, button")].filter((e) => !name(e)).map((e) => e.outerHTML.slice(0, 120));
+      expect(unnamed, `${path} unnamed links/buttons`).toEqual([]);
+      const fields = [...p.el.querySelectorAll("select, input:not([type=hidden]), textarea")];
+      const unlabelled = fields.filter((f) => !f.closest("label") && !f.getAttribute("aria-label") && !(f.id && p.el.querySelector(`label[for="${f.id}"]`))).map((f) => f.outerHTML.slice(0, 120));
+      expect(unlabelled, `${path} unlabelled fields`).toEqual([]);
+    }
+  });
+
+  it("UX-DEMO-1 Teacher Morning briefing drawer has no dead test controls in demo mode", async () => {
+    signInAs("teacher");
+    const p = await open("/teacher");
+    await p.loaded();
+    const trigger = [...p.el.querySelectorAll("main button")].find((b) => name(b).includes("Morning briefing"));
+    expect(trigger).toBeTruthy();
+    await click(trigger);
+    await p.until("briefing drawer open", () => !!p.el.querySelector("dialog"));
+    const dlg = p.el.querySelector("dialog")!;
+    expect([...dlg.querySelectorAll("button")].some((b) => name(b) === "Send me a test now")).toBe(false);
+    expect(dlg.querySelectorAll("input, select").length).toBe(0);
+    expect(dlg.textContent).toMatch(/live school|briefing/i);
+  });
+
+  it("UX-DEMO-2 Student doubts shows Sending… and aria-busy while pending", async () => {
+    signInAs("student");
+    const s = await open("/student/doubts");
+    await s.loaded();
+    const box = s.el.querySelector("main form textarea");
+    await act(async () => type(box, "Checking button loading state"));
+    const sendBtn = [...s.el.querySelectorAll("main form button")].find((b) => name(b) === "Send to my teacher") as HTMLButtonElement;
+    await act(async () => { sendBtn.click(); });
+    expect(sendBtn.disabled).toBe(true);
+    expect(sendBtn.getAttribute("aria-busy")).toBe("true");
+    expect(name(sendBtn)).toBe("Sending…");
+    await s.until("doubt sent", () => name(sendBtn) === "Send to my teacher" && (s.el.textContent ?? "").includes("Sent to your teacher"));
+  });
+
+  it("UX-DEMO-3 Proposal review shows Discarding… only on Discard while Publish stays disabled", async () => {
+    signInAs("teacher");
+    const tr = await open("/teacher/work/review/p_poster");
+    await tr.loaded();
+    const discardBtn = [...tr.el.querySelectorAll("main button")].find((b) => name(b) === "Discard") as HTMLButtonElement;
+    const pubBtn = [...tr.el.querySelectorAll("main button")].find((b) => /Approve|Answer .* question/.test(name(b))) as HTMLButtonElement;
+    expect(discardBtn && pubBtn).toBeTruthy();
+    await act(async () => { discardBtn.click(); });
+    expect(discardBtn.disabled).toBe(true);
+    expect(discardBtn.getAttribute("aria-busy")).toBe("true");
+    expect(name(discardBtn)).toBe("Discarding…");
+    expect(pubBtn.disabled).toBe(true);
+    expect(name(pubBtn)).not.toMatch(/Publishing…|Discarding…/);
+  });
+
+  it("UX-DEMO-4 Admin Pause switch shows Updating… while pending", async () => {
+    signInAs("admin");
+    const ad = await open("/admin");
+    await ad.loaded();
+    const pauseBtn = ad.el.querySelector('main button[role="switch"]') as HTMLButtonElement;
+    expect(pauseBtn).toBeTruthy();
+    const origConfirm = globalThis.confirm;
+    globalThis.confirm = () => true;
+    try {
+      await act(async () => { pauseBtn.click(); });
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.getAttribute("aria-busy")).toBe("true");
+      expect(ad.el.textContent).toContain("Updating…");
+      await ad.until("pause settled", () => !pauseBtn.disabled);
+    } finally {
+      globalThis.confirm = origConfirm;
+    }
+  });
+
+  it("UX-DEMO-5 Admin Invite shows Inviting… and CopyButton shows Copied / manual copy fallback", async () => {
+    signInAs("admin");
+    const cls = await open("/admin/people");
+    await cls.loaded();
+    const inviteBtn = [...cls.el.querySelectorAll("main button")].find((b) => name(b) === "Invite student") as HTMLButtonElement;
+    expect(inviteBtn).toBeTruthy();
+    await act(async () => { inviteBtn.click(); });
+    expect(inviteBtn.disabled).toBe(true);
+    expect(inviteBtn.getAttribute("aria-busy")).toBe("true");
+    expect(name(inviteBtn)).toBe("Inviting…");
+    await cls.until("copy invite button", () => [...cls.el.querySelectorAll("main button")].some((b) => name(b) === "Copy link"));
+    const origClip = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} }, configurable: true });
+    try {
+      const copyBtn = [...cls.el.querySelectorAll("main button")].find((b) => name(b) === "Copy link") as HTMLButtonElement;
+      expect(copyBtn).toBeTruthy();
+      await click(copyBtn);
+      await cls.until("copied label", () => name(copyBtn) === "Copied");
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("denied"); } }, configurable: true });
+      await click(copyBtn);
+      await cls.until("manual copy hint", () => (copyBtn.parentElement?.textContent ?? "").includes("Select and copy it"));
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: origClip, configurable: true });
+    }
+  });
+});

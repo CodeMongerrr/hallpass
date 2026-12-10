@@ -36,6 +36,9 @@ Staging is public, so its demo logins do not use the seed's password. After any 
 account's password to `STAGING_DEMO_PASSWORD` from `.env.staging` (hash it with `hashPassword` from
 `better-auth/crypto` and update `auth_account`). `/ops/*` on staging also needs the staging `OPS_TOKEN`.
 
+Staging uses Cloudflare's public Turnstile test pair (site key `1x00000000000000000000AA`, set in `deploy:staging`;
+secret `1x0000…AA` in the staging secrets), which always passes. The real widget only allows the production hostname.
+
 Never bulk-upload `.dev.vars` or `.env` to a deployed environment: they hold `ENVIRONMENT=dev`, which turns on
 the persona switch. Set deployed secrets key by key, or from `.env.staging` / `.env.production`.
 

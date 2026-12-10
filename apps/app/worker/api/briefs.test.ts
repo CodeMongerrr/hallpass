@@ -131,4 +131,16 @@ describe("briefs", () => {
     expect(old.state).toBe("expired");
     await expect(T7().approveBrief(b.id, { version: old.version })).rejects.toThrow(ConflictError);
   });
+
+  it("publishes when dueAt is a bare YYYY-MM-DD date string (#due-date-norm)", async () => {
+    const b = await T7().createBrief({ classId: "c7b", text: "Algebra drill. Hand in on 2027-01-30." });
+    await T7().readBrief(b.id, convert, async () => ({
+      ...(await clear()),
+      fields: { ...(await clear()).fields, dueAt: { value: "2027-01-30", confidence: "high", reason: "stated", evidence: null } },
+    }));
+    const saved = await T7().getBrief(b.id);
+    const out = await T7().approveBrief(b.id, { version: saved.version });
+    expect(out.brief).toMatchObject({ state: "published", assignmentId: `asg_brief_${b.id}` });
+    expect(out.assignment).toMatchObject({ state: "published", dueAt: "2027-01-30T00:00:00.000Z" });
+  });
 });

@@ -259,3 +259,80 @@ describe("one person, several accounts (#85)", () => {
     expect(lastTo("501").text).toBe("Nothing open right now.");
   });
 });
+
+describe("parent features on WhatsApp", () => {
+  const lastTo = (chat: string) => JSON.parse(h.sql(`SELECT payload FROM outbox WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1`, chat)[0].payload);
+  const setupGuardian = () => {
+    h.sql(`INSERT INTO users (id, school_id, role, name, locale, created_at) VALUES ('gW', 'schA', 'guardian', 'Sunita', 'en', 0), ('gOther', 'schA', 'guardian', 'Other', 'en', 0)`);
+    h.sql(`INSERT INTO student_guardians (school_id, student_id, guardian_id, opted_in_at) VALUES ('schA', 'stuA', 'gW', 1)`);
+    h.sql(`INSERT INTO channel_identities (channel, channel_user_id, user_id, school_id, preferred, created_at) VALUES ('whatsapp', '919822223333', 'gW', 'schA', 1, 0), ('whatsapp', '919899990000', 'gOther', 'schA', 1, 0)`);
+    h.sql(`INSERT INTO assignments (id, school_id, class_id, created_by, title, instructions, due_at, state, created_at) VALUES ('asgW', 'schA', 'clsA', 'tchA', 'Fractions', 'x', ?, 'published', 0)`, Date.now() - 72 * 3_600_000);
+    h.sql(`INSERT INTO work_items (id, school_id, assignment_id, student_id, state) VALUES ('wiW', 'schA', 'asgW', 'stuA', 'assigned')`);
+  };
+
+  it("template quick-reply button with p:... payload parses as a button and marks escalation seen", async () => {
+    setupGuardian();
+    const { reminderSweep, decideReminder } = await import("../../apps/app/worker/jobs/reminders");
+    await reminderSweep(h.env, Date.now(), "schA");
+    const decId = h.sql(`SELECT id FROM reminder_decisions WHERE work_item_id = 'wiW' AND rule = 'overdue_guardian'`)[0].id as string;
+    await decideReminder(h.env, { userId: "tchA", schoolId: "schA", role: "teacher", classIds: ["clsA"] }, decId, "approve", "c");
+    const sent = lastTo("919822223333");
+    expect(sent.buttons).toEqual([[{ id: `p:esc:seen:${decId}`, label: "Seen" }]]);
+
+    // Another guardian cannot acknowledge Sunita's escalation even with the button id.
+    await run(msg("919899990000", "wamid.EscOther", { type: "button", button: { text: "Seen", payload: `p:esc:seen:${decId}` } }));
+    expect(lastTo("919899990000").text).toMatch(/can't find that update/);
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'guardian.seen'`)[0].n).toBe(0);
+
+    // Sunita taps the template quick-reply button (parsed as button, not text).
+    await run(msg("919822223333", "wamid.Esc1", { type: "button", button: { text: "Seen", payload: `p:esc:seen:${decId}` } }));
+    expect(lastTo("919822223333").text).toMatch(/Marked as seen for Riya/);
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'guardian.seen' AND actor_id = 'gW' AND resource_id = ?`, decId)[0].n).toBe(1);
+  });
+
+  it("/quiet pauses and resumes per child with native <=3 reply buttons", async () => {
+    setupGuardian();
+    await run(msg("919822223333", "wamid.Q1", { type: "text", text: { body: "/quiet" } }));
+    const pausedReply = lastTo("919822223333");
+    expect(pausedReply.text).toMatch(/Messages about Riya are paused/);
+    expect(pausedReply.buttons.flat()).toEqual([{ id: "p:quiet:on:stuA", label: "Resume Riya" }]);
+    expect(h.sql(`SELECT messages_paused_at AS p FROM student_guardians WHERE guardian_id = 'gW'`)[0].p).not.toBeNull();
+
+    // Resume via button tap -> delivers native button on WhatsApp (<=3 buttons)
+    await deliver(h.env, queueMsg({ outboxId: h.sql(`SELECT id FROM outbox WHERE chat_id = '919822223333' ORDER BY rowid DESC LIMIT 1`)[0].id }) as any);
+    expect(graph.at(-1)!.body.interactive.type).toBe("button");
+
+    await run(msg("919822223333", "wamid.Q2", { type: "interactive", interactive: { type: "button_reply", button_reply: { id: "p:quiet:on:stuA", title: "Resume Riya" } } }));
+    expect(lastTo("919822223333").text).toMatch(/Messages about Riya are back on/);
+    expect(h.sql(`SELECT messages_paused_at AS p FROM student_guardians WHERE guardian_id = 'gW'`)[0].p).toBeNull();
+    expect(h.sql(`SELECT action, json_extract(detail, '$.messages') AS m FROM audit_events WHERE action = 'guardian.messages' ORDER BY created_at`)).toEqual([
+      { action: "guardian.messages", m: 0 },
+      { action: "guardian.messages", m: 1 },
+    ]);
+  });
+
+  it("plain-text 'Seen' and natural-language 'how is my child doing' work on WhatsApp", async () => {
+    setupGuardian();
+    const { handleIntent } = await import("../../apps/app/worker/api/intents");
+    deps.handle = (ctx, ir) => handleIntent(ctx, ir);
+    const { reminderSweep, decideReminder } = await import("../../apps/app/worker/jobs/reminders");
+    await reminderSweep(h.env, Date.now(), "schA");
+    const decId = h.sql(`SELECT id FROM reminder_decisions WHERE work_item_id = 'wiW' AND rule = 'overdue_guardian'`)[0].id as string;
+    await decideReminder(h.env, { userId: "tchA", schoolId: "schA", role: "teacher", classIds: ["clsA"] }, decId, "approve", "c");
+
+    // Parent replies plain "Seen" (works deterministically even when AI is offline)
+    await run(msg("919822223333", "wamid.NL1", { type: "text", text: { body: "Seen" } }));
+    expect(lastTo("919822223333").text).toMatch(/Marked as seen for Riya/);
+    expect(h.sql(`SELECT count(*) AS n FROM audit_events WHERE action = 'guardian.seen'`)[0].n).toBe(1);
+
+    // Parent asks "how is my child doing" via classifier -> handleIntent -> digest card
+    deps.classify = async () => ({
+      result: { intent: "parent_digest_request", confidence: 0.9, entities: {}, missing: [], rationale: "test" },
+      alternatives: [], decision: "act", warnings: [], promptVersion: "v3", model: "test",
+    });
+    await run(msg("919822223333", "wamid.NL2", { type: "text", text: { body: "how is my child doing" } }));
+    const dig = lastTo("919822223333");
+    expect(dig.text).toMatch(/Weekly update for Riya/);
+    expect(dig.buttons.flat().length).toBeLessThanOrEqual(3);
+  });
+});

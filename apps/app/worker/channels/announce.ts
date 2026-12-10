@@ -64,3 +64,21 @@ export async function announceRecent(env: Env, now = Date.now()): Promise<number
   for (const r of rows) await announceAssignment(env, r.schoolId, r.id, now);
   return rows.length;
 }
+
+// Teacher feedback from the web reaches the student where they are linked, as the page promises. A fixed idem key per
+// feedback row means a retried request sends nothing twice; a student who is not linked just sees it on the web.
+export async function notifyFeedback(env: Env, schoolId: string, f: { id: string; submissionId: string; decision: string; body: string }, correlationId: string): Promise<number> {
+  const row = await env.DB.prepare(`SELECT a.title, ci.channel, ci.channel_user_id AS cid FROM submissions sb
+    JOIN work_items w ON w.id = sb.work_item_id AND w.school_id = sb.school_id
+    JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id
+    JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
+    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(env)}
+    WHERE sb.id = ? AND sb.school_id = ?`).bind(f.submissionId, schoolId).first<{ title: string; channel: string; cid: string }>();
+  if (!row) return 0;
+  const head = f.decision === "complete" ? `Your teacher marked "${row.title}" complete.` : f.decision === "revision" ? `Your teacher asked for a revision of "${row.title}".` : `A note from your teacher on "${row.title}".`;
+  await enqueue(env, {
+    idemKey: `feedback:${f.id}`, schoolId, correlationId, channel: row.channel, chatId: dest({ channel: row.channel, id: row.cid }).chatId,
+    payload: { kind: "text", text: `${head}\n\n${f.body.slice(0, 1500)}`, buttons: [[{ id: "p:menu:mywork", label: "My work" }]] },
+  });
+  return 1;
+}

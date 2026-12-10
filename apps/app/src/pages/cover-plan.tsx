@@ -54,7 +54,7 @@ export function MoveLesson() {
       <form className="mt-3 flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); setDone(undefined); if (slotId && roomId) void move.run(); }}>
         <Field label="Lesson"><Select value={slotId} onChange={(e) => setSlot(e.target.value)}><option value="">Choose a lesson</option>{lessons.map((l) => <option key={l.id} value={l.id}>{label(l.id)}</option>)}</Select></Field>
         <Field label="New room"><Select value={roomId} onChange={(e) => setRoom(e.target.value)}><option value="">Choose a room</option>{s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
-        <Button disabled={!slotId || !roomId || move.pending}>{move.pending ? "Moving…" : "Move lesson"}</Button>
+        <Button loading={move.pending} disabled={!slotId || !roomId}>{move.pending ? "Moving…" : "Move lesson"}</Button>
       </form>
       {move.error && <div className="mt-2"><ProblemNotice problem={move.error} compact /></div>}
       {done && <p role="status" className="mt-2 text-sm font-semibold text-go">{label(done.slotId)} is in {done.roomName} today.</p>}
