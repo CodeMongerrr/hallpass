@@ -9,7 +9,8 @@ export type OutPayload =
   // newTopic: open a forum topic (Telegram) or forum post (Discord) with this name and post into it; assignmentId
   // records the Telegram topic on the assignment, so replies in that topic are about it.
   | { kind: "text"; text: string; buttons?: Button[][]; replyTo?: string; template?: WaTemplate; newTopic?: string; assignmentId?: string }
-  | { kind: "delete"; messageId: string }
+  // notice: what to tell the person once the delete has worked, or failed for good
+  | { kind: "delete"; messageId: string; notice?: { chatId: string; done: string; failed: string } }
   | { kind: "followup"; token: string; text: string; buttons?: Button[][] }; // Discord interaction reply, ephemeral
 
 export type OutboxMsg = { outboxId: string };
@@ -76,6 +77,11 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
 
   const p = JSON.parse(row.payload) as OutPayload;
   let providerId: string | null = null;
+  const notify = async (outcome: "done" | "failed") => {
+    if (p.kind !== "delete" || !p.notice) return;
+    await enqueue(env, { idemKey: `deleted:${row.id}`, schoolId: row.school_id, correlationId: row.correlation_id, channel: row.channel, chatId: p.notice.chatId,
+      payload: { kind: "text", text: p.notice[outcome] } }).catch(() => undefined); // the delete's own outcome is already recorded
+  };
   try {
     // A reminder whose reason has gone (handed in overnight, assignment closed, family withdrew) is not sent.
     const stale = await staleReminder(env, row);
@@ -92,8 +98,12 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
     const api = row.channel === "discord" ? dc(env) : row.channel === "whatsapp" ? wa(env) : tg(env);
     if (p.kind === "text" && p.newTopic && row.channel === "telegram" && !row.topic_id) {
       // The topic id is stored before the message is sent, so a retry posts into this topic instead of opening another.
-      row.topic_id = await tg(env).createForumTopic(row.chat_id, p.newTopic);
-      await env.DB.batch([
+      // 400: Topics are off or the bot may not open one. The post still goes out, without a topic.
+      row.topic_id = await tg(env).createForumTopic(row.chat_id, p.newTopic).catch((err) => {
+        if (err instanceof ProviderError && err.status === 400) return null;
+        throw err;
+      });
+      if (row.topic_id) await env.DB.batch([
         env.DB.prepare(`UPDATE outbox SET topic_id = ? WHERE id = ?`).bind(row.topic_id, row.id),
         ...(p.assignmentId ? [env.DB.prepare(`UPDATE assignments SET telegram_topic_id = ? WHERE id = ? AND telegram_topic_id IS NULL`).bind(row.topic_id, p.assignmentId)] : []),
       ]);
@@ -122,6 +132,7 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
       // Activity: the provider accepted it. "Delivered" needs a receipt, which only some channels send.
       ...(row.school_id ? [deliveryEvent(env, row, "delivery.accepted", "ok", { channel: row.channel })] : []),
     ]);
+    await notify("done");
     msg.ack();
   } catch (err) {
     if (providerId) {
@@ -144,7 +155,7 @@ export async function deliver(env: Env, msg: Message<OutboxMsg>): Promise<void> 
       `INSERT INTO audit_events (id, school_id, correlation_id, actor_kind, action, resource_kind, resource_id, outcome, detail, created_at) VALUES (?, ?, ?, 'system', 'send_failure', 'outbox', ?, 'failed', ?, ?)`,
     ).bind(crypto.randomUUID(), row.school_id, row.correlation_id, row.id, JSON.stringify({ error }), now));
     await env.DB.batch(stmts);
-    if (status !== "pending") return msg.ack(); // failed: permanent; dead: out of attempts, visible on the dashboard
+    if (status !== "pending") { await notify("failed"); return msg.ack(); } // failed: permanent; dead: out of attempts, visible on the dashboard
     msg.retry({ delaySeconds: delay });
   }
 }

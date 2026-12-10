@@ -12,7 +12,7 @@ import { briefingMenu, onBriefingButton } from "../jobs/briefing";
 import { ackLatestInChat, digestForChat, onDigestButton, onEscalationButton, onQuietButton, quietMenu } from "../jobs/family-digest";
 import { handIn, maybePendingHandIn, onHandInButton } from "./handin";
 import { drafts, onDraftButton, onDraftReply, startCancel, startDraft, startMove, stripCommand } from "./drafts";
-import { chatRepo } from "../api/intents";
+import { chatRepo, handleIntent, onLeaveButton } from "../api/intents";
 import { db as makeDb } from "@hallpass/db";
 import { LESSON_ASK, type AnsweredStatus } from "../jobs/lesson-prompt";
 
@@ -128,6 +128,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (who) { e.from.userId = who.userId; e.schoolId = who.schoolId; }
 
   let n = 0;
+  // Telegram sends a live location again every few seconds: record each one, answer only the first.
+  const liveEdit = e.kind === "location" && /:e\d+$/.test(e.providerMessageId);
   // Discord: every answer is an ephemeral follow-up to the interaction, so it is private wherever it was asked.
   const ixToken = meta.discord?.token;
   // Discord chat read from the Gateway: answers go to the person's DM unless a handler asks otherwise, since the
@@ -135,7 +137,7 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const dmByDefault = e.channel === "discord" && !ixToken && e.chat.type === "group";
   // While a tester acts as a persona (dev and staging only), every reply says so, so nobody mistakes whose view it is.
   const testingAs = personaOn(env) && who?.personaUserId ? (Object.values(PERSONAS).find((p) => p.userId === who!.personaUserId)?.label ?? "another user") : null;
-  const plainReply: Reply = (text, o) => { const opts = dmByDefault && o?.dm === undefined ? { ...o, dm: true } : o; return enqueue(env, {
+  const plainReply: Reply = (text, o) => { const opts = dmByDefault && o?.dm === undefined ? { ...o, dm: true } : o; return liveEdit ? Promise.resolve() : enqueue(env, {
     idemKey: opts?.key ? `${opts.key}:${e.id}` : `reply:${e.id}:${n++}`, schoolId: e.schoolId ?? null, correlationId: e.correlationId, channel: e.channel,
     chatId: opts?.dm ? (e.channel === "discord" ? `dm:${e.from.channelUserId}` : e.from.channelUserId) : e.chat.id, topicId: opts?.dm ? undefined : e.chat.topicId,
     payload: ixToken ? { kind: "followup", token: ixToken, text, buttons: opts?.buttons } : { kind: "text", text, buttons: opts?.buttons },
@@ -265,8 +267,11 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   if (movedToDm) {
     const messageId = e.channel === "discord" ? meta.discord!.messageId! : e.providerMessageId.split(":")[1]!;
     await enqueue(env, { idemKey: `del:${e.id}`, schoolId: e.schoolId!, correlationId: e.correlationId, channel: e.channel,
-      chatId: e.chat.topicId && e.channel === "discord" ? e.chat.topicId : e.chat.id, payload: { kind: "delete", messageId } });
-    await reply("I took your file out of the class group so classmates can't see it. I have it here and will pass it on.", { dm: true });
+      chatId: e.chat.topicId && e.channel === "discord" ? e.chat.topicId : e.chat.id,
+      // The student hears the outcome once the delete has happened or failed for good (channels/outbox.ts).
+      payload: { kind: "delete", messageId, notice: { chatId: e.channel === "discord" ? `dm:${e.from.channelUserId}` : e.from.channelUserId,
+        done: "I took your file out of the class group so classmates can't see it.",
+        failed: "I couldn't remove your file from the class group. Please delete it there yourself so classmates can't see it." } } });
     await audit(env, e, who.userId, "submission.moved_to_dm", "ok");
   }
 
@@ -294,8 +299,8 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
   const dmCtx: IntentCtx = movedToDm ? { ...ctx, reply: (t, o) => reply(t, { ...o, dm: true }) } : ctx;
   const studentRepo = actor.role === "student" ? chatRepo(env, makeDb(env.DB), actor, e.correlationId) : null;
   if (studentRepo && (await maybePendingHandIn(dmCtx, studentRepo))) return true;
-  // An uncaptioned file/photo/voice sent privately (or moved to DM from a class group) by a student is a submission.
-  if (studentRepo && (e.chat.type === "private" || movedToDm) && e.media && !e.text?.trim()) {
+  // A student's file taken out of a class group is a hand-in, captioned or not; sent privately, only without a caption.
+  if (studentRepo && e.media && (movedToDm || (e.chat.type === "private" && !e.text?.trim()))) {
     const ir = { intent: "submission" as const, confidence: 1, entities: {}, missing: [], rationale: "file" };
     await deps.handle(dmCtx, ir, { result: ir, alternatives: [], decision: "act", warnings: [], promptVersion: "rule", model: "none" });
     return true;
@@ -528,7 +533,11 @@ const APPROVE_ACTION: Record<string, Action> = {
 async function onButton(env: Env, ctx: IntentCtx) {
   const b = ctx.envelope.button!;
   if (await onDraftButton(ctx, b.proposalId, b.choice)) return;
-  if (b.proposalId === "hand") return onHandInButton(ctx, chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId), b.choice);
+  if (b.proposalId === "hand" || b.proposalId === "hask") {
+    return onHandInButton(ctx, chatRepo(env, makeDb(env.DB), ctx.actor, ctx.envelope.correlationId), b.choice, b.proposalId === "hand" ? undefined
+      : (w, text) => handleIntent(ctx, { intent: "blocked_help", confidence: 1, entities: { assignmentRef: w.assignmentId, text }, missing: [], rationale: "picked" }));
+  }
+  if (b.proposalId === "leave") return onLeaveButton(ctx, b.choice);
   if (b.proposalId === "lesson") return onLessonButton(env, ctx, b.choice);
   if (b.proposalId === "doubt") return onDoubtButton(env, ctx, b.choice);
   const p = await env.DB.prepare(`SELECT id, school_id AS schoolId, intent, state, workflow_id AS workflowId, payload FROM proposals WHERE id = ?`).bind(b.proposalId)
