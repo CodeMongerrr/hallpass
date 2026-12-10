@@ -50,7 +50,7 @@ export function StaffSearch() {
   return (
     <>
       <Button tone="ghost" className="min-h-11 px-3 py-1 text-sm shadow-none" aria-keyshortcuts="/" onClick={() => setOpen(true)}>Search<kbd className="ml-2 hidden rounded border border-ink/40 px-1 font-mono text-xs sm:inline">/</kbd></Button>
-      <Drawer open={open} onClose={() => { setOpen(false); setQ(""); }} title="Search">
+      {open && <Drawer open onClose={() => { setOpen(false); setQ(""); }} title="Search">
         <Input autoFocus type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="A student, class or assignment" aria-label="Search" maxLength={80} />
         <div aria-live="polite" className="mt-4">
           {res.error ? <ProblemNotice compact problem={res.error} />
@@ -67,7 +67,7 @@ export function StaffSearch() {
               </section>
             ))}
         </div>
-      </Drawer>
+      </Drawer>}
     </>
   );
 }
