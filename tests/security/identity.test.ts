@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramWebhook } from "../../apps/app/worker/channels/gateway";
 import { processInbound } from "../../apps/app/worker/channels/inbound";
 import { deps, type IntentCtx } from "../../apps/app/worker/channels/deps";
-import { fakeTelegram, makeEnv, msgUpdate, post, seed } from "./harness";
+import { deliver as send } from "../../apps/app/worker/channels/outbox";
+import { fakeTelegram, makeEnv, msgUpdate, post, queueMsg, seed } from "./harness";
 
 let h: ReturnType<typeof makeEnv>;
 let tgApi: ReturnType<typeof fakeTelegram>;
@@ -126,8 +127,11 @@ describe("wrong recipient", () => {
       if (m === "download") return { bytes: new TextEncoder().encode("%PDF-1.7\n") };
     });
     await deliver(msgUpdate({ from: 501, chat: -1001, id: 4242, extra: { document: { file_id: "F1", mime_type: "application/pdf", file_size: 9 }, caption: "my essay" } }));
+    const del = outboxRows().find((r) => r.payload.kind === "delete")!;
+    expect(del).toMatchObject({ chat_id: "-1001", payload: { messageId: "4242" } });
+    // the acknowledgment follows the delete itself, privately
+    await send(h.env, queueMsg({ outboxId: h.sql(`SELECT id FROM outbox WHERE idem_key LIKE 'del:%'`)[0].id }) as any);
     const rows = outboxRows();
-    expect(rows.find((r) => r.payload.kind === "delete")).toMatchObject({ chat_id: "-1001", payload: { messageId: "4242" } });
     const texts = rows.filter((r) => r.payload.kind === "text");
     expect(texts.length).toBeGreaterThan(0);
     expect(texts.every((r) => r.chat_id === "501")).toBe(true); // nothing about it goes back to the group
