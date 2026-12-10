@@ -832,7 +832,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       await getClass(classId, "progress.view");
       await guard("progress.view", { classId }, ["class", classId]);
       const rows = await db.select().from(t.students).where(and(eq(t.students.schoolId, S), eq(t.students.classId, classId))).orderBy(asc(t.students.name));
-      // linked = reachable in Telegram, not merely signed up on the web.
+      // linked = reachable in a chat app, not merely signed up on the web.
       const chat = await chatReachable(rows.map((x) => x.id));
       return rows.map((s) => ({ id: s.id, name: s.name, classId: s.classId, linked: chat.has(s.id) }));
     },
@@ -2340,8 +2340,12 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const room = await found(await db.query.rooms.findFirst({ where: and(eq(t.rooms.schoolId, S), eq(t.rooms.id, r.roomId)) }), "room", r.roomId, "cover.assign");
       // The room must be free then: no lesson usually there (unless moved away that day) and nothing else moved in.
       const day = (await slotsFor()).filter((x) => x.weekday === slot.weekday && x.id !== slot.id && x.start < slot.end && slot.start < x.end);
-      const moves = new Map((await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, r.date)))).map((m) => [m.slotId, m.roomId]));
+      const changes = await db.select().from(t.roomChanges).where(and(eq(t.roomChanges.schoolId, S), eq(t.roomChanges.date, r.date)));
+      const moves = new Map(changes.map((m) => [m.slotId, m.roomId]));
       if (day.some((x) => (moves.get(x.id) ?? x.roomId) === room.id)) throw new ConflictError(`${room.name} is in use then. Choose another room.`);
+      // Saving the same room again changes nothing, so nobody is told twice (the chat message is keyed on createdAt).
+      const same = changes.find((m) => m.slotId === slot.id && m.roomId === room.id);
+      if (same) return { slotId: slot.id, date: r.date, roomId: room.id, roomName: room.name, createdAt: same.createdAt.toISOString() };
       const at = now();
       await batch(db, [
         db.insert(t.roomChanges).values({ id: uid(), schoolId: S, slotId: slot.id, date: r.date, roomId: room.id, createdBy: actor.userId, createdAt: at })
@@ -2586,11 +2590,11 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       if (g.classId !== classId) throw new ValidationError("group is in another class");
     }
   }
-  /** Students the assignment announcement can DM: a Telegram identity for their user, as channels/announce.ts joins it. */
+  /** Students the assignment announcement can DM: any linked chat account for their user. */
   async function chatReachable(studentIds: string[]): Promise<Set<string>> {
     if (!studentIds.length) return new Set();
     const rows = await db.selectDistinct({ id: t.students.id }).from(t.students)
-      .innerJoin(t.channelIdentities, and(eq(t.channelIdentities.userId, t.students.userId), eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.channel, "telegram")))
+      .innerJoin(t.channelIdentities, and(eq(t.channelIdentities.userId, t.students.userId), eq(t.channelIdentities.schoolId, S)))
       .where(and(eq(t.students.schoolId, S), inArray(t.students.id, studentIds)));
     return new Set(rows.map((r) => r.id));
   }

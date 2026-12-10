@@ -12,7 +12,7 @@ import { assignmentReminders, decideReminder, staffRun } from "../jobs/reminders
 import { BRIEFING_DEFAULT_AT, composeBriefing, setBriefing } from "../jobs/briefing";
 import { digestCadence, guardianDigests, markDigestSeen, setDigestCadence } from "../jobs/family-digest";
 import { modelFallbackStmt } from "./chain";
-import { announceAssignment, notifyFeedback } from "../channels/announce";
+import { announceAssignment, notifyCancelled, notifyCover, notifyFeedback, notifyRoom } from "../channels/announce";
 import type * as T from "./types";
 import { fileRoster, MAX_ROSTER_BYTES, textRoster } from "./roster-source";
 import { policyDraft } from "./policy-draft";
@@ -194,6 +194,8 @@ async function briefChain(c: C, next: () => Promise<void>) {
   if (row && row.cid !== c.get("correlationId")) { c.set("correlationId", row.cid); c.set("repo", repoFor(c, c.get("actor"), row.cid)); }
   await next();
 }
+// The web save stands even if chat is down.
+const chatFailed = (at: string) => (err: unknown) => console.error(JSON.stringify({ at, error: String(err).slice(0, 200) }));
 function repoFor(c: C, actor: Actor, correlationId: string) {
   return repo(makeDb(c.env.DB), actor, {
     correlationId, files: c.env.FILES,
@@ -202,8 +204,9 @@ function repoFor(c: C, actor: Actor, correlationId: string) {
     live: (e) => {
       const p = c.env.SCHOOL_LIVE.get(c.env.SCHOOL_LIVE.idFromName(actor.schoolId)).broadcast(e);
       // A publish reaches chat now; the Ticker's catch-up (channels/announce.ts) finishes it if this fails.
-      const a = e.type === "assignment.changed" && e.state === "published"
-        ? announceAssignment(c.env, actor.schoolId, e.assignmentId, Date.now(), correlationId).catch((err) => console.error(JSON.stringify({ at: "announce", error: String(err).slice(0, 200) }))) : null;
+      const a = e.type !== "assignment.changed" ? null
+        : e.state === "published" ? announceAssignment(c.env, actor.schoolId, e.assignmentId, Date.now(), correlationId).catch(chatFailed("announce"))
+        : e.state === "cancelled" ? notifyCancelled(c.env, actor.schoolId, e.assignmentId, correlationId).catch(chatFailed("cancel_notify")) : null;
       try { c.executionCtx.waitUntil(p); if (a) c.executionCtx.waitUntil(a); } catch { /* no execution context in tests */ }
     },
   });
@@ -414,7 +417,7 @@ api.post("/work/:id/submissions", async (c) => {
 api.get("/work/:id/submissions", async (c) => c.json(await c.var.repo.listSubmissions(param(c, "id"))));
 api.post("/submissions/:id/feedback", async (c) => {
   const fb = await c.var.repo.giveFeedback(param(c, "id"), await body(c, z.object({ decision: z.enum(["revision", "complete", "comment"]), body: z.string().trim().min(1).max(4000) })));
-  await notifyFeedback(c.env, c.var.actor.schoolId, fb, c.get("correlationId")).catch((err) => console.error(JSON.stringify({ at: "feedback_notify", error: String(err).slice(0, 200) }))); // the web save stands even if chat is down
+  await notifyFeedback(c.env, c.var.actor.schoolId, fb, c.get("correlationId")).catch(chatFailed("feedback_notify"));
   return c.json(fb, 201);
 });
 api.get("/files/*", async (c) => {
@@ -736,7 +739,11 @@ api.get("/attendance/concerns", async (c) => c.json(await c.var.repo.attendanceC
 api.post("/cover", async (c) => c.json(await c.var.repo.requestLeave(await body(c, z.object({ date, teacherId: id.optional() }))), 201));
 api.get("/cover", async (c) => c.json(await c.var.repo.listCover(date.parse(c.req.query("date")))));
 api.get("/attendance/missing", async (c) => c.json(await c.var.repo.missingMarks(date.parse(c.req.query("date")))));
-api.post("/room-changes", async (c) => c.json(await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id }))), 201));
+api.post("/room-changes", async (c) => {
+  const change = await c.var.repo.changeRoom(await body(c, z.object({ slotId: id, date, roomId: id })));
+  await notifyRoom(c.env, c.var.actor.schoolId, change, c.get("correlationId")).catch(chatFailed("room_notify"));
+  return c.json(change, 201);
+});
 api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
 api.post("/cover/:id/respond", async (c) => c.json(await c.var.repo.respondCover(param(c, "id"), await body(c, z.object({ accept: z.boolean(), reason: z.string().max(200).optional() })))));
 // ---------- data & privacy (#89) ----------
@@ -751,5 +758,9 @@ api.get("/privacy/jobs/:id/download", async (c) => {
   const f = await c.var.repo.downloadExport(param(c, "id"));
   return c.body(f.body, 200, { "content-type": "application/json", "content-disposition": `attachment; filename="${f.name}"`, "cache-control": "no-store" });
 });
-api.post("/cover/:id/assign", async (c) => c.json(await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId)));
+api.post("/cover/:id/assign", async (c) => {
+  const cover = await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId);
+  await notifyCover(c.env, c.var.actor.schoolId, cover.id, c.get("correlationId")).catch(chatFailed("cover_notify"));
+  return c.json(cover);
+});
 
