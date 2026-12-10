@@ -752,6 +752,18 @@ api.post("/room-changes", async (c) => {
 });
 api.get("/me/day", async (c) => c.json(await c.var.repo.myDay(date.parse(c.req.query("date")))));
 api.post("/cover/:id/respond", async (c) => c.json(await c.var.repo.respondCover(param(c, "id"), await body(c, z.object({ accept: z.boolean(), reason: z.string().max(200).optional() })))));
+// ---------- data & privacy (#89) ----------
+api.get("/privacy", async (c) => c.json(await c.var.repo.privacyOverview()));
+api.post("/privacy/holds", async (c) => { const r = await body(c, z.object({ category: z.string().max(40), reason: z.string().max(200) })); return c.json(await c.var.repo.holdRetention(r.category, r.reason), 201); });
+api.post("/privacy/holds/:id/release", async (c) => { await c.var.repo.releaseHold(param(c, "id")); return c.body(null, 204); });
+api.post("/privacy/cleanup", async (c) => c.json(await c.var.repo.previewCleanup(), 201));
+api.post("/privacy/exports", async (c) => c.json(await c.var.repo.previewExport((await body(c, z.object({ studentId: id }))).studentId), 201));
+api.post("/privacy/offboard", async (c) => c.json(await c.var.repo.previewOffboard((await body(c, z.object({ userId: id }))).userId), 201));
+api.post("/privacy/jobs/:id/run", async (c) => c.json(await c.var.repo.runDataJob(param(c, "id"))));
+api.get("/privacy/jobs/:id/download", async (c) => {
+  const f = await c.var.repo.downloadExport(param(c, "id"));
+  return c.body(f.body, 200, { "content-type": "application/json", "content-disposition": `attachment; filename="${f.name}"`, "cache-control": "no-store" });
+});
 api.post("/cover/:id/assign", async (c) => {
   const cover = await c.var.repo.assignCover(param(c, "id"), (await body(c, z.object({ coverTeacherId: id }))).coverTeacherId);
   await notifyCover(c.env, c.var.actor.schoolId, cover.id, c.get("correlationId")).catch(chatFailed("cover_notify"));

@@ -20,6 +20,7 @@ import { StudentHome, StudentSubmit } from "./pages/student";
 import { StudentDoubtsPage } from "./pages/doubts";
 import { GuardianHome } from "./pages/guardian";
 import { Tracker } from "./pages/tracker";
+import { AdminPrivacy } from "./pages/privacy";
 
 /** Last resort: a screen threw. Plain words and a way back instead of a stack trace or a blank page. */
 function RouteError() {
@@ -48,7 +49,7 @@ export const routes: RouteObject[] = [
       ...only(["admin"], [
         ["/admin", <AdminPulse />], ["/admin/people", <AdminClasses />], ["/admin/people/roster", <AdminRoster />],
         ["/admin/academics", <AdminAcademics />], ["/admin/operations", <AdminOperations />], ["/admin/operations/attendance", <AdminOpsAttendance />], ["/admin/operations/activity", <Activity />],
-        ["/admin/operations/activity/:cid", <ActivityDetails />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />], ["/admin/settings/channels", <AdminChannels />],
+        ["/admin/operations/activity/:cid", <ActivityDetails />], ["/admin/operations/tracker", <AdminOpsTracker />], ["/admin/settings", <AdminPolicy />], ["/admin/settings/channels", <AdminChannels />], ["/admin/settings/privacy", <AdminPrivacy />],
         [LIBRARY_BASE.admin, <LibraryPage base={LIBRARY_BASE.admin} />], [`${LIBRARY_BASE.admin}/:id/:sectionId`, <LibrarySectionPage base={LIBRARY_BASE.admin} />],
       ]),
       ...only(["coordinator"], [

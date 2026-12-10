@@ -536,3 +536,20 @@ export type LiveEvent =
   | { type: "cover.changed"; coverRequestId: string; state: CoverRequest["state"] }
   | { type: "roster.changed"; classId: string }
   | { type: "doubt.changed"; doubtId: string; classId: string; studentId: string; state: DoubtState };
+
+// ---------- data & privacy (#89), admin only ----------
+// GET /api/privacy -> PrivacyOverview   what is kept and for how long, what cleanup would touch now, holds and receipts.
+export type RetentionCategory = { key: string; label: string; holds: string; windowDays: number | null; action: "keep" | "redact" | "delete"; note: string;
+  due: number | null; held: boolean }; // due: rows cleanup would change now (null for kept categories)
+export type RetentionHold = { id: string; category: string; reason: string; createdAt: string };
+// A job is previewed (plan, nothing changed) and then run as its own step: POST /api/privacy/jobs/:id/run. A cleanup or
+// offboarding preview must be run within an hour; running a finished job again returns its receipt. An export can be
+// downloaded from GET /api/privacy/jobs/:id/download until expiresAt.
+export type DataJob = { id: string; kind: "cleanup" | "export" | "offboard"; state: "previewed" | "done" | "failed"; scope: Record<string, unknown>;
+  plan: Record<string, unknown>; result: Record<string, unknown> | null; requestedBy: string; runBy: string | null; createdAt: string; ranAt: string | null;
+  expiresAt: string; downloadable: boolean };
+export type PrivacyOverview = { categories: RetentionCategory[]; holds: RetentionHold[]; jobs: DataJob[] };
+// POST /api/privacy/holds { category, reason } -> RetentionHold   POST /api/privacy/holds/:id/release -> 204
+// POST /api/privacy/cleanup -> DataJob (preview)
+// POST /api/privacy/exports { studentId } -> DataJob (preview: what the export will hold)
+// POST /api/privacy/offboard { userId } -> DataJob (preview: sign-in, chat links, classes and invites that end; records kept)

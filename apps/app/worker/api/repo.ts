@@ -5,6 +5,7 @@ import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne,
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { previewDelivery, reminderSettings } from "../jobs/reminders";
+import { CLEANABLE, EXPORT_TTL_MS, PREVIEW_TTL_MS, RETENTION, type RetentionKey } from "./privacy";
 import { ASSIGNMENT, WORK, AppError, AudienceChanged, ConflictError, ForbiddenError, NotFoundError, ValidationError, can, isOverdue, next, type Action, type Actor, type AssignmentEvent, type AssignmentState, type WorkEvent, type WorkState } from "@hallpass/core";
 import { waLink } from "@hallpass/channels";
 import { schema as t, type DB } from "@hallpass/db";
@@ -650,6 +651,78 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
   const classStaff = async (classId: string) => (await db.select({ t: t.teacherClasses.teacherId }).from(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.classId, classId)))).map((x) => x.t);
   const classCoordinators = async (classId: string) => (await db.select({ u: t.coordinatorScopes.userId }).from(t.coordinatorScopes)
     .innerJoin(t.classes, eq(t.classes.gradeId, t.coordinatorScopes.gradeId)).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.classes.id, classId)))).map((x) => x.u);
+
+  // ----- data & privacy (#89) -----
+  const activeHolds = () => db.select().from(t.retentionHolds).where(and(eq(t.retentionHolds.schoolId, S), isNull(t.retentionHolds.releasedAt)));
+  const cutoff = (k: RetentionKey) => new Date(now().getTime() - (RETENTION.find((r) => r.key === k)!.windowDays ?? 0) * 86_400_000);
+  // What each cleanable category would change now, as one SQL condition per category (school-scoped, past its window).
+  const dueWhere = (k: RetentionKey): SQL => {
+    const cut = cutoff(k).getTime();
+    switch (k) {
+      case "chat_messages": return sql`school_id = ${S} AND status IN ('done', 'failed', 'dead') AND received_at < ${cut}
+        AND (json_extract(envelope, '$.text') IS NOT NULL OR json_extract(envelope, '$.from.displayName') IS NOT NULL OR json_extract(envelope, '$.location') IS NOT NULL)`;
+      case "sent_messages": return sql`school_id = ${S} AND status IN ('sent', 'failed', 'dead', 'cancelled') AND created_at < ${cut} AND coalesce(json_extract(payload, '$.text'), '') <> ''`;
+      case "staff_locations": return sql`school_id = ${S} AND at < ${cut}`;
+      case "model_telemetry": return sql`school_id = ${S} AND at < ${cut}`;
+      case "exports": return sql`school_id = ${S} AND kind = 'export' AND file_key IS NOT NULL AND expires_at < ${now().getTime()}`;
+      default: return sql`0`;
+    }
+  };
+  const TABLE: Partial<Record<RetentionKey, string>> = { chat_messages: "inbound_messages", sent_messages: "outbox", staff_locations: "teacher_checkins", model_telemetry: "ai_runs", exports: "data_jobs" };
+  async function dueCounts(): Promise<Partial<Record<RetentionKey, number>>> {
+    const out: Partial<Record<RetentionKey, number>> = {};
+    for (const k of CLEANABLE) out[k] = Number((await db.get<{ n: number }>(sql`SELECT count(*) AS n FROM ${sql.identifier(TABLE[k]!)} WHERE ${dueWhere(k)}`))?.n ?? 0);
+    return out;
+  }
+  /** Cleans one category and returns how many rows changed. Safe to repeat: the condition excludes what is already done. */
+  async function cleanCategory(k: RetentionKey): Promise<number> {
+    const before = (await dueCounts())[k] ?? 0;
+    if (!before) return 0;
+    if (k === "chat_messages") await db.run(sql`UPDATE inbound_messages SET envelope = json_remove(envelope, '$.text', '$.from.displayName', '$.location') WHERE ${dueWhere(k)}`);
+    else if (k === "sent_messages") await db.run(sql`UPDATE outbox SET payload = json_set(payload, '$.text', '', '$.redacted', json('true')) WHERE ${dueWhere(k)}`);
+    else if (k === "staff_locations" || k === "model_telemetry") await db.run(sql`DELETE FROM ${sql.identifier(TABLE[k]!)} WHERE ${dueWhere(k)}`);
+    else if (k === "exports") {
+      const rows = await db.all<{ id: string; file_key: string }>(sql`SELECT id, file_key FROM data_jobs WHERE ${dueWhere(k)}`);
+      for (const r of rows) { await ctx.files?.delete(r.file_key); await db.update(t.dataJobs).set({ fileKey: null }).where(and(eq(t.dataJobs.schoolId, S), eq(t.dataJobs.id, r.id))); }
+    }
+    return before;
+  }
+  async function newJob(kind: "cleanup" | "export" | "offboard", scope: Record<string, unknown>, plan: Record<string, unknown>, ttl: number): Promise<T.DataJob> {
+    const job = { id: uid(), schoolId: S, kind, state: "previewed" as const, scope, plan, requestedBy: actor.userId, createdAt: now(), expiresAt: new Date(now().getTime() + ttl) };
+    await batch(db, [db.insert(t.dataJobs).values(job), audit("privacy.preview", "data_job", job.id, "ok", { kind })]);
+    return jobView({ ...job, result: null, fileKey: null, runBy: null, ranAt: null });
+  }
+  function jobView(j: typeof t.dataJobs.$inferSelect): T.DataJob {
+    return { id: j.id, kind: j.kind, state: j.state, scope: j.scope, plan: j.plan, result: j.result ?? null, requestedBy: j.requestedBy, runBy: j.runBy,
+      createdAt: j.createdAt.toISOString(), ranAt: j.ranAt?.toISOString() ?? null, expiresAt: j.expiresAt.toISOString(),
+      downloadable: j.kind === "export" && j.state === "done" && !!j.fileKey && j.expiresAt > now() };
+  }
+  /** One student's records, and nobody else's: no other students, no staff-only notes, no AI prompts. */
+  async function exportStudent(studentId: string) {
+    const st = await getStudent(studentId, "school.configure");
+    const cls = await db.query.classes.findFirst({ where: and(eq(t.classes.schoolId, S), eq(t.classes.id, st.classId)) });
+    const attendance = await db.select({ date: t.attendance.date, status: t.attendance.status, note: t.attendance.note }).from(t.attendance)
+      .where(and(eq(t.attendance.schoolId, S), eq(t.attendance.subjectKind, "student"), eq(t.attendance.subjectId, st.id))).orderBy(asc(t.attendance.date), asc(t.attendance.createdAt));
+    const items = await db.select({ id: t.workItems.id, state: t.workItems.state, title: t.assignments.title, subject: t.assignments.subject, dueAt: t.assignments.dueAt })
+      .from(t.workItems).innerJoin(t.assignments, eq(t.assignments.id, t.workItems.assignmentId)).where(and(eq(t.workItems.schoolId, S), eq(t.workItems.studentId, st.id)));
+    const subs = items.length ? await db.select().from(t.submissions).where(and(eq(t.submissions.schoolId, S), inArray(t.submissions.workItemId, items.map((i) => i.id)))) : [];
+    const fb = subs.length ? await db.select({ submissionId: t.feedback.submissionId, decision: t.feedback.decision, body: t.feedback.body, createdAt: t.feedback.createdAt }).from(t.feedback)
+      .where(and(eq(t.feedback.schoolId, S), inArray(t.feedback.submissionId, subs.map((x) => x.id)))) : [];
+    const doubts = await db.select({ id: t.doubts.id, state: t.doubts.state, createdAt: t.doubts.createdAt }).from(t.doubts).where(and(eq(t.doubts.schoolId, S), eq(t.doubts.studentId, st.id)));
+    const msgs = doubts.length ? await db.select({ doubtId: t.doubtMessages.doubtId, body: t.doubtMessages.body, createdAt: t.doubtMessages.createdAt }).from(t.doubtMessages)
+      .where(and(eq(t.doubtMessages.schoolId, S), inArray(t.doubtMessages.doubtId, doubts.map((d) => d.id)), eq(t.doubtMessages.internal, false))).orderBy(asc(t.doubtMessages.createdAt)) : [];
+    const guardians = await db.select({ name: t.users.name }).from(t.studentGuardians).innerJoin(t.users, eq(t.users.id, t.studentGuardians.guardianId))
+      .where(and(eq(t.studentGuardians.schoolId, S), eq(t.studentGuardians.studentId, st.id)));
+    const iso = (d: Date | null) => d?.toISOString() ?? null;
+    return {
+      exportedAt: now().toISOString(), school: (await school()).name, student: { name: st.name, class: cls?.name ?? null }, guardians: guardians.map((g) => g.name),
+      attendance,
+      work: items.map((i) => ({ title: i.title, subject: i.subject, dueAt: iso(i.dueAt), state: i.state,
+        submissions: subs.filter((x) => x.workItemId === i.id).map((x) => ({ attempt: x.attempt, text: x.text, hasFile: !!x.fileKey, at: iso(x.createdAt),
+          feedback: fb.filter((f) => f.submissionId === x.id).map((f) => ({ decision: f.decision, body: f.body, at: iso(f.createdAt) })) })) })),
+      doubts: doubts.map((d) => ({ state: d.state, at: iso(d.createdAt), messages: msgs.filter((m) => m.doubtId === d.id).map((m) => ({ body: m.body, at: iso(m.createdAt) })) })),
+    };
+  }
 
   // ----- briefs -----
   type BriefReadInput = { text: string; pasted: boolean; original?: { name: string; mime: string; bytes: ArrayBuffer }; classLabel: string };
@@ -2312,6 +2385,134 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const notes = await db.select({ n: sql<number>`count(*)` }).from(t.lessons).where(and(eq(t.lessons.schoolId, S), eq(t.lessons.teacherId, me),
         inArray(t.lessons.status, ["completed", "partial"]), isNull(t.lessons.notesDocumentId), gte(t.lessons.date, weekAgo), lte(t.lessons.date, date)));
       return { date, changes: changes.sort((a, b) => a.start.localeCompare(b.start)), notesToShare: Number(notes[0]?.n ?? 0) };
+    },
+    // ===== data & privacy (#89) =====
+    async privacyOverview(): Promise<T.PrivacyOverview> {
+      await guard("school.configure", {});
+      const holds = await activeHolds();
+      const due = await dueCounts();
+      const jobs = await db.select().from(t.dataJobs).where(eq(t.dataJobs.schoolId, S)).orderBy(desc(t.dataJobs.createdAt)).limit(20);
+      return {
+        categories: RETENTION.map((r) => ({ ...r, due: r.action === "keep" ? null : due[r.key] ?? 0, held: holds.some((h) => h.category === r.key) })),
+        holds: holds.map((h) => ({ id: h.id, category: h.category, reason: h.reason, createdAt: h.createdAt.toISOString() })),
+        jobs: jobs.map(jobView),
+      };
+    },
+    async holdRetention(category: string, reason: string): Promise<T.RetentionHold> {
+      await guard("school.configure", {});
+      if (!(CLEANABLE as string[]).includes(category)) throw new ValidationError("Only categories that cleanup changes can be held.");
+      const h = { id: uid(), schoolId: S, category, reason: reason.trim().slice(0, 200), createdBy: actor.userId, createdAt: now() };
+      if (!h.reason) throw new ValidationError("Say why this is held.");
+      await batch(db, [db.insert(t.retentionHolds).values(h), audit("privacy.hold", "retention", category, "ok", { holdId: h.id })]);
+      return { id: h.id, category, reason: h.reason, createdAt: h.createdAt.toISOString() };
+    },
+    async releaseHold(id: string): Promise<void> {
+      await guard("school.configure", {});
+      const res = await batch(db, [
+        db.update(t.retentionHolds).set({ releasedAt: now() }).where(and(eq(t.retentionHolds.schoolId, S), eq(t.retentionHolds.id, id), isNull(t.retentionHolds.releasedAt))),
+        insertIfChanged(db, t.auditEvents, auditRow("privacy.release", "retention", id, "ok")),
+      ]);
+      if (!changed(res[0])) throw new NotFoundError("hold");
+    },
+    /** Dry run: what cleanup would change now, category by category. Nothing is changed until the job is run. */
+    async previewCleanup(): Promise<T.DataJob> {
+      await guard("school.configure", {});
+      const held = new Set((await activeHolds()).map((h) => h.category));
+      const due = await dueCounts();
+      const plan = Object.fromEntries(CLEANABLE.map((k) => [k, held.has(k) ? { held: true } : { due: due[k] ?? 0, before: cutoff(k).toISOString() }]));
+      return newJob("cleanup", {}, plan, PREVIEW_TTL_MS);
+    },
+    async previewExport(studentId: string): Promise<T.DataJob> {
+      await guard("school.configure", {});
+      const st = await getStudent(studentId, "school.configure");
+      const n = async (q: SQL) => Number((await db.get<{ n: number }>(q))?.n ?? 0);
+      const plan = {
+        student: st.name,
+        attendance: await n(sql`SELECT count(*) AS n FROM attendance WHERE school_id = ${S} AND subject_kind = 'student' AND subject_id = ${st.id}`),
+        work: await n(sql`SELECT count(*) AS n FROM work_items WHERE school_id = ${S} AND student_id = ${st.id}`),
+        submissions: await n(sql`SELECT count(*) AS n FROM submissions s JOIN work_items w ON w.id = s.work_item_id WHERE w.school_id = ${S} AND w.student_id = ${st.id}`),
+        doubts: await n(sql`SELECT count(*) AS n FROM doubts WHERE school_id = ${S} AND student_id = ${st.id}`),
+        excluded: "other students, staff-only notes, AI prompts and replies",
+      };
+      return newJob("export", { studentId: st.id }, plan, PREVIEW_TTL_MS);
+    },
+    async previewOffboard(userId: string): Promise<T.DataJob> {
+      await guard("school.configure", {});
+      const u = await db.query.users.findFirst({ where: and(eq(t.users.schoolId, S), eq(t.users.id, userId)) });
+      if (!u) throw new NotFoundError("user");
+      if (!["admin", "coordinator", "teacher"].includes(u.role)) throw new ValidationError("Offboarding is for staff. Move or remove a student from the class roster instead.");
+      if (u.id === actor.userId) throw new ValidationError("You can't offboard yourself. Ask another admin.");
+      if (u.role === "admin" && Number((await db.get<{ n: number }>(sql`SELECT count(*) AS n FROM users WHERE school_id = ${S} AND role = 'admin'`))?.n ?? 0) < 2) throw new ValidationError("This is the school's only admin. Make someone else an admin first.");
+      const n = async (q: SQL) => Number((await db.get<{ n: number }>(q))?.n ?? 0);
+      const plan = {
+        name: u.name, role: u.role,
+        ends: {
+          sessions: await n(sql`SELECT count(*) AS n FROM auth_session WHERE userId = ${u.id}`),
+          signIns: await n(sql`SELECT count(*) AS n FROM auth_account WHERE userId = ${u.id}`),
+          chatLinks: await n(sql`SELECT count(*) AS n FROM channel_identities WHERE school_id = ${S} AND user_id = ${u.id}`),
+          classes: await n(sql`SELECT count(*) AS n FROM teacher_classes WHERE school_id = ${S} AND teacher_id = ${u.id}`),
+          grades: await n(sql`SELECT count(*) AS n FROM coordinator_scopes WHERE school_id = ${S} AND user_id = ${u.id}`),
+          pendingInvites: await n(sql`SELECT count(*) AS n FROM invites WHERE school_id = ${S} AND created_by = ${u.id} AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ${now().getTime()}`),
+        },
+        kept: {
+          assignments: await n(sql`SELECT count(*) AS n FROM assignments WHERE school_id = ${S} AND created_by = ${u.id}`),
+          feedback: await n(sql`SELECT count(*) AS n FROM feedback WHERE school_id = ${S} AND teacher_id = ${u.id}`),
+          attendanceMarked: await n(sql`SELECT count(*) AS n FROM attendance WHERE school_id = ${S} AND marked_by = ${u.id}`),
+        },
+      };
+      return newJob("offboard", { userId: u.id }, plan, PREVIEW_TTL_MS);
+    },
+    /** The separate, authorised step. A finished job returns its receipt again; a stale preview must be redone. */
+    async runDataJob(id: string): Promise<T.DataJob> {
+      await guard("school.configure", {});
+      const job = await db.query.dataJobs.findFirst({ where: and(eq(t.dataJobs.schoolId, S), eq(t.dataJobs.id, id)) });
+      if (!job) throw new NotFoundError("data_job");
+      if (job.state === "done") return jobView(job);
+      if (job.state === "previewed" && job.expiresAt < now()) throw new ConflictError("This preview is out of date. Preview again to see what would change now.");
+      const result: Record<string, unknown> = {};
+      let failed = false, fileKey: string | null = job.fileKey, expiresAt = job.expiresAt;
+      if (job.kind === "cleanup") {
+        const held = new Set((await activeHolds()).map((h) => h.category));
+        for (const k of CLEANABLE) {
+          if (held.has(k)) { result[k] = { held: true }; continue; }
+          // One category failing leaves the others done; running the job again picks up only what is still due.
+          try { result[k] = { changed: await cleanCategory(k) }; } catch (e) { failed = true; result[k] = { error: e instanceof AppError ? e.code : "error" }; }
+        }
+      } else if (job.kind === "export") {
+        const body = await exportStudent(String(job.scope.studentId));
+        if (!ctx.files) throw new Error("R2 binding missing");
+        fileKey = `${S}/exports/${job.id}.json`;
+        await ctx.files.put(fileKey, JSON.stringify(body, null, 2), { httpMetadata: { contentType: "application/json" } });
+        expiresAt = new Date(now().getTime() + EXPORT_TTL_MS);
+        result.records = { attendance: body.attendance.length, work: body.work.length, doubts: body.doubts.length };
+      } else {
+        const uid_ = String(job.scope.userId);
+        await batch(db, [
+          db.delete(t.authSession).where(eq(t.authSession.userId, uid_)),
+          db.delete(t.authAccount).where(eq(t.authAccount.userId, uid_)),
+          db.delete(t.channelIdentities).where(and(eq(t.channelIdentities.schoolId, S), eq(t.channelIdentities.userId, uid_))),
+          db.delete(t.teacherClasses).where(and(eq(t.teacherClasses.schoolId, S), eq(t.teacherClasses.teacherId, uid_))),
+          db.delete(t.coordinatorScopes).where(and(eq(t.coordinatorScopes.schoolId, S), eq(t.coordinatorScopes.userId, uid_))),
+          db.update(t.invites).set({ revokedAt: now() }).where(and(eq(t.invites.schoolId, S), eq(t.invites.createdBy, uid_), isNull(t.invites.usedAt), isNull(t.invites.revokedAt))),
+        ]);
+        await ctx.dropLive?.(uid_).catch(() => undefined);
+        result.ended = job.plan.ends;
+      }
+      const state = failed ? "failed" as const : "done" as const;
+      await batch(db, [
+        db.update(t.dataJobs).set({ state, result, fileKey, expiresAt, runBy: actor.userId, ranAt: now() }).where(and(eq(t.dataJobs.schoolId, S), eq(t.dataJobs.id, id))),
+        audit(`privacy.${job.kind}`, "data_job", id, failed ? "failed" : "ok", { kind: job.kind }),
+      ]);
+      return jobView((await db.query.dataJobs.findFirst({ where: eq(t.dataJobs.id, id) }))!);
+    },
+    async downloadExport(id: string): Promise<{ name: string; body: string }> {
+      await guard("school.configure", {});
+      const job = await db.query.dataJobs.findFirst({ where: and(eq(t.dataJobs.schoolId, S), eq(t.dataJobs.id, id), eq(t.dataJobs.kind, "export")) });
+      if (!job || job.state !== "done") throw new NotFoundError("export");
+      const obj = job.fileKey && job.expiresAt > now() ? await ctx.files?.get(job.fileKey) : null;
+      if (!obj) throw new ConflictError("This download has expired. Run the export again.");
+      await audit("privacy.download", "data_job", id, "ok");
+      return { name: `student-export-${job.id.slice(0, 8)}.json`, body: await obj.text() };
     },
     async assignCover(id: string, coverTeacherId: string): Promise<T.CoverRequest> {
       const req = await found(await db.query.coverRequests.findFirst({ where: and(eq(t.coverRequests.schoolId, S), eq(t.coverRequests.id, id)) }), "cover_request", id, "cover.assign");
