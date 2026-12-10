@@ -1,8 +1,12 @@
 // Owner: Backend. Chat intents -> repo calls, with the same scoping as the web API.
 // The inbound consumer resolves who and where; this file only decides what to do and what to say.
+import { ruleClassify } from "@hallpass/ai";
 import { AppError, ForbiddenError, MIN_CONFIDENCE, type Actor, type Envelope, type IntentResult } from "@hallpass/core";
 import { HINT } from "../channels/commands";
 import { askWhich, handIn } from "../channels/handin";
+import { audit } from "../channels/inbound";
+import { enqueue } from "../channels/outbox";
+import { actsAs, dest, personal } from "../channels/persona";
 import { ackLatestInChat, digestForChat, quietMenu } from "../jobs/family-digest";
 import { db as makeDb, type DB } from "@hallpass/db";
 import { localParts } from "./tracker";
@@ -64,9 +68,19 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     if (w) { await r.transitionWork(w.id, "progress"); await ctx.reply(`Noted: you're working on "${w.title}".`, { dm: true }); }
   },
   blocked_help: async (r, ctx, ir) => {
-    const w = await pickWork(r, ctx, ir);
+    const w = await pickWork(r, ctx, ir, false);
+    if (!w) {
+      const open = await r.myOpenWork();
+      return open.length ? askWhich(ctx, open, { id: "hask", question: "Which one are you stuck on?" }) : ctx.reply("You have no open work right now.", { dm: true });
+    }
     // A doubt is the one record of being stuck: the teacher's inbox, the student's home and chat all read it.
-    if (w) { await r.createDoubt({ assignmentId: w.assignmentId, body: text(ctx, ir) || "I'm stuck." }, "chat"); await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true }); }
+    const body = text(ctx, ir) || "I'm stuck.";
+    // A second tap on the same picker button must not ask the teacher twice.
+    const sent = await ctx.env.DB.prepare(`SELECT 1 AS x FROM doubts d JOIN doubt_messages m ON m.doubt_id = d.id AND m.school_id = d.school_id
+        WHERE d.school_id = ? AND d.assignment_id = ? AND d.state = 'open' AND m.author_id = ? AND m.body = ?`)
+      .bind(ctx.actor.schoolId, w.assignmentId, ctx.actor.userId, body).first();
+    if (!sent) await r.createDoubt({ assignmentId: w.assignmentId, body }, "chat");
+    await ctx.reply(`I've told your teacher you're stuck on "${w.title}". You won't get reminders for it until they reply.`, { dm: true });
   },
   // Receipts, the "which work?" choice and the once-per-file rule live in channels/handin.ts (#75).
   submission: async (r, ctx, ir) => {
@@ -76,7 +90,8 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
     await handIn(ctx, r, w, { text: text(ctx, ir) || undefined, fileKey: m?.key, mime: m?.mime });
   },
   teacher_checkin: async (r, ctx, ir) => {
-    const ref = ir.entities.roomRef;
+    // A typed command carries the room in its text; no model fills roomRef for it.
+    const ref = ir.entities.roomRef ?? (ctx.envelope.kind === "command" ? ir.entities.text : undefined);
     if (!ref && ctx.envelope.location) {
       const res = await r.checkin({ status: "on_duty" }, "telegram_location");
       if (!("ignored" in res)) return ctx.reply("Checked in on campus.");
@@ -106,7 +121,12 @@ const HANDLERS: Partial<Record<IntentResult["intent"], Handler>> = {
   },
   leave_request: async (r, ctx, ir) => {
     const tz = (await r.me()).school.timezone;
-    const date = ir.entities.dueAt ? localParts(new Date(ir.entities.dueAt), tz).date : localParts(new Date(), tz).date;
+    // Leave is filed at once, so a day nobody named is asked for, never assumed.
+    if (!ir.entities.dueAt) {
+      const day = (n: number) => localParts(new Date(Date.now() + n * 86_400_000), tz).date;
+      return ctx.reply("Which day will you be away?", { dm: true, buttons: [[{ id: `p:leave:${day(0)}`, label: "Today" }, { id: `p:leave:${day(1)}`, label: "Tomorrow" }]] });
+    }
+    const date = localParts(new Date(ir.entities.dueAt), tz).date;
     const covers = await r.requestLeave({ date });
     await ctx.reply(covers.length ? `Logged your leave for ${date}. ${covers.length} period(s) need cover; the coordinator will confirm.` : `Logged your leave for ${date}. You have no periods that day.`, { dm: true });
   },
@@ -141,8 +161,43 @@ export function chatRepo(env: Env, db: DB, actor: Actor, correlationId: string) 
   });
 }
 
+// Self-harm, abuse, threats and the like: support first, never a command hint. A student's class teacher (or, with none
+// linked, an admin) is told to check in. The message itself is not passed on.
+async function onUnsafe(ctx: ChatCtx) {
+  const { env, actor, envelope: e } = ctx;
+  const to = actor.role === "student" ? await env.DB.prepare(`SELECT ci.channel, ci.channel_user_id AS id, s.name, c.name AS className, u.role
+      FROM students s JOIN classes c ON c.id = s.class_id AND c.school_id = s.school_id
+      JOIN users u ON u.school_id = s.school_id
+      LEFT JOIN teacher_classes tc ON tc.teacher_id = u.id AND tc.class_id = s.class_id AND tc.school_id = s.school_id
+      JOIN channel_identities ci ON ${actsAs(env)} = u.id AND ci.school_id = s.school_id AND ${personal(env)}
+      WHERE s.id = ? AND s.school_id = ? AND (u.role = 'admin' OR (u.role = 'teacher' AND tc.teacher_id IS NOT NULL))
+      ORDER BY u.role = 'admin', tc.subject IS NOT NULL, tc.rowid LIMIT 1`)
+    .bind(actor.studentId ?? "", actor.schoolId).first<{ channel: string; id: string; name: string; className: string; role: string }>() : null;
+  if (to) {
+    await enqueue(env, { idemKey: `unsafe:${e.id}`, schoolId: actor.schoolId, correlationId: e.correlationId, channel: to.channel, chatId: dest(to).chatId,
+      payload: { kind: "text", text: `Please check in with ${to.name} (${to.className}) today. They sent the Hallpass assistant a message that may be about their safety or someone else's. The message is not included here. If anyone is in immediate danger, call 112.` } });
+  }
+  await audit(env, e, actor.userId, "safety.concern", actor.role !== "student" ? "skipped" : to ? "ok" : "failed", { alerted: to?.role ?? null });
+  const told = to ? `\nI've asked ${to.role === "admin" ? "a member of staff" : "your class teacher"} to check in with you.` : "";
+  await ctx.reply(`I'm sorry, this sounds serious, and you don't have to handle it alone. Please talk to a trusted adult or a teacher now.\nTele-MANAS (free, India): 14416. Emergency: 112.${told}`, { dm: true });
+}
+
+// A student's text that never reaches the classifier (a command's text, an answer after Submit, a moved file's
+// caption) gets the same support and alert, from the keyword rules alone. The caller still saves the work or doubt.
+export async function flagUnsafe(ctx: ChatCtx) {
+  if (ctx.actor.role === "student" && ruleClassify(ctx.envelope.text ?? "").intent === "unsafe") await onUnsafe(ctx);
+}
+
+// "Today" / "Tomorrow" under the leave question: p:leave:<date>. An old question never files a past day.
+export async function onLeaveButton(ctx: ChatCtx, date: string) {
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10); // a day's slack for the school's time zone
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= yesterday) return ctx.reply("That choice is out of date. Send /cover again.", { dm: true });
+  await handleIntent(ctx, { intent: "leave_request", confidence: 1, entities: { dueAt: `${date}T12:00:00Z` }, missing: [], rationale: "date chosen" });
+}
+
 // Entry point for the inbound consumer. Permanent errors become a plain reply; retryable ones are rethrown.
 export async function handleIntent(ctx: ChatCtx, ir: IntentResult) {
+  if (ir.intent === "unsafe") return onUnsafe(ctx);
   const h = HANDLERS[ir.intent];
   if (!h || ir.confidence < MIN_CONFIDENCE) {
     if (ctx.addressed ?? ctx.envelope.chat.type === "private") await ctx.reply(`I didn't catch that. ${HINT[ctx.actor.role]}`);

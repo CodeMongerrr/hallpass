@@ -6,6 +6,7 @@ import { tg, wa } from "./outbox";
 
 export type InboundMsg = { inboundId: string };
 const MAX_BODY = 1_000_000; // real updates are a few KB
+const MAX_WA_BODY = 3_000_000; // Meta batches up to 3 MB
 
 export async function telegramWebhook(req: Request, env: Env): Promise<Response> {
   const api = tg(env);
@@ -22,6 +23,13 @@ export async function telegramWebhook(req: Request, env: Env): Promise<Response>
   if (mig?.migrate_to_chat_id && mig.chat?.id) {
     await env.DB.prepare(`UPDATE class_chats SET chat_id = ? WHERE channel = 'telegram' AND chat_id = ?`).bind(String(mig.migrate_to_chat_id), String(mig.chat.id)).run();
     return new Response("ok");
+  }
+
+  // Topics can be switched on or off after /link: keep the class link current. Telegram omits is_forum when off.
+  const chat = (update as { message?: { chat?: { id?: number; type?: string; is_forum?: boolean } } }).message?.chat;
+  if (chat?.type === "group" || chat?.type === "supergroup") {
+    const forum = chat.is_forum ? 1 : 0;
+    await env.DB.prepare(`UPDATE class_chats SET is_forum = ? WHERE channel = 'telegram' AND chat_id = ? AND is_forum <> ?`).bind(forum, String(chat.id), forum).run();
   }
 
   const id = crypto.randomUUID();
@@ -79,9 +87,9 @@ export async function whatsappHandshake(req: Request, env: Env): Promise<Respons
 // POST /webhooks/whatsapp: messages and delivery statuses. Signature checked on the raw body before parsing;
 // messages are stored then queued like every channel; statuses update the outbox row they belong to.
 export async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
-  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return new Response("too large", { status: 413 });
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_WA_BODY) return new Response("too large", { status: 413 });
   const body = await req.text();
-  if (body.length > MAX_BODY) return new Response("too large", { status: 413 });
+  if (body.length > MAX_WA_BODY) return new Response("too large", { status: 413 });
   const api = wa(env);
   if (!(await api.verify(req.headers.get("X-Hub-Signature-256"), body))) return new Response("invalid signature", { status: 401 });
   let payload: unknown;

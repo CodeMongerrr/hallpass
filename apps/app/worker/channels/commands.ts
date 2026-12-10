@@ -55,8 +55,8 @@ export async function channelsMenu(env: Env, a: Actor, here: { channel: string; 
   const mine = await ownAccounts(env, a);
   const lines = mine.map((x) => `- ${NAME[x.channel] ?? x.channel}${x.channel === here.channel && x.id === here.id ? " (this chat)" : ` ending ${x.id.slice(-3)}`}${x.main ? ": your messages go here" : ""}`);
   const buttons: Btn[][] = [
-    ...mine.filter((x) => !x.main).map((x) => [{ id: `p:route:prefer:${x.channel}`, label: `Send my messages to ${NAME[x.channel]}` }]),
-    [{ id: `p:route:unlink:${here.channel}`, label: `Unlink this ${NAME[here.channel] ?? "chat"} account` }],
+    ...mine.filter((x) => !x.main).map((x) => [{ id: `p:route:prefer:${x.channel}`, label: `Use ${NAME[x.channel]}` }]),
+    [{ id: `p:route:unlink:${here.channel}`, label: `Unlink ${NAME[here.channel] ?? "chat"}` }],
   ];
   return { text: `Your Hallpass accounts:\n${lines.join("\n")}\n\nReminders and updates go to one account. Private work (hand-ins, doubts, drafts) is always answered privately.`, buttons };
 }
