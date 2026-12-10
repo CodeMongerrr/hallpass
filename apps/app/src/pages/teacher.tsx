@@ -74,7 +74,7 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
                     const st = s.students.find((x) => x.id === w.studentId)!;
                     const body = (
                       <>
-                        <p className="font-semibold">{st.name}{!st.linked && <span className="ml-1 text-xs font-normal text-pen">· not on Telegram</span>}</p>
+                        <p className="font-semibold">{st.name}{!st.linked && <span className="ml-1 text-xs font-normal text-pen">· no chat app linked</span>}</p>
                         {w.blockedReason && <p className="mt-1 text-sm text-pen">“{w.blockedReason}”</p>}
                         <p className="mt-1 text-xs text-ink-2">{ago(w.lastActivityAt)}</p>
                       </>
@@ -293,7 +293,7 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
           <AudiencePicker classId={classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={pickAudience} counts={pv.counts} />
           {stale && <p role="alert" className="rounded-md bg-pen-soft p-3 text-sm font-semibold text-pen">{stale}</p>}
           <Field label="Title"><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Food chains poster" /></Field>
-          <Field label="What students should do" hint="Students see this in Telegram, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
+          <Field label="What students should do" hint="Students see this in chat, so keep it to what they need."><Textarea required rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
           <Field label="Due"><Input type="datetime-local" required value={toLocalInput(due)} onChange={(e) => setDue(new Date(e.target.value).getTime())} /></Field>
           <CollisionWarning classId={classId} due={due} onMove={setDue} />
         </Card>

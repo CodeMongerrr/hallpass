@@ -75,7 +75,7 @@ export function AssignmentReminders({ assignmentId }: { assignmentId: string }) 
   );
 }
 
-const OUTCOMES: [Outcome, string][] = [["queued", "Queued to send"], ["held_quiet", "Held for quiet hours"], ["waiting_approval", "Waiting for approval"], ["no_destination", "Needs attention (not on Telegram)"]];
+const OUTCOMES: [Outcome, string][] = [["queued", "Queued to send"], ["held_quiet", "Held for quiet hours"], ["waiting_approval", "Waiting for approval"], ["no_destination", "Needs attention (no chat app linked)"]];
 const sum = (r: Partial<Record<Audience, number>>) => (r.student ?? 0) + (r.guardian ?? 0) + (r.teacher ?? 0);
 
 /** Operations: a dry run first (nothing written or sent), then Run now for the same scope. */

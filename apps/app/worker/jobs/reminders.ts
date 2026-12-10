@@ -352,7 +352,7 @@ export async function assignmentReminders(env: Env, actor: Actor, assignmentId: 
     const unlinked = mine.find((d) => d.decision === "skip_optout" && STUDENT_RULES.has(d.rule));
     const failed = mine.find((d) => d.status === "failed" || d.status === "dead");
     if (failed) return { ...base, bucket: "failed", reason: "Telegram refused the last message. It is listed under failed deliveries in Operations." };
-    if (unlinked) return { ...base, bucket: "failed", reason: "Not linked on Telegram, so nothing was sent. Share the class join code with them." };
+    if (unlinked) return { ...base, bucket: "failed", reason: "No chat app linked, so nothing was sent. Share the class join code with them." };
     const held = mine.find((d) => d.status === "pending" && (d.notBefore ?? 0) > now);
     if (held) return { ...base, bucket: "quiet", nextAt: new Date(held.notBefore!).toISOString(), reason: `Held for quiet hours until ${when(held.notBefore!)}.` };
     const nx = nextStep(w.state, a.dueAt, w.lastActivityAt, now, pol.ladder, new Set(mine.map((d) => d.rule)));
