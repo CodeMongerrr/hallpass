@@ -214,7 +214,7 @@ export const KNOWN_ACTIONS = new Set<string>([
   "class.create", "class.add_teacher", "building.create", "building.update", "building.delete",
   "room.create", "room.update", "room.delete", "grade.create", "timetable.import",
   "class_chat.link", "class_chat.unknown_joiner", "telegram.linked", "message.rate_limited", "upload.rejected",
-  "submission.moved_to_dm", "proposal.approve", "proposal.reject", "proposal.expired",
+  "submission.moved_to_dm", "safety.concern", "proposal.approve", "proposal.reject", "proposal.expired",
   "discord.hallpass", "discord.setup", "discord.sync", "discord.role_reverted",
   "send_failure", "model_failure", "dlq.retry", "guardian.seen", "guardian.messages", "auth.sign_in", "delivery.accepted", "delivery.uncertain", "reminder.decided", "reminder.suppressed", "model.fallback",
   "tracker.history", "tracker.location_ignored", "tracker.location_opt_in", "demo.reset",

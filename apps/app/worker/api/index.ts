@@ -115,7 +115,9 @@ const password = z.string().min(8).max(200);
 
 api.post("/auth/sign-in/email", async (c, next) => {
   await limit(c, "signin");
-  const email = await c.req.raw.clone().json<{ email?: unknown }>().then((b) => typeof b?.email === "string" ? b.email.trim().toLowerCase() : "", () => "");
+  // Read once through Hono (which keeps the text) and never clone the request: Better Auth clones it too, and a clone of
+  // a request that was already cloned and read could come back "unusable", failing the sign-in with a 500.
+  const email = await c.req.text().then((t) => { const b = JSON.parse(t) as { email?: unknown }; return typeof b?.email === "string" ? b.email.trim().toLowerCase() : ""; }, () => "").catch(() => "");
   await next();
   // Activity: a sign-in, or a wrong password, lands in the account's own school. An unknown address is never
   // recorded against any school; the address itself is never stored.
@@ -126,7 +128,11 @@ api.post("/auth/sign-in/email", async (c, next) => {
     .bind(crypto.randomUUID(), u.schoolId, c.get("correlationId"), u.id, u.id, c.res.status === 200 ? "ok" : "denied", JSON.stringify(c.res.status === 200 ? { channel: "web" } : { reason: "wrong_password" }), Date.now()).run()
     .catch((e) => console.error(JSON.stringify({ action: "auth.sign_in", outcome: "audit_failed", error: String(e).slice(0, 120) })));
 });
-api.on(["GET", "POST"], "/auth/*", (c) => makeAuth(c.env).handler(c.req.raw));
+// A POST's body was read above for the sign-in audit, so Better Auth gets the same bytes in a fresh request.
+api.on(["GET", "POST"], "/auth/*", async (c) => {
+  const text = c.req.method === "POST" ? await c.req.text() : "";
+  return makeAuth(c.env).handler(c.req.method === "POST" ? new Request(c.req.raw.url, { method: "POST", headers: c.req.raw.headers, body: text || undefined }) : c.req.raw);
+});
 
 // Signs the new account in and forwards Better Auth's cookie.
 async function signIn(c: C, e: string, p: string, payload: unknown) {

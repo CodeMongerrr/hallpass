@@ -2,14 +2,16 @@
 // attempt on the web hand-in page (UI's /student/submit/:workId?attempt=N). A file that doesn't say which work it is
 // gets a choice from the student's own open work; the tap hands in the original message, once.
 import { sha256Hex } from "@hallpass/channels";
+import { AppError } from "@hallpass/core";
+import { flagUnsafe } from "../api/intents";
 import type { IntentCtx } from "./deps";
 
 export type HandInRepo = {
   me(): Promise<{ school: { timezone: string } }>;
-  myOpenWork(): Promise<{ id: string; title: string; dueAt: Date }[]>;
+  myOpenWork(): Promise<Work[]>;
   submit(id: string, r: { text?: string; fileKey?: string; mime?: string }): Promise<{ attempt: number }>;
 };
-type Work = { id: string; title: string; dueAt: Date };
+type Work = { id: string; assignmentId: string; title: string; dueAt: Date };
 type Sub = { text?: string; fileKey?: string; mime?: string };
 
 const when = (d: Date | number, tz: string) =>
@@ -40,7 +42,15 @@ export async function handIn(ctx: IntentCtx, r: HandInRepo, w: Work, sub: Sub) {
     ? await ctx.env.DB.prepare(`SELECT attempt, created_at AS at FROM submissions WHERE work_item_id = ? AND school_id = ? AND file_key = ?`)
         .bind(w.id, ctx.actor.schoolId, sub.fileKey).first<{ attempt: number; at: number }>()
     : null;
-  const attempt = prev?.attempt ?? (await r.submit(w.id, sub)).attempt;
+  let attempt = prev?.attempt;
+  if (!attempt) {
+    try { attempt = (await r.submit(w.id, sub)).attempt; }
+    catch (err) {
+      // A second tap on a used picker, or work that has closed since: say so, never leave the message dead.
+      if (!(err instanceof AppError) || err.retryable) throw err;
+      return ctx.reply(`I couldn't hand that in for "${w.title}": it may already be handed in. Send /mywork to check.`, { dm: true });
+    }
+  }
   await ctx.reply([
     `Got it: "${w.title}" submitted (attempt ${attempt})${sub.mime ? ` with your ${kindOf(sub.mime)}` : ""}.`,
     `Received ${when(prev?.at ?? Date.now(), tz)}. Status: awaiting feedback. Due ${when(w.dueAt, tz)}.`,
@@ -51,14 +61,15 @@ export async function handIn(ctx: IntentCtx, r: HandInRepo, w: Work, sub: Sub) {
 // The short work reference plus the original message id fit Telegram's 64-byte button limit.
 const workRef = async (id: string) => (await sha256Hex(new TextEncoder().encode(id))).slice(0, 16);
 
-export async function askWhich(ctx: IntentCtx, open: Work[]) {
+// id "hand" hands the original message in; "hask" sends it to the teacher as a question.
+export async function askWhich(ctx: IntentCtx, open: Work[], { id = "hand", question = "Which work is this for?" } = {}) {
   if (!open.length) return ctx.reply("You have no open work to hand this in for. If it's for something new, ask your teacher.", { dm: true });
   const tz = (await ctx.env.DB.prepare(`SELECT timezone FROM schools WHERE id = ?`).bind(ctx.actor.schoolId).first<{ timezone: string }>())?.timezone ?? "UTC";
-  const buttons = await Promise.all(open.slice(0, 8).map(async (w) => [{ id: `p:hand:${await workRef(w.id)}:${ctx.envelope.id}`, label: `${w.title} · due ${when(w.dueAt, tz)}`.slice(0, 60) }]));
-  return ctx.reply("Which work is this for?", { dm: true, buttons });
+  const buttons = await Promise.all(open.slice(0, 8).map(async (w) => [{ id: `p:${id}:${await workRef(w.id)}:${ctx.envelope.id}`, label: `${w.title} · due ${when(w.dueAt, tz)}`.slice(0, 60) }]));
+  return ctx.reply(question, { dm: true, buttons });
 }
 
-export async function onHandInButton(ctx: IntentCtx, r: HandInRepo, choice: string) {
+export async function onHandInButton(ctx: IntentCtx, r: HandInRepo, choice: string, ask?: (w: Work, text: string | undefined) => Promise<unknown>) {
   const m = /^([0-9a-f]{16}|\d{1,2}):([\w-]{1,40})$/.exec(choice);
   if (!m) return ctx.reply("That choice is out of date. Send your work again.", { dm: true });
   // The original message must belong to this student on the same channel.
@@ -79,6 +90,7 @@ export async function onHandInButton(ctx: IntentCtx, r: HandInRepo, choice: stri
   }
   if (!w) return ctx.reply("Your work list changed. Send your work again.", { dm: true });
   const stripped = e.text?.replace(/^\/\w+(@\w+)?\s*/, "").trim() || undefined;
+  if (ask) return ask(w, stripped);
   if (!stripped && !e.media) return promptForSubmission(ctx, w);
   return handIn(ctx, r, w, { text: stripped, fileKey: e.media?.key, mime: e.media?.mime });
 }
@@ -93,12 +105,13 @@ export async function maybePendingHandIn(ctx: IntentCtx, r: HandInRepo): Promise
   if (!content && !e.media) return false;
 
   let workId: string | null = null;
+  let quoted = false;
   if (e.replyToMessageId) {
     const rep = await ctx.env.DB.prepare(
       `SELECT idem_key AS k FROM outbox WHERE channel = ? AND chat_id = ? AND provider_message_id = ? AND idem_key LIKE 'handfor:%' LIMIT 1`,
     ).bind(e.channel, e.chat.id, e.replyToMessageId).first<{ k: string }>();
     const hit = rep && /^handfor:([^:]+):/.exec(rep.k);
-    if (hit) workId = hit[1]!;
+    if (hit) { workId = hit[1]!; quoted = true; }
   }
   if (!workId) {
     const recent = await ctx.env.DB.prepare(
@@ -111,6 +124,13 @@ export async function maybePendingHandIn(ctx: IntentCtx, r: HandInRepo): Promise
   if (!workId) return false;
   const w = (await r.myOpenWork()).find((x) => x.id === workId);
   if (!w) return false;
+  await flagUnsafe(ctx);
+  // A question typed after the prompt is not quietly recorded as the answer. Replying to the prompt still submits.
+  if (!quoted && !e.media && content?.endsWith("?")) {
+    const ref = await workRef(w.id);
+    await ctx.reply(`Is that your answer for "${w.title}", or a question?`, { dm: true, buttons: [[{ id: `p:hand:${ref}:${e.id}`, label: "Submit as answer" }, { id: `p:hask:${ref}:${e.id}`, label: "Ask my teacher" }]] });
+    return true;
+  }
   await handIn(ctx, r, w, { text: content, fileKey: e.media?.key, mime: e.media?.mime });
   return true;
 }
