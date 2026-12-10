@@ -102,7 +102,11 @@ export class WhatsApp {
         if (pm) return { envelope: { ...base, kind: "button", button: { proposalId: pm[1]!, choice: pm[2]! } } };
         return r?.title ? { envelope: { ...base, kind: "text", text: String(r.title) } } : null; // a menu choice reads as text
       }
-      case "button": return m.button?.text ? { envelope: { ...base, kind: "text", text: String(m.button.text) } } : null; // template quick reply
+      case "button": {
+        const pm = /^p:([^:]+):(.+)$/.exec(String(m.button?.payload ?? ""));
+        if (pm) return { envelope: { ...base, kind: "button", button: { proposalId: pm[1]!, choice: pm[2]! } } };
+        return m.button?.text ? { envelope: { ...base, kind: "text", text: String(m.button.text) } } : null; // template quick reply
+      }
       default: return null; // stickers, reactions, contacts, unsupported
     }
   }

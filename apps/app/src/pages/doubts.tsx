@@ -124,20 +124,20 @@ function Thread({ doubt, onOpen }: { doubt: Doubt; onOpen?: (id: string) => void
           <Field label={staff ? "Reply" : stillStuck ? "What's still unclear?" : "Add to your doubt"}><Textarea rows={3} required value={body} onChange={(e) => setBody(e.target.value)} /></Field>
           {staff && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-ink" checked={internal} onChange={(e) => setInternal(e.target.checked)} />Note for staff only (the student won't see it)</label>}
           {reply.error && <ProblemNotice compact problem={reply.error} />}
-          <Button disabled={!body.trim() || reply.pending}>{reply.pending ? "Sending…" : internal ? "Save note" : "Send"}</Button>
+          <Button loading={reply.pending} disabled={!body.trim()}>{reply.pending ? "Sending…" : internal ? "Save note" : "Send"}</Button>
           {reply.error && <p className="text-sm text-ink-2">Your message is kept here. Send it again when you're back online.</p>}
         </form>
       )}
       <div className="flex flex-wrap gap-2 border-t-2 border-rule pt-4">
-        {staff && doubt.state === "open" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "acknowledge")}>Mark as seen</Button>}
+        {staff && doubt.state === "open" && <Button tone="ghost" loading={move.pending && move.pendingArgs?.[1] === "acknowledge"} disabled={move.pending} onClick={() => void move.run(doubt.id, "acknowledge")}>{move.pending && move.pendingArgs?.[1] === "acknowledge" ? "Saving…" : "Mark as seen"}</Button>}
         {staff && doubt.state !== "resolved" && (
           <span className="flex flex-wrap items-end gap-2">
             <Field label="Lesson on"><Input type="date" value={when} min={new Date().toLocaleDateString("en-CA")} onChange={(e) => setWhen(e.target.value)} /></Field>
-            <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "schedule", when)}>Plan for next lesson</Button>
+            <Button tone="ghost" loading={move.pending && move.pendingArgs?.[1] === "schedule"} disabled={move.pending} onClick={() => void move.run(doubt.id, "schedule", when)}>{move.pending && move.pendingArgs?.[1] === "schedule" ? "Scheduling…" : "Plan for next lesson"}</Button>
           </span>
         )}
-        {doubt.state !== "resolved" && <Button tone="go" disabled={move.pending} onClick={() => void move.run(doubt.id, "resolve")}>{staff ? "Resolve" : "My doubt is cleared"}</Button>}
-        {doubt.state === "resolved" && <Button tone="ghost" disabled={move.pending} onClick={() => void move.run(doubt.id, "reopen")}>Reopen</Button>}
+        {doubt.state !== "resolved" && <Button tone="go" loading={move.pending && move.pendingArgs?.[1] === "resolve"} disabled={move.pending} onClick={() => void move.run(doubt.id, "resolve")}>{move.pending && move.pendingArgs?.[1] === "resolve" ? "Resolving…" : staff ? "Resolve" : "My doubt is cleared"}</Button>}
+        {doubt.state === "resolved" && <Button tone="ghost" loading={move.pending && move.pendingArgs?.[1] === "reopen"} disabled={move.pending} onClick={() => void move.run(doubt.id, "reopen")}>{move.pending && move.pendingArgs?.[1] === "reopen" ? "Reopening…" : "Reopen"}</Button>}
       </div>
       {move.error && <ProblemNotice compact problem={move.error} />}
     </div>
@@ -249,7 +249,7 @@ export function StudentDoubtsPage() {
         <VoiceQuestion onText={(text) => { setBody(body.trim() ? `${body.trim()} ${text}` : text); setSent(""); }} />
         {m.error && <ProblemNotice compact problem={m.error} />}
         <div className="flex flex-wrap items-center gap-3">
-          <Button tone="bus" disabled={!body.trim() || m.pending}>{m.pending ? "Sending…" : "Send to my teacher"}</Button>
+          <Button tone="bus" loading={m.pending} disabled={!body.trim()}>{m.pending ? "Sending…" : "Send to my teacher"}</Button>
           <p role="status" className="text-sm font-semibold text-go">{sent}</p>
         </div>
       </form>
@@ -368,7 +368,7 @@ function AnswerTogether({ doubts, about, onDone }: { doubts: Doubt[]; about: (d:
           <p className="text-sm text-ink-2">This goes to {doubts.length} students, each in their own conversation. They don't see who else asked or what anyone else wrote.</p>
           {m.error && <ProblemNotice compact problem={m.error} />}
           <div className="flex gap-2">
-            <Button tone="bus" disabled={m.pending} onClick={async () => { if (await m.run(doubts.map((d) => d.id), title.trim(), body.trim(), shared)) onDone(); }}>{m.pending ? "Sending…" : `Send to ${doubts.length} students`}</Button>
+            <Button tone="bus" loading={m.pending} onClick={async () => { if (await m.run(doubts.map((d) => d.id), title.trim(), body.trim(), shared)) onDone(); }}>{m.pending ? "Sending…" : `Send to ${doubts.length} students`}</Button>
             <Button tone="ghost" disabled={m.pending} onClick={() => setPreview(false)}>Edit</Button>
           </div>
         </>

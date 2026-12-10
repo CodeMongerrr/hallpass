@@ -4,7 +4,7 @@
 // for anything published in the last 6 hours and not yet announced, so a failed first try is picked up.
 // Every message has a fixed idem key, so running it twice sends nothing twice.
 import { enqueue } from "./outbox";
-import { actsAs } from "./persona";
+import { actsAs, dest, personal } from "./persona";
 import { policyFor, quietUntil } from "../jobs/reminders";
 
 const WINDOW_MS = 6 * 3_600_000;
@@ -37,13 +37,13 @@ export async function announceAssignment(env: Env, schoolId: string, assignmentI
   // Private messages wait out the school's quiet hours; the class post does not wake anyone.
   const pol = await policyFor(env, schoolId);
   const quiet = quietUntil(now, a.timezone, pol.quietStart, pol.quietEnd);
-  const students = (await env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel_user_id AS chatId FROM work_items w
+  const students = (await env.DB.prepare(`SELECT w.student_id AS studentId, ci.channel, ci.channel_user_id AS cid FROM work_items w
     JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
-    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.channel = 'telegram' AND ci.school_id = s.school_id
-    WHERE w.assignment_id = ? AND w.school_id = ?`).bind(a.id, schoolId).all<{ studentId: string; chatId: string }>()).results;
+    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(env)}
+    WHERE w.assignment_id = ? AND w.school_id = ?`).bind(a.id, schoolId).all<{ studentId: string; channel: string; cid: string }>()).results;
   for (const s of students) {
     await enqueue(env, {
-      idemKey: `assigned:${a.id}:${s.studentId}`, schoolId, correlationId, chatId: s.chatId, notBefore: quiet ?? undefined,
+      idemKey: `assigned:${a.id}:${s.studentId}`, schoolId, correlationId, channel: s.channel, chatId: dest({ channel: s.channel, id: s.cid }).chatId, notBefore: quiet ?? undefined,
       payload: { kind: "text", text: `New work: "${a.title}" (${label}), due ${when}.`, buttons: [[{ id: "p:menu:mywork", label: "My work" }, { id: "p:menu:stuck", label: "I'm stuck" }]] },
     });
     n++;
@@ -63,4 +63,22 @@ export async function announceRecent(env: Env, now = Date.now()): Promise<number
     LIMIT 50`).bind(now - WINDOW_MS).all<{ schoolId: string; id: string }>()).results;
   for (const r of rows) await announceAssignment(env, r.schoolId, r.id, now);
   return rows.length;
+}
+
+// Teacher feedback from the web reaches the student where they are linked, as the page promises. A fixed idem key per
+// feedback row means a retried request sends nothing twice; a student who is not linked just sees it on the web.
+export async function notifyFeedback(env: Env, schoolId: string, f: { id: string; submissionId: string; decision: string; body: string }, correlationId: string): Promise<number> {
+  const row = await env.DB.prepare(`SELECT a.title, ci.channel, ci.channel_user_id AS cid FROM submissions sb
+    JOIN work_items w ON w.id = sb.work_item_id AND w.school_id = sb.school_id
+    JOIN assignments a ON a.id = w.assignment_id AND a.school_id = w.school_id
+    JOIN students s ON s.id = w.student_id AND s.school_id = w.school_id
+    JOIN channel_identities ci ON ${actsAs(env)} = s.user_id AND ci.school_id = s.school_id AND ${personal(env)}
+    WHERE sb.id = ? AND sb.school_id = ?`).bind(f.submissionId, schoolId).first<{ title: string; channel: string; cid: string }>();
+  if (!row) return 0;
+  const head = f.decision === "complete" ? `Your teacher marked "${row.title}" complete.` : f.decision === "revision" ? `Your teacher asked for a revision of "${row.title}".` : `A note from your teacher on "${row.title}".`;
+  await enqueue(env, {
+    idemKey: `feedback:${f.id}`, schoolId, correlationId, channel: row.channel, chatId: dest({ channel: row.channel, id: row.cid }).chatId,
+    payload: { kind: "text", text: `${head}\n\n${f.body.slice(0, 1500)}`, buttons: [[{ id: "p:menu:mywork", label: "My work" }]] },
+  });
+  return 1;
 }

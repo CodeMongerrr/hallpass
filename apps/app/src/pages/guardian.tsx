@@ -126,12 +126,16 @@ export function GuardianHome({ view = "home" }: { view?: "home" | "children" | "
 
 type Kid = State["students"][number];
 
+type WeeklyDigest = { id: string; studentId: string; firstName: string; weekOf: string; text: string; language: string; note: string | null; todo: string[]; createdAt: string; seenAt: string | null };
+
 /** Messages sent about the family's children, each with what happened, what they can do, and a Seen receipt. */
 function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
   const s = useStore();
   const [updates, setUpdates] = useState<GuardianUpdate[] | null>(null);
   const [delivery, setDelivery] = useState<GuardianDelivery | null>(null);
   const [error, setError] = useState<ApiProblem | null>(null);
+  const [digests, setDigests] = useState<WeeklyDigest[]>([]);
+  const [cadence, setCadence] = useState<"weekly" | "web_only">("weekly");
   useEffect(() => {
     if (DEMO) {
       // Demo: the late and stuck work of the children stands in for messages already sent.
@@ -142,8 +146,8 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
       return;
     }
     let live = true;
-    Promise.all([api<GuardianUpdate[]>("/api/guardian/updates"), api<GuardianDelivery>("/api/guardian/delivery")])
-      .then(([u, d]) => { if (live) { setUpdates(u); setDelivery(d); } }, (e) => live && setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load your updates.", 0, "internal")));
+    Promise.all([api<GuardianUpdate[]>("/api/guardian/updates"), api<GuardianDelivery>("/api/guardian/delivery"), api<WeeklyDigest[]>("/api/guardian/digests"), api<{ digest: "weekly" | "web_only" }>("/api/guardian/digest-cadence")])
+      .then(([u, d, dg, c]) => { if (live) { setUpdates(u); setDelivery(d); setDigests(dg); setCadence(c.digest); } }, (e) => live && setError(e instanceof ApiProblem ? e : new ApiProblem("Couldn't load your updates.", 0, "internal")));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.sync.at]);
@@ -151,6 +155,11 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
     const u = DEMO ? { ...updates!.find((x) => x.id === id)!, seenAt: new Date().toISOString() } : await api<GuardianUpdate>(`/api/guardian/updates/${encodeURIComponent(id)}/seen`, { method: "POST" });
     setUpdates((list) => list?.map((x) => (x.id === id ? u : x)) ?? null);
   });
+  const digestSeen = useMutation(async (_k: string, id: string) => {
+    const d = await api<WeeklyDigest>(`/api/guardian/digests/${encodeURIComponent(id)}/seen`, { method: "POST" });
+    setDigests((list) => list.map((x) => (x.id === id ? d : x)));
+  });
+  const setCad = useMutation(async (_k: string, digest: "weekly" | "web_only") => { setCadence((await api<{ digest: "weekly" | "web_only" }>("/api/guardian/digest-cadence", { method: "PUT", body: { digest } })).digest); });
   const toggle = useMutation(async (_k: string, studentId: string, messages: boolean) => {
     const d = DEMO ? { ...delivery!, children: delivery!.children.map((c) => (c.studentId === studentId ? { ...c, messages } : c)) } : await api<GuardianDelivery>("/api/guardian/delivery", { method: "PUT", body: { studentId, messages } });
     setDelivery(d);
@@ -161,6 +170,31 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.4fr_1fr]">
       <section aria-labelledby="msgs">
+        {digests.length > 0 && (
+          <div className="mb-8">
+            <h2 className="mb-3 text-2xl font-black">This week</h2>
+            <ul className="space-y-3">
+              {digests.map((d) => (
+                <li key={d.id}>
+                  <Card className={cx("p-5", !d.seenAt && "border-pen")} as="article">
+                    <p className="font-mono text-xs uppercase tracking-wider text-ink-2">{d.firstName} · week of {new Date(d.weekOf).toLocaleDateString([], { day: "numeric", month: "short" })}</p>
+                    <h3 className="mt-1 font-extrabold">What happened</h3>
+                    <p className="whitespace-pre-line" lang={d.language}>{d.text}</p>
+                    <h3 className="mt-2 font-extrabold">What you can do</h3>
+                    <ul className="list-disc pl-5">{d.todo.map((t) => <li key={t}>{t}</li>)}</ul>
+                    {d.note?.startsWith("language_unavailable:") && <p className="mt-2 text-sm text-ink-2">This is in English because your language isn't available for updates yet.</p>}
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      {d.seenAt ? <p role="status" className="text-sm font-semibold text-go">Seen {time(d.seenAt)}</p>
+                        : <Button tone="ghost" disabled={digestSeen.pending} onClick={() => void digestSeen.run(d.id)}>Mark as seen</Button>}
+                      <p className="text-xs text-ink-2">Seen tells the school you read it. It doesn't close anything for {d.firstName}.</p>
+                    </div>
+                  </Card>
+                </li>
+              ))}
+            </ul>
+            {digestSeen.error && <div className="mt-3"><ProblemNotice compact problem={digestSeen.error} /></div>}
+          </div>
+        )}
         <h2 id="msgs" className="mb-3 text-2xl font-black">Messages about your children</h2>
         {updates.length === 0 ? <Empty title="Nothing needs you right now">When a teacher needs your help with a child's work, the message shows here too.</Empty> : (
           <ul className="space-y-3">
@@ -174,7 +208,7 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
                   <p>{u.kind === "stuck" ? `Ask ${u.firstName} what they're stuck on. The teacher has seen it too.` : `Ask ${u.firstName} about it, or message the class teacher if something is in the way.`}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-3">
                     {u.seenAt ? <p role="status" className="text-sm font-semibold text-go">Seen {time(u.seenAt)}</p>
-                      : <Button tone="ghost" disabled={seen.pending} onClick={() => void seen.run(u.id)}>Mark as seen</Button>}
+                      : <Button tone="ghost" loading={seen.pending && seen.pendingArgs?.[0] === u.id} disabled={seen.pending} onClick={() => void seen.run(u.id)}>{seen.pending && seen.pendingArgs?.[0] === u.id ? "Marking…" : "Mark as seen"}</Button>}
                     <p className="text-xs text-ink-2">Seen tells the school you read it. It doesn't close anything for {u.firstName}.</p>
                   </div>
                 </Card>
@@ -186,18 +220,35 @@ function FamilyUpdates({ kids, lang }: { kids: Kid[]; lang: Lang }) {
       </section>
       <section aria-labelledby="how" className="h-fit rounded-lg border-2 border-ink bg-white p-5 shadow-slip">
         <h2 id="how" className="text-xl font-black">How you get updates</h2>
-        <p className="mt-2 text-sm"><strong>Telegram:</strong> {delivery.telegramLinked ? "linked." : "not linked yet. Send the code from the school to @hallpass_aibot to get messages there. Until then they're only here."}</p>
-        <p className="mt-1 text-sm"><strong>Language:</strong> {LANGS.find(([k]) => k === delivery.locale)?.[1] ?? delivery.locale}. Change it with Translate above.</p>
+        <p className="mt-2 text-sm"><strong>Telegram:</strong> {delivery.telegramLinked ? (delivery.preferredChannel === "telegram" ? "linked (messages go here)." : "linked.") : "not linked yet."}</p>
+        <p className="mt-1 text-sm"><strong>WhatsApp:</strong> {delivery.whatsappLinked ? (delivery.preferredChannel === "whatsapp" ? "linked (messages go here)." : "linked.") : "not linked yet. Send JOIN with your school invite code to the school's WhatsApp number."}</p>
+        {delivery.discordLinked && <p className="mt-1 text-sm"><strong>Discord:</strong> {delivery.preferredChannel === "discord" ? "linked (messages go here)." : "linked."}</p>}
+        {!delivery.telegramLinked && !delivery.whatsappLinked && !delivery.discordLinked && <p className="mt-1 text-xs text-ink-2">Open your invite link in Telegram or WhatsApp to get reminders and weekly updates there. Until then they stay here.</p>}
+        {(delivery.telegramLinked || delivery.whatsappLinked || delivery.discordLinked) && <p className="mt-1 text-xs text-ink-2">Send <code>/channels</code> in chat to choose which app gets your messages.</p>}
+        <p className="mt-2 text-sm"><strong>Language:</strong> {LANGS.find(([k]) => k === delivery.locale)?.[1] ?? delivery.locale}. Change it with Translate above.</p>
         <fieldset className="mt-4">
           <legend className="font-semibold">Chat messages about</legend>
           {delivery.children.map((c) => (
             <label key={c.studentId} className="flex min-h-11 items-center gap-3">
-              <input type="checkbox" className="size-5 accent-ink" checked={c.messages} disabled={toggle.pending} onChange={(e) => void toggle.run(c.studentId, e.target.checked)} />
-              <span>{c.firstName}{!c.messages && <span className="text-sm text-ink-2"> · paused. You still see {c.firstName}'s page here.</span>}</span>
+              <input type="checkbox" className="size-5 accent-ink" checked={c.messages} disabled={toggle.pending} aria-busy={(toggle.pending && toggle.pendingArgs?.[0] === c.studentId) || undefined} onChange={(e) => void toggle.run(c.studentId, e.target.checked)} />
+              <span>{c.firstName}{toggle.pending && toggle.pendingArgs?.[0] === c.studentId ? <span className="text-sm text-ink-2"> · saving…</span> : !c.messages && <span className="text-sm text-ink-2"> · paused. You still see {c.firstName}'s page here.</span>}</span>
             </label>
           ))}
         </fieldset>
         {toggle.error && <ProblemNotice compact problem={toggle.error} />}
+        {!DEMO && (
+          <fieldset className="mt-4">
+            <legend className="font-semibold">Weekly digest</legend>
+            {([["weekly", "A weekly copy in chat, and on this page"], ["web_only", "On this page only"]] as const).map(([v, label]) => (
+              <label key={v} className="flex min-h-11 items-center gap-3">
+                <input type="radio" name="cadence" className="size-5 accent-ink" checked={cadence === v} disabled={setCad.pending} onChange={() => void setCad.run(v)} />
+                <span>{label}</span>
+              </label>
+            ))}
+            {setCad.error && <ProblemNotice compact problem={setCad.error} />}
+            <p className="mt-1 text-xs text-ink-2">Sunday evening. Ask for one any time with /digest in chat.</p>
+          </fieldset>
+        )}
         <p className="mt-3 text-xs text-ink-2">Pausing works at once, including for messages already waiting to go.</p>
       </section>
     </div>

@@ -26,12 +26,18 @@ export async function toApiProblem(res: Response): Promise<ApiProblem> {
     try {
       const b = (await res.json()) as { title?: string; code?: string; correlationId?: string; error?: string; reason?: string };
       // Server titles are sometimes codes ("not_your_class", "turnstile"): only show ones written as a sentence.
-      const readable = b.title && /[A-Z]/.test(b.title[0]!) && b.title.includes(" ") ? b.title : friendly(res.status);
+      const known = [b.title, b.reason, b.code, b.error].map((x) => x && BY_CODE[x]).find(Boolean);
+      const readable = known ?? (b.title && /[A-Z]/.test(b.title[0]!) && b.title.includes(" ") ? b.title : friendly(res.status));
       return new ApiProblem(readable, res.status, b.code ?? b.error ?? "internal", b.correlationId ?? cid);
     } catch { /* fall through to the generic message */ }
   }
   return new ApiProblem(friendly(res.status), res.status, "internal", cid);
 }
+
+// Server codes that need their own sentence, because the status alone reads wrong (a 409 here is not a race).
+const BY_CODE: Record<string, string> = {
+  email_taken: "That email already has a Hallpass account. Sign in, or use another email.",
+};
 
 const friendly = (status: number) =>
   status === 401 ? "Your session ended. Sign in again." :
@@ -39,6 +45,7 @@ const friendly = (status: number) =>
   status === 403 ? "You don't have access to this." :
   status === 404 ? "We couldn't find that." :
   status === 409 ? "Someone changed this at the same time. Reload and try again." :
+  status === 422 ? "This submission is out of date. Try again." :
   status === 429 ? "Too many requests. Wait a moment and try again." :
   "Something went wrong on our side.";
 
@@ -115,6 +122,8 @@ export function useMutation<A extends unknown[]>(send: (idemKey: string, ...args
       last.current = null;
       return true;
     } catch (e) {
+      // A 400 or 422 response means the server refused the payload itself; drop the key so editing and retrying gets a fresh one.
+      if (e instanceof ApiProblem && (e.status === 400 || e.status === 422)) last.current = null;
       setError(e instanceof ApiProblem ? e : new ApiProblem("Something went wrong.", 0, "internal"));
       return false;
     } finally { busy.current = false; setPendingArgs(null); }

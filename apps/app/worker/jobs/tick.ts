@@ -6,10 +6,12 @@ import { syncAllGuilds } from "../channels/discord-guild";
 import { gatewayOn } from "../channels/discord-gateway";
 import { announceRecent } from "../channels/announce";
 import { doubtReplies } from "./doubt-replies";
+import { familyDigests } from "./family-digest";
 import { insightBatch } from "./insights";
 import { lessonPrompts } from "./lesson-prompt";
 import { reconcile } from "./reconcile";
-import { expireCheckins, morningBriefing, reminderSweep } from "./reminders";
+import { briefings } from "./briefing";
+import { expireCheckins, reminderSweep } from "./reminders";
 
 export const MINUTE = 60_000;
 export const QUARTER = 15 * MINUTE;
@@ -20,11 +22,12 @@ export async function runTick(env: Env, now: number, quarter: boolean): Promise<
   const jobs: [string, () => Promise<unknown>][] = [["reconcile", () => reconcile(env, now)], ["doubt_replies", () => doubtReplies(env, now)], ["announce", () => announceRecent(env, now)], ["lesson_prompt", () => lessonPrompts(env, now)]];
   if (quarter) jobs.push(
     ["reminders", () => reminderSweep(env, now)],
-    ["briefing", () => morningBriefing(env, now)],
+    ["briefing", () => briefings(env, now)],
     ["checkins", () => expireCheckins(env, now)],
     ["discord_roles", () => syncAllGuilds(env)],
     ["idempotency_purge", () => purgeIdempotency(makeDb(env.DB), new Date(now))],
     ["insights", () => insightBatch(env, now)],
+    ["family_digests", () => familyDigests(env, now)],
     ...(gatewayOn(env) ? [["discord_gateway", () => env.DISCORD_GW.get(env.DISCORD_GW.idFromName("main")).ensure()] as [string, () => Promise<unknown>]] : []),
   );
   const results = await Promise.allSettled(jobs.map(([, run]) => run()));

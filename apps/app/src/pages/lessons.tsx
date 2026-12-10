@@ -79,7 +79,7 @@ function LessonRow({ lesson }: { lesson: Lesson }) {
               {due.length > 0 && status !== "not_held" && <p className="text-sm text-ink-2">Questions you don't tick stay open in your inbox.</p>}
               {due.length > 0 && status === "not_held" && <p className="text-sm text-ink-2">{due.length === 1 ? "The question planned for this lesson stays" : `All ${due.length} questions planned for this lesson stay`} open in your inbox for the next one.</p>}
               {m.error && <ProblemNotice compact problem={m.error} />}
-              <Button tone="bus" disabled={m.pending || (status !== "completed" && !topic.trim())} onClick={() => void save()}>{m.pending ? "Saving…" : "Save"}</Button>
+              <Button tone="bus" loading={m.pending} disabled={status !== "completed" && !topic.trim()} onClick={() => void save()}>{m.pending ? "Saving…" : "Save"}</Button>
             </div>
           )}
         </>

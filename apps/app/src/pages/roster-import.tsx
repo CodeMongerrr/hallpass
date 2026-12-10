@@ -30,7 +30,7 @@ export function AddClass() {
       }}>
         <Field label="Grade"><Input value={grade} onChange={(event) => setGrade(event.target.value)} placeholder="Grade 7" maxLength={60} required /></Field>
         <Field label="Class name"><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="7-B" maxLength={30} required /></Field>
-        <Button disabled={create.pending}>{create.pending ? "Adding…" : "Create class"}</Button>
+        <Button loading={create.pending}>{create.pending ? "Adding…" : "Create class"}</Button>
         {create.error && <div className="w-full"><ProblemNotice problem={create.error} /></div>}
       </form>}
     </section>
@@ -159,7 +159,7 @@ export function LiveRoster() {
                 <Textarea rows={5} maxLength={180_000} disabled={busy} value={pasted} onChange={(event) => { setPasted(event.target.value); reset(); }} />
               </Field>}
           <div className="flex flex-wrap items-center gap-3">
-            <Button disabled={!classId || busy || (sourceType === "file" ? !file : !pasted.trim())}>{read.pending ? progress : "Read roster"}</Button>
+            <Button loading={read.pending} disabled={!classId || busy || (sourceType === "file" ? !file : !pasted.trim())}>{read.pending ? progress : "Read roster"}</Button>
             <a className="inline-flex items-center text-sm font-semibold underline" download="hallpass-roster.csv"
               href="data:text/csv;charset=utf-8,Student%20name%2CClass%2CGuardian%20name%2CGuardian%20phone%0A">Download CSV template</a>
           </div>
@@ -178,7 +178,7 @@ export function LiveRoster() {
             <div><h2 className="text-lg font-bold">Review matches</h2><p className="text-sm text-ink-2">{waiting ? `${waiting} possible matches need a decision.` : `Ready to import to ${className}.`}</p></div>
             <div className="flex flex-wrap gap-2">
               <Button tone="ghost" disabled={busy} onClick={() => setPreview(undefined)}>Back to rows</Button>
-              <Button disabled={busy || waiting > 0} onClick={() => {
+              <Button loading={save.pending} disabled={busy || waiting > 0} onClick={() => {
                 const ready: RosterCommitReq["rows"] = preview.rows.map(({ name, guardianName, guardianPhone }, i) => ({ name, guardianName, guardianPhone, decision: decisions[i] ?? "skip" }));
                 void save.run(classId, ready);
               }}>{save.pending ? "Importing…" : "Import roster"}</Button>
@@ -250,9 +250,9 @@ export function LiveRoster() {
               <span className="text-sm tabular-nums">{page + 1} / {Math.ceil(rows.length / pageSize)}</span>
               <Button tone="ghost" disabled={(page + 1) * pageSize >= rows.length || busy} onClick={() => setPage(page + 1)}>Next rows</Button>
             </div>}
-            <Button disabled={busy || !distinct || mapping.name < 0 || activeRows.length === 0 || (table.fromImage && !checkedScan)}
+            <Button loading={compare.pending} disabled={busy || !distinct || mapping.name < 0 || activeRows.length === 0 || (table.fromImage && !checkedScan)}
               onClick={() => void compare.run(classId, activeRows.map((row) => row.value), activeRows.map((row) => row.index))}>{compare.pending ? "Checking…" : `Update ${className ?? "one class"}`}</Button>
-            {multiClass && <Button tone="ghost" disabled={busy || !distinct || (table.fromImage && !checkedScan)} onClick={() => void compareAll.run()}>{compareAll.pending ? "Checking…" : "Review multiple classes"}</Button>}
+            {multiClass && <Button tone="ghost" loading={compareAll.pending} disabled={busy || !distinct || (table.fromImage && !checkedScan)} onClick={() => void compareAll.run()}>{compareAll.pending ? "Checking…" : "Review multiple classes"}</Button>}
           </div>
         </section>
       ) : null}
@@ -301,7 +301,7 @@ function MultiReview({ review, onBack }: { review: RosterSchoolReview; onBack: (
           <Button tone="ghost" onClick={onBack}>Back to rows</Button>
           <Button tone="ghost" aria-pressed={filter === "open"} onClick={() => setFilter(filter === "open" ? "all" : "open")}>{filter === "open" ? "Show all rows" : "Show unresolved only"}</Button>
           {unresolved.length > 1 && <a className="inline-flex items-center text-sm font-semibold underline" download="unresolved-rows.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`}>Download unresolved rows</a>}
-          <Button disabled={save.pending || open > 0 || !review.classes.some((c) => !c.issues.length)} onClick={() => void save.run()}>{save.pending ? "Importing…" : open ? `Decide ${open} more` : "Import classes"}</Button>
+          <Button loading={save.pending} disabled={open > 0 || !review.classes.some((c) => !c.issues.length)} onClick={() => void save.run()}>{save.pending ? "Importing…" : open ? `Decide ${open} more` : "Import classes"}</Button>
         </div>
       </div>
       {save.error && <div className="p-4"><ProblemNotice problem={save.error} /></div>}

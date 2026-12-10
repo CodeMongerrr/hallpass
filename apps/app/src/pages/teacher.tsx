@@ -175,8 +175,8 @@ function ProposalReview() {
       <p className="mb-2"><Link to="/teacher/work/briefs" className="inline-flex items-center text-sm underline">← Briefs to review</Link></p>
       <PageHeader kicker={`${p.documentName} · trace ${p.correlationId}`} title="Check what I read">
         {!done && <>
-          <Button tone="ghost" disabled={m.pending} onClick={async () => { if (await m.run(p.id, false)) nav("/teacher/work/briefs"); }}>Discard</Button>
-          <Button tone="go" disabled={open > 0 || m.pending} onClick={() => void m.run(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : m.pending ? "Publishing…" : "Approve and publish"}</Button>
+          <Button tone="ghost" loading={m.pending && m.pendingArgs?.[1] === false} disabled={m.pending} onClick={async () => { if (await m.run(p.id, false)) nav("/teacher/work/briefs"); }}>{m.pending && m.pendingArgs?.[1] === false ? "Discarding…" : "Discard"}</Button>
+          <Button tone="go" loading={m.pending && m.pendingArgs?.[1] === true} disabled={open > 0 || m.pending} onClick={() => void m.run(p.id, true)}>{open ? `Answer ${open} question${open > 1 ? "s" : ""} first` : m.pending && m.pendingArgs?.[1] === true ? "Publishing…" : "Approve and publish"}</Button>
         </>}
       </PageHeader>
       {m.error && <div className="mb-4"><ProblemNotice compact problem={m.error} /></div>}
@@ -310,7 +310,7 @@ function ManualNew({ tabs, prefill }: { tabs: ReactNode; prefill: URLSearchParam
           </Card>
           {m.error && m.error.code !== "audience_changed" && <ProblemNotice compact problem={m.error} />}
           {pv.error && <ProblemNotice compact problem={pv.error} onRetry={() => void pv.refresh()} />}
-          <Button className="w-full" tone="bus" disabled={m.pending || !count || pv.loading}>{m.pending ? "Publishing…" : `Publish to ${count} ${count === 1 ? "student" : "students"}`}</Button>
+          <Button className="w-full" tone="bus" loading={m.pending} disabled={!count || pv.loading}>{m.pending ? "Publishing…" : `Publish to ${plural(count, "student")}`}</Button>
         </div>
       </form>
     </>
@@ -369,8 +369,8 @@ export function TeacherSubmission() {
             <p className="text-sm text-ink-2">{st.name.split(" ")[0]} gets this in a Telegram DM. {st.linked ? "" : "They haven't linked Telegram, so it waits on the web."}</p>
             <Textarea className="mt-3" rows={5} value={body} onChange={(e) => setBody(e.target.value)} aria-label="Feedback" placeholder="What's good, and the one thing to fix" />
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button tone="ghost" disabled={!body.trim() || m.pending} onClick={() => void m.run(latest.id, "revision", body)}>Ask for revision</Button>
-              <Button tone="go" disabled={m.pending} onClick={() => void m.run(latest.id, "complete", body || "Done. Well done.")}>Mark complete</Button>
+              <Button tone="ghost" loading={m.pending && m.pendingArgs?.[1] === "revision"} disabled={!body.trim() || m.pending} onClick={() => void m.run(latest.id, "revision", body)}>{m.pending && m.pendingArgs?.[1] === "revision" ? "Sending…" : "Ask for revision"}</Button>
+              <Button tone="go" loading={m.pending && m.pendingArgs?.[1] === "complete"} disabled={m.pending} onClick={() => void m.run(latest.id, "complete", body || "Done. Well done.")}>{m.pending && m.pendingArgs?.[1] === "complete" ? "Marking complete…" : "Mark complete"}</Button>
             </div>
             {m.error && <div className="mt-3"><ProblemNotice compact problem={m.error} /></div>}
           </Card>
@@ -413,11 +413,10 @@ function BriefingPreview() {
         </div>
         <Card className="h-fit p-5" as="div">
           <h2 className="text-lg font-extrabold">Settings</h2>
-          <div className="mt-3 grid gap-4 sm:grid-cols-2">
-            <Field label="Send at"><Input type="time" defaultValue="07:30" /></Field>
-            <Field label="On"><Select defaultValue="weekdays"><option value="weekdays">School days</option><option value="all">Every day</option></Select></Field>
-          </div>
-          <Button tone="ghost" className="mt-4">Send me a test now</Button>
+          <p className="mt-1 text-sm text-ink-2">It arrives on your main chat account only on days something needs you.</p>
+          {DEMO
+            ? <p className="mt-2 text-sm text-ink-2">Briefing time and on/off controls are available on the live school server.</p>
+            : <LinkButton to="/briefing" tone="bus" className="mt-3">Open Today at school &amp; settings</LinkButton>}
         </Card>
       </div>
     </>
@@ -650,7 +649,7 @@ function ClassGroups({ classId, students }: { classId: string; students: State["
           <StudentChecklist students={students} selected={edit.studentIds} onChange={(studentIds) => setEdit({ ...edit, studentIds })} />
           {m.error && <ProblemNotice compact problem={m.error} />}
           <div className="flex gap-2">
-            <Button tone="bus" disabled={m.pending || !edit.name.trim() || edit.studentIds.length === 0} onClick={async () => { if (await m.run({ ...edit, name: edit.name.trim() })) setEdit(null); }}>{m.pending ? "Saving…" : "Save group"}</Button>
+            <Button tone="bus" loading={m.pending} disabled={!edit.name.trim() || edit.studentIds.length === 0} onClick={async () => { if (await m.run({ ...edit, name: edit.name.trim() })) setEdit(null); }}>{m.pending ? "Saving…" : "Save group"}</Button>
             <Button tone="ghost" onClick={() => setEdit(null)}>Cancel</Button>
           </div>
         </Card>

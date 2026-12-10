@@ -1,5 +1,4 @@
-// Public pages: a minimal home with "Book a demo" (the full landing page is being designed separately,
-// see docs/landing-brief.md), sign in, school registration and invite redemption.
+// Public pages: sign in, school registration and invite redemption. The home page is pages/landing.tsx.
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams, useLocation } from "react-router";
 import { actions } from "../lib/store";
@@ -9,7 +8,8 @@ import { TurnstileClosed, useTurnstile } from "../ui/Turnstile";
 import { demoAccounts } from "../mocks/data";
 import type { Me, Role } from "../mocks/types";
 import { HOME, Logo, PERSONAS, PERSONA_PASSWORD } from "../ui/Shell";
-import { Button, Card, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
+import { Button, Card, CopyButton, Field, Input, ProblemNotice, Select, cx } from "../ui/kit";
+import type { InvitePreview } from "../../worker/api/types";
 
 const BOT = "hallpass_aibot";
 
@@ -32,7 +32,7 @@ const asProblem = (e: unknown, fallback: string) => (e instanceof ApiProblem ? e
 
 const ROLES = [["principal", "Principal"], ["coordinator", "Coordinator"], ["teacher", "Teacher"], ["it", "IT or office"], ["parent", "Parent"], ["other", "Something else"]] as const;
 
-function BookDemo() {
+export function BookDemo() {
   const [done, setDone] = useState(false);
   const ts = useTurnstile();
   const m = useMutation(async (idemKey: string, body: Record<string, string>) => {
@@ -62,30 +62,8 @@ function BookDemo() {
       {ts.widget}
       {!ts.available && <TurnstileClosed />}
       {m.error && <ProblemNotice compact problem={m.error} />}
-      <Button disabled={m.pending || !ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
+      <Button loading={m.pending} disabled={!ts.available || !ts.ready} className="w-full sm:w-auto">{m.pending ? "Sending…" : "Book a demo"}</Button>
     </form>
-  );
-}
-
-export function Landing() {
-  return (
-    <PublicFrame yellow>
-      <main className="mx-auto grid max-w-6xl items-start gap-10 px-4 pt-8 pb-16 sm:px-8 lg:grid-cols-[1fr_1fr] lg:pt-16">
-        <div>
-          <h1 className="text-5xl leading-[0.95] font-black sm:text-6xl">Nobody slips through the hallway.</h1>
-          <p className="mt-6 max-w-xl text-lg">
-            Hallpass is a school operations agent that lives in each class's Telegram group. It turns a forwarded brief into an assignment,
-            tells a teacher exactly what a stuck student is stuck on, and sends parents a short note in their own language. A person approves anything that matters.
-          </p>
-          <p className="mt-6 flex flex-wrap gap-4 text-sm font-semibold">
-            <Link to="/login" className="inline-flex min-h-11 items-center underline">Sign in</Link>
-            <Link to="/join" className="inline-flex min-h-11 items-center underline">I have an invite code</Link>
-            <Link to="/register" className="inline-flex min-h-11 items-center underline">Register a school</Link>
-          </p>
-        </div>
-        <BookDemo />
-      </main>
-    </PublicFrame>
   );
 }
 
@@ -130,18 +108,21 @@ export function Login() {
             <Field label="Email"><Input name="email" type="email" autoComplete="email" required /></Field>
             <Field label="Password"><Input name="password" type="password" autoComplete="current-password" required minLength={DEMO ? 0 : 8} /></Field>
             {m.error && <ProblemNotice compact problem={m.error} />}
-            <Button className="w-full" disabled={m.pending}>{m.pending ? "Signing in…" : "Sign in"}</Button>
+            <Button className="w-full" loading={m.pending}>{m.pending ? "Signing in…" : "Sign in"}</Button>
           </form>
         </Card>
         {quick.length > 0 && (
           <section className="mt-8">
             <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-ink-2">{DEMO ? "Demo school, sample data" : "Dev only: seeded people"}</h2>
             <div className="mt-3 grid grid-cols-2 gap-2">
-              {quick.map(([key, label, who]) => (
-                <button key={key} disabled={m.pending} onClick={() => void m.run(key, DEMO ? "" : PERSONA_PASSWORD)} className="rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft disabled:opacity-50">
-                  <span className="block font-bold">{label}</span><span className="text-sm text-ink-2">{who}</span>
-                </button>
-              ))}
+              {quick.map(([key, label, who]) => {
+                const busy = m.pending && m.pendingArgs?.[0] === key;
+                return (
+                  <button key={key} disabled={m.pending} aria-busy={busy || undefined} onClick={() => void m.run(key, DEMO ? "" : PERSONA_PASSWORD)} className={cx("rounded-md border-2 border-ink bg-white p-3 text-left shadow-slip-sm hover:bg-bus-soft disabled:opacity-50", busy && "animate-pulse")}>
+                    <span className="block font-bold">{busy ? "Signing in…" : label}</span><span className="text-sm text-ink-2">{who}</span>
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
@@ -189,7 +170,7 @@ export function Register() {
               {ts.widget}
               {!ts.available && <TurnstileClosed />}
               {create.error && <ProblemNotice compact problem={create.error} />}
-              <Button className="w-full" disabled={create.pending || !ts.available || !ts.ready}>{create.pending ? "Creating…" : "Create school"}</Button>
+              <Button className="w-full" loading={create.pending} disabled={!ts.available || !ts.ready}>{create.pending ? "Creating…" : "Create school"}</Button>
             </form>
           )}
           {step === 2 && (
@@ -199,7 +180,7 @@ export function Register() {
                 <Field label="Class name"><Input name="name" required defaultValue="7-B" maxLength={30} /></Field>
               </div>
               {addClass.error && <ProblemNotice compact problem={addClass.error} />}
-              <Button className="w-full" disabled={addClass.pending}>{addClass.pending ? "Creating…" : "Create class"}</Button>
+              <Button className="w-full" loading={addClass.pending}>{addClass.pending ? "Creating…" : "Create class"}</Button>
             </form>
           )}
           {step === 3 && (
@@ -211,7 +192,7 @@ export function Register() {
               </ol>
               <div className="flex items-center justify-between gap-2 rounded-md border-2 border-ink bg-bus-soft p-3">
                 <code className="font-mono text-lg font-semibold">/link {joinCode || "(code)"}</code>
-                <Button tone="ghost" className="tight px-3 py-1 text-sm" onClick={() => void navigator.clipboard?.writeText(`/link ${joinCode}`)}>Copy</Button>
+                <CopyButton text={`/link ${joinCode}`} className="px-3 py-1 text-sm" />
               </div>
               <Button className="w-full" disabled={!me} onClick={() => me && enter(me)}>Go to the school pulse</Button>
             </div>
@@ -242,7 +223,7 @@ function RedeemForm({ clean }: { clean: string }) {
               {ts.widget}
               {!ts.available && <TurnstileClosed />}
               {m.error && <ProblemNotice compact problem={m.error} />}
-              <Button className="w-full" disabled={m.pending || !ts.available || !ts.ready}>{m.pending ? "Joining…" : "Join"}</Button>
+              <Button className="w-full" loading={m.pending} disabled={!ts.available || !ts.ready}>{m.pending ? "Joining…" : "Join"}</Button>
             </form>
           </Card>
   );
@@ -252,8 +233,17 @@ export function Join() {
   const [params] = useSearchParams();
   const [code, setCode] = useState(params.get("code") ?? "");
   const [web, setWeb] = useState(false);
+  const [whatsappLink, setWhatsappLink] = useState<string | null>(null);
   const clean = code.trim().toUpperCase();
   const valid = clean.length >= 6 && clean.length <= 16;
+  useEffect(() => {
+    setWhatsappLink(null);
+    if (DEMO || !valid) return;
+    let live = true;
+    api<InvitePreview>(`/api/invites/preview?code=${encodeURIComponent(clean)}`)
+      .then((p) => { if (live && p.valid) setWhatsappLink(p.whatsappLink ?? null); }, () => {});
+    return () => { live = false; };
+  }, [clean, valid]);
   return (
     <PublicFrame>
       <div className="mx-auto max-w-md px-4 py-10">
@@ -264,9 +254,10 @@ export function Join() {
           {code && !valid && <p role="alert" className="mt-2 text-sm text-pen">That code looks too short or too long. Copy it exactly from the message your school sent.</p>}
           <div className="mt-4 grid gap-2">
             <a aria-disabled={!valid} className={cx("inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-ink px-4 py-2 font-semibold text-paper", !valid && "pointer-events-none opacity-50")} href={`https://t.me/${BOT}?start=${encodeURIComponent(clean)}`} target="_blank" rel="noreferrer">Open in Telegram</a>
+            {whatsappLink && <a className="inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-white px-4 py-2 font-semibold text-ink hover:bg-bus-soft" href={whatsappLink} target="_blank" rel="noreferrer">Open in WhatsApp</a>}
             <Button tone="ghost" disabled={!valid} onClick={() => setWeb(true)}>Use the website instead</Button>
           </div>
-          <p className="mt-3 text-sm text-ink-2">Most families use Telegram: reminders and the weekly note come there.</p>
+          <p className="mt-3 text-sm text-ink-2">Most families use Telegram or WhatsApp: reminders and weekly updates come there.</p>
         </Card>
         {web && valid && <RedeemForm clean={clean} />}
       </div>

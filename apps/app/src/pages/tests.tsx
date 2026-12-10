@@ -8,7 +8,7 @@ import { targets, type Audience } from "../lib/audience";
 import { useAudiencePreview, useGroups } from "../lib/groups";
 import { useStore, type State } from "../lib/store";
 import { AudiencePicker } from "../ui/AudiencePicker";
-import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, Select, Tabs, Tag, Textarea, cx } from "../ui/kit";
+import { Button, Card, Empty, Field, Input, LinkButton, PageHeader, ProblemNotice, Select, Tabs, Tag, Textarea, cx, plural } from "../ui/kit";
 import { ACCEPT, zonedIso } from "./briefs";
 import { paperProblems, studentPaper, type PaperQuestion, type PaperQuestionType } from "../../worker/api/paper-rules";
 import type * as T from "../../worker/api/types";
@@ -103,7 +103,7 @@ export function TestsPage() {
                 <Field label="Total marks"><Input type="number" min={1} max={500} value={form.totalMarks} onChange={(e) => setForm({ ...form, totalMarks: Number(e.target.value) })} /></Field>
               </div>
               {create.error && <ProblemNotice compact problem={create.error} />}
-              <Button className="w-full" tone="bus" disabled={create.pending || !form.title.trim() || !form.classId}>{create.pending ? "Creating…" : "Start the test"}</Button>
+              <Button className="w-full" tone="bus" loading={create.pending} disabled={!form.title.trim() || !form.classId}>{create.pending ? "Creating…" : "Start the test"}</Button>
             </form>
           )}
         </Card>
@@ -181,7 +181,7 @@ export function TestEditor() {
           )}
           {saved.state === "draft" && (
             <div className="sticky bottom-20 flex flex-wrap items-center gap-2 rounded-lg border-2 border-ink bg-white p-3 lg:bottom-4">
-              <Button tone="bus" disabled={!dirty || save.pending} onClick={() => void save.run()}>{save.pending ? "Saving…" : dirty ? "Save changes" : "Saved"}</Button>
+              <Button tone="bus" loading={save.pending} disabled={!dirty} onClick={() => void save.run()}>{save.pending ? "Saving…" : dirty ? "Save changes" : "Saved"}</Button>
               {dirty && <Button tone="ghost" type="button" onClick={() => setP(saved)}>Undo changes</Button>}
               {save.error && <ProblemNotice compact problem={save.error} />}
             </div>
@@ -210,7 +210,7 @@ function QuestionCard({ q, n, last, locked, problems, onChange, onMove, onDelete
           <div className="flex flex-wrap gap-1">
             <Button type="button" tone="ghost" disabled={n === 1} aria-label={`Move question ${n} up`} onClick={() => onMove(-1)}>↑</Button>
             <Button type="button" tone="ghost" disabled={last} aria-label={`Move question ${n} down`} onClick={() => onMove(1)}>↓</Button>
-            {onRedraft && <Button type="button" tone="ghost" disabled={redrafting} onClick={onRedraft}>{redrafting ? "Re-drafting…" : "Re-draft"}</Button>}
+            {onRedraft && <Button type="button" tone="ghost" loading={redrafting} onClick={onRedraft}>{redrafting ? "Re-drafting…" : "Re-draft"}</Button>}
             <Button type="button" tone="ghost" aria-label={`Delete question ${n}`} onClick={onDelete}>Delete</Button>
           </div>
         )}
@@ -255,7 +255,7 @@ function DraftPanel({ paper, dirty, onDrafted, onBusy }: { paper: T.TestPaper; d
     <Card className="space-y-4 p-5">
       <h2 className="text-lg font-bold">Draft from your material</h2>
       <Field label="Teaching material" hint="PDF, Word (.docx) or a photo. It's read once; choose the sections below."><Input type="file" accept={ACCEPT} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setDoc(null); }} /></Field>
-      {!doc && <Button type="button" tone="ghost" disabled={!file || read.pending} onClick={() => void read.run()}>{read.pending ? "Reading…" : "Read the file"}</Button>}
+      {!doc && <Button type="button" tone="ghost" loading={read.pending} disabled={!file} onClick={() => void read.run()}>{read.pending ? "Reading…" : "Read the file"}</Button>}
       {read.error && <ProblemNotice compact problem={read.error} />}
       {doc && (
         <fieldset className="space-y-1"><legend className="mb-1 text-sm font-semibold">Sections to draft from (up to 8)</legend>
@@ -270,7 +270,7 @@ function DraftPanel({ paper, dirty, onDrafted, onBusy }: { paper: T.TestPaper; d
           <Field key={t} label={TYPES[t]}><Input type="number" min={0} max={20} value={mix[t]} onChange={(e) => setMix({ ...mix, [t]: Math.max(0, Number(e.target.value)) })} /></Field>
         ))}</div>
       )}
-      {doc && <Button type="button" tone="bus" className="w-full" disabled={dirty || draft.pending || !chosen.length || !total || total > 20} onClick={() => void draft.run()}>
+      {doc && <Button type="button" tone="bus" className="w-full" loading={draft.pending} disabled={dirty || !chosen.length || !total || total > 20} onClick={() => void draft.run()}>
         {dirty ? "Save your changes first" : draft.pending ? "Drafting…" : total > 20 ? "At most 20 at a time" : `Draft ${total} question${total === 1 ? "" : "s"}`}</Button>}
       {draft.error && <ProblemNotice compact problem={draft.error} />}
       {note && <p role="status" className="text-sm">{note}</p>}
@@ -296,8 +296,8 @@ function PublishPanel({ paper, dirty, problems, onPublished }: { paper: T.TestPa
       <AudiencePicker classId={paper.classId} students={s.students} groups={grp.groups} groupsAvailable={grp.available} value={audience} onChange={setAudience} counts={pv.counts} />
       <Field label="Due" hint={`School time (${tz.replace("_", " ")}).`}><Input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} /></Field>
       {pub.error && <ProblemNotice compact problem={pub.error} />}
-      <Button tone="go" className="w-full" disabled={!!blocked || pub.pending || !pv.counts?.recipients} onClick={() => void pub.run()}>
-        {blocked || (pub.pending ? "Publishing…" : `Publish to ${pv.counts?.recipients ?? 0} students`)}</Button>
+      <Button tone="go" className="w-full" loading={pub.pending} disabled={!!blocked || !pv.counts?.recipients} onClick={() => void pub.run()}>
+        {blocked || (pub.pending ? "Publishing…" : `Publish to ${plural(pv.counts?.recipients ?? 0, "student")}`)}</Button>
       <p className="text-xs text-ink-2">Students get the questions, options and marks. Answers, rubrics and sources stay with you. A published paper can't be edited.</p>
     </Card>
   );

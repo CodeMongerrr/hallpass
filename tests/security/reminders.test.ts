@@ -1,6 +1,7 @@
 // Reminder ladder: state-aware, quiet hours, guardian only if opted in, one decision row per rule, never two sends.
 import { beforeEach, describe, expect, it } from "vitest";
-import { decide, decideReminder, quietUntil, reminderSweep, morningBriefing, DEFAULT_LADDER } from "../../apps/app/worker/jobs/reminders";
+import { decide, decideReminder, quietUntil, reminderSweep, DEFAULT_LADDER } from "../../apps/app/worker/jobs/reminders";
+import { briefings as morningBriefing } from "../../apps/app/worker/jobs/briefing";
 import { makeEnv, seed } from "./harness";
 
 const H = 3_600_000;
@@ -45,6 +46,14 @@ describe("quiet hours", () => {
     expect(quietUntil(NOON, "Asia/Kolkata", "09:00", "11:00")).toBe(Date.UTC(2026, 11, 8, 5, 30));
   });
 });
+
+
+// A period today (Tue 8 Dec) for tchA: a teacher with nothing today and nothing pending gets no briefing (#86).
+const period = (sql: (q: string, ...p: unknown[]) => unknown) => {
+  sql(`INSERT INTO buildings (id, school_id, name) VALUES ('bA', 'schA', 'Main')`);
+  sql(`INSERT INTO rooms (id, school_id, building_id, name, x, y, w, h) VALUES ('rA', 'schA', 'bA', '101', 0, 0, 1, 1)`);
+  sql(`INSERT INTO timetable_slots (id, school_id, teacher_id, class_id, room_id, subject, weekday, start, "end") VALUES ('tsA', 'schA', 'tchA', 'clsA', 'rA', 'Maths', 2, '09:00', '09:45')`);
+};
 
 describe("sweep", () => {
   let h: ReturnType<typeof makeEnv>;
@@ -111,6 +120,7 @@ describe("sweep", () => {
   });
 
   it("morning briefing goes once per teacher per day", async () => {
+    period(h.sql);
     await morningBriefing(h.env, NOON, true, "schA");
     await morningBriefing(h.env, NOON, true, "schA");
     expect(h.sql(`SELECT chat_id FROM outbox`)).toEqual([{ chat_id: "502" }]);
@@ -123,6 +133,7 @@ describe("missed cron ticks", () => {
   const IST = (hh: number, mm: number) => Date.UTC(2026, 11, 8, hh - 5, mm - 30);
 
   it("the 07:30 tick was skipped: 07:45 still sends the briefing, once", async () => {
+    period(h2.sql);
     expect((await morningBriefing(h2.env, IST(7, 29), false, "schA")).sent).toBe(0);
     expect((await morningBriefing(h2.env, IST(7, 45), false, "schA")).sent).toBe(1);
     expect((await morningBriefing(h2.env, IST(7, 58), false, "schA")).sent).toBe(0);
@@ -152,6 +163,7 @@ describe("missed cron ticks", () => {
   });
 
   it("a forced briefing from /ops/run after the morning's one sends nothing new", async () => {
+    period(h2.sql);
     await morningBriefing(h2.env, IST(7, 30), false, "schA");
     expect((await morningBriefing(h2.env, IST(10, 0), true, "schA")).sent).toBe(0);
     expect(h2.sql(`SELECT count(*) AS n FROM outbox`)[0].n).toBe(1);
