@@ -11,7 +11,7 @@ import { waLink } from "@hallpass/channels";
 import { schema as t, type DB } from "@hallpass/db";
 import type * as T from "./types";
 import { classKey, coverFacts, coverTemplate, insightEvidenceHash, insightInputFromEvidence, type InsightGroup, type TeachingInput, normalizePhone, parseRoster, type TraceEvent } from "@hallpass/ai";
-import { CHECKIN_TTL_MS, buildingNear, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
+import { CHECKIN_TTL_MS, buildingNear, endOfDay, localParts, parseTimetableCsv, rankCover, weekOf, weekdayOf, whereIs, type Slot } from "./tracker";
 
 
 export type RepoCtx = {
@@ -1886,7 +1886,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const evidence = (f: string) => !!(x.fields as Record<string, { evidence?: unknown } | undefined>)[f]?.evidence;
       if (x.quality?.poorScan && !(evidence("title") && evidence("dueAt"))) return fail("unreadable", new ValidationError("poor_scan"));
       // The parser resolves the deadline to an ISO time in the school's zone; a date it couldn't place stays a question.
-      const fields = "dueAt" in x ? { ...(x.fields as object), dueAt: { ...((x.fields as Record<string, object>).dueAt ?? {}), value: x.dueAt?.iso ?? null } } : x.fields;
+      const fields = "dueAt" in x ? { ...(x.fields as object), dueAt: { ...((x.fields as Record<string, object>).dueAt ?? {}), value: x.dueAt?.iso ? endOfDay(x.dueAt.iso, (await school()).timezone) : null } } : x.fields;
       // text: what the parser read (a photo's transcript, not its description); evidence and quotes point into it
       const parsed = { fields, injection: x.injection, promptVersion: x.promptVersion, model: x.model, ...(x.text ? { text: x.text.slice(0, 20_000) } : {}) };
       const merged = { ...b, parsed, ambiguities: x.ambiguities as BriefRow["ambiguities"] }; // the teacher's values are kept
@@ -1939,8 +1939,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
     // a fixed id, so a repeat or a retry after a crash finishes the same assignment instead of making a second one.
     async approveBrief(id: string, r: T.ApproveBriefReq): Promise<T.ApproveBriefRes> {
       const b = await getBrief(id, "assignment.approve");
-      const rawDue = String(effective(b, "dueAt"));
-      const dueIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDue) ? `${rawDue}T00:00:00Z` : rawDue;
+      const tz = (await school()).timezone;
+      const dueIso = endOfDay(String(effective(b, "dueAt")), tz);
       if (b.state !== "published") {
         if (b.state === "needs_input") throw new ValidationError("answer the open questions before publishing", { questions: briefQuestions(b).filter((q) => !q.answered).map((q) => q.field) });
         if (b.state !== "ready") throw new ConflictError(`brief is ${b.state}`);
@@ -1958,9 +1958,8 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       }
       const p = (await db.query.briefs.findFirst({ where: eq(t.briefs.id, id) }))!;
       const asgId = p.assignmentId!;
-      const pDue = String(effective(p, "dueAt"));
       let a = await self.createAssignment({ classId: p.classId, title: String(effective(p, "title")), subject: (effective(p, "subject") as string | null) ?? undefined,
-        instructions: String(effective(p, "instructions")), dueAt: /^\d{4}-\d{2}-\d{2}$/.test(pDue) ? `${pDue}T00:00:00Z` : pDue, targets: r.targets, audienceHash: r.audienceHash }, asgId);
+        instructions: String(effective(p, "instructions")), dueAt: endOfDay(String(effective(p, "dueAt")), tz), targets: r.targets, audienceHash: r.audienceHash }, asgId);
       if (a.state === "draft") a = await self.transitionAssignment(asgId, "submit");
       if (a.state === "pending_approval") a = await self.transitionAssignment(asgId, "approve");
       return { brief: await briefView(p), assignment: a };

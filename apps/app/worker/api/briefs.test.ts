@@ -141,6 +141,6 @@ describe("briefs", () => {
     const saved = await T7().getBrief(b.id);
     const out = await T7().approveBrief(b.id, { version: saved.version });
     expect(out.brief).toMatchObject({ state: "published", assignmentId: `asg_brief_${b.id}` });
-    expect(out.assignment).toMatchObject({ state: "published", dueAt: "2027-01-30T00:00:00.000Z" });
+    expect(out.assignment).toMatchObject({ state: "published", dueAt: "2027-01-30T18:29:00.000Z" });
   });
 });
