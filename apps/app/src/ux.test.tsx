@@ -8,6 +8,7 @@ import { ApiProblem, DEMO, useMutation } from "./lib/api";
 import { actions } from "./lib/store";
 import { Button, CopyButton } from "./ui/kit";
 import { BriefReview } from "./pages/briefs";
+import { AdminOperations } from "./pages/admin";
 import { AdminChannels } from "./pages/channels";
 import { HealthPanel } from "./pages/ops-health";
 import { AssignmentReminders, ReminderRunPanel } from "./pages/reminders";
@@ -239,6 +240,50 @@ describe("UX, loading feedback, Idempotency-Key rotation, and accessibility (!DE
     expect(name(discardBtn)).toBe("Discarding…");
     expect(findBtn(el, /^Publish/)?.disabled).toBe(true);
     await act(async () => takePending("/api/briefs/br1/reject")!.deferred.resolve(jsonRes({ ...brief, state: "rejected" })));
+  });
+
+  it("publishing a brief reloads the school before opening the assignment", async () => {
+    const field = (suggested: string) => ({ suggested, confidence: 0.9, sourceQuote: null, value: null });
+    const brief = {
+      id: "br2", classId: "c1", state: "ready", questions: [], warnings: [], timezone: "Asia/Kolkata", version: 1, source: "Algebra",
+      fields: { title: field("Algebra"), subject: field("Maths"), dueAt: field("2027-01-30"), instructions: field("Solve.") },
+    };
+    let reloaded = 0, published = false;
+    responder = (url, method) => {
+      if (url === "/api/assignments/preview") return { recipients: 2, chat: 1, webOnly: 1, audienceHash: "h" };
+      if (url === "/api/briefs/br2/approve") { published = true; return { assignment: { id: "asg_1" } }; }
+      if (method !== "GET") return undefined;
+      if (url === "/api/briefs/br2") return brief;
+      if (published && url === "/api/classes") reloaded++;
+      return url.startsWith("/api/collisions") ? { items: [] } : [];
+    };
+    await act(async () => { actions.signIn({ userId: "t1", schoolId: "s1", role: "teacher", name: "Teacher", locale: "en", classIds: ["c1"] }); });
+    await act(async () => { await actions.load(); });
+    let reloadsAtArrival = -1;
+    const Arrived = () => { reloadsAtArrival = reloaded; return null; };
+    const { el, until } = mountNode(
+      <MemoryRouter initialEntries={["/briefs/br2"]}>
+        <Routes><Route path="/briefs/:id" element={<BriefReview />} /><Route path="/teacher/work/:id" element={<Arrived />} /></Routes>
+      </MemoryRouter>
+    );
+    await until("publish button", () => !!findBtn(el, /^Publish/) && !findBtn(el, /^Publish/)!.disabled);
+    await act(async () => { findBtn(el, /^Publish/)!.click(); });
+    await until("assignment page", () => reloadsAtArrival >= 0);
+    expect(reloadsAtArrival).toBeGreaterThan(0);
+  });
+
+  it("failed deliveries show the newest five until Show all, and retry still works", async () => {
+    const items = Array.from({ length: 7 }, (_, i) => ({ kind: "outbox", id: `ob_${i}`, status: "dead", attempts: 8, error: "chat not found", correlationId: `cor_${i}`, at: `2027-01-${20 - i}T08:00:00Z`, workflow: "Reminders", audience: "To a student", retry: { ok: true, note: "Sent again once." } }));
+    responder = (url, method) => (method === "GET" ? (url === "/ops/dead" ? { items } : url.startsWith("/ops/") ? undefined : []) : undefined);
+    const ops = mountNode(<MemoryRouter><AdminOperations /></MemoryRouter>);
+    await ops.until("toggle", () => !!findBtn(ops.el, "Show all 7"));
+    const rows = () => ops.el.querySelectorAll("li code").length;
+    expect(rows()).toBe(5);
+    await act(async () => { findBtn(ops.el, "Show all 7")!.click(); });
+    expect(rows()).toBe(7);
+    await act(async () => { findBtn(ops.el, "Retry outgoing message cor_0")!.click(); });
+    await act(async () => takePending("/ops/dead/outbox/ob_0/retry")!.deferred.resolve(jsonRes({})));
+    expect(rows()).toBe(6);
   });
 
   it("AdminChannels shows Sending… only on clicked channel", async () => {

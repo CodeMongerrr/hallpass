@@ -301,7 +301,7 @@ export function decidingEvent(events: TraceEvent[]) {
 }
 
 // ---------- document sections (pure) ----------
-export const EXTRACTOR_VERSION = "md-v1";
+export const EXTRACTOR_VERSION = "md-v2";
 const SECTION_TARGET = 3000; // characters; long sections are cut at paragraph breaks near this size
 // Markdown -> numbered sections: one per heading (#, ##, ###); text before the first heading is "Introduction".
 // A document with no headings is cut into paragraph runs, so the model still gets small pieces.
@@ -1989,7 +1989,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const d = await getReadableDocument(id);
       const view = (x: typeof t.documentExtracts.$inferSelect, cached: boolean): T.DocumentExtract => ({ documentId: id, sha256: x.sha256, extractorVersion: x.extractorVersion, cached, sections: x.sections });
       const mine = await db.query.documentExtracts.findFirst({ where: and(eq(t.documentExtracts.schoolId, S), eq(t.documentExtracts.documentId, id)) });
-      if (mine) return view(mine, true);
+      if (mine?.extractorVersion === EXTRACTOR_VERSION) return view(mine, true); // an older extractor's text is read again
       if (!ctx.files) throw new Error("R2 binding missing");
       const obj = await ctx.files.get(d.fileKey);
       if (!obj) throw new NotFoundError("file");
@@ -1998,7 +1998,7 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       const markdownKey = `${S}/extracts/${d.sha256}.md`;
       await ctx.files.put(markdownKey, markdown, { httpMetadata: { contentType: "text/markdown" } }); // R2 first, then the row
       const row = { documentId: id, schoolId: S, sha256: d.sha256, markdownKey, sections: parts.map(({ id, heading, text }) => ({ id, heading, chars: text.length })), extractorVersion: EXTRACTOR_VERSION, createdAt: now() };
-      await batch(db, [db.insert(t.documentExtracts).values(row).onConflictDoNothing(), audit("document.extract", "document", id, "ok", { sections: parts.length, chars: markdown.length })]);
+      await batch(db, [db.insert(t.documentExtracts).values(row).onConflictDoUpdate({ target: t.documentExtracts.documentId, set: { markdownKey, sections: row.sections, extractorVersion: EXTRACTOR_VERSION } }), audit("document.extract", "document", id, "ok", { sections: parts.length, chars: markdown.length })]);
       return view(row, false);
     },
     async extractSections(id: string, sectionIds: number[]): Promise<T.ExtractSectionsRes> {

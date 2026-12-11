@@ -50,19 +50,20 @@ export function TeacherAssignment({ tab = "submissions" }: { tab?: "submissions"
 
   const a = mine(s).find((x) => x.id === assignmentId); // only the teacher's own classes
   const items = s.workItems.filter((w) => w.assignmentId === assignmentId);
+  const loading = s.sync.status === "loading"; // a newer reload can still be bringing this assignment in
   const toMark = items.filter((w) => w.state === "submitted").length;
   const cls = s.classes.find((c) => c.id === a?.classId)?.name;
 
   return (
     <>
       <p className="mb-2"><Link to="/teacher/work" className="inline-flex items-center text-sm underline">← Academic work</Link></p>
-      <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : "Not found"} />
+      <PageHeader kicker={a ? `${cls ? `${cls} · ` : ""}${a.subject}` : "Assignment"} title={a ? a.title : loading ? "Loading…" : "Not found"} />
       {a && <p className="mb-4 text-sm text-ink-2">Due {fmtDue(a.dueAt)} · {toMark} to mark · {items.filter((w) => w.state === "completed").length}/{items.length} done</p>}
       {a && tab === "submissions" && <UnderstandingPanel assignmentId={a.id} />}
       {a && <Tabs items={[[`/teacher/work/${a.id}`, "Submissions"], [`/teacher/work/${a.id}/doubts`, "Doubts", s.doubts.filter((d) => d.assignmentId === a.id && d.state === "open").length], [`/teacher/work/${a.id}/reminders`, "Reminders"]]} />}
       {a && tab === "reminders" && <AssignmentReminders assignmentId={a.id} />}
       {a && tab === "doubts" && <DoubtList doubts={s.doubts.filter((d) => d.assignmentId === a.id)} empty="No doubts on this assignment" />}
-      {tab !== "submissions" ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
+      {tab !== "submissions" || (!a && loading) ? null : !a ? <Empty title="Nothing published for this class">Forward a brief to the bot or create one here.</Empty> : (
         <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0 xl:grid xl:grid-cols-6 xl:overflow-visible">
           {COLUMNS.map((col) => {
             const cards = items.filter((w) => w.state === col);

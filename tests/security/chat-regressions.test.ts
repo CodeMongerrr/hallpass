@@ -91,6 +91,15 @@ describe("2. /mywork and /status always answer, with no model call", () => {
     expect(o[1]!.payload.text).toBe("Your classes right now:\n- 7-A: 1 open, 0 stuck, 0 to mark, 0 overdue");
   });
 
+  it("a student typing a button's exact label gets that button; anything longer stays text", async () => {
+    const seen: string[] = [];
+    deps.classify = async (...a) => { seen.push(`${a[1].kind} ${a[1].text}`); return original.classify(...a); };
+    for (const text of [" My Work ", "Main menu", "I’m stuck", "submit", "I'm stuck on angles"]) await deliverTg(msgUpdate({ from: 501, chat: 501, text }));
+    // /mywork and /menu answer directly; /stuck and /submit are read by rule, exactly as the buttons are.
+    expect(seen).toEqual(["command /stuck", "command /submit", "text I'm stuck on angles"]);
+    expect(out()[0]!.payload.text).toContain("Your work (1):");
+  });
+
   it("each role is pointed at its own commands", async () => {
     await deliverTg(msgUpdate({ from: 503, chat: 503, text: "/mywork" }));
     expect(out()[0]!.payload.text).toBe("/mywork is for students. Send /status for your classes.");

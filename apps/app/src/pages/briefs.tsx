@@ -2,7 +2,7 @@
 // choose recipients and publish once. The server keeps the workflow (worker/api briefs); this is its screens.
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useStore, type State } from "../lib/store";
+import { actions, useStore, type State } from "../lib/store";
 import { ApiProblem, api, useMutation } from "../lib/api";
 import { targets, type Audience } from "../lib/audience";
 import { useAudiencePreview, useGroups } from "../lib/groups";
@@ -161,6 +161,7 @@ export function BriefReview() {
   const discard = useMutation(async (key: string) => keep(await briefs.reject(key, id)));
   const approve = useMutation(async (key: string, payload: T.ApproveBriefReq) => {
     const r = await briefs.approve(key, id, payload);
+    await actions.load(); // the assignment page reads the store, which doesn't have the new one yet
     nav(`/teacher/work/${r.assignment.id}`);
   });
   useEffect(() => {

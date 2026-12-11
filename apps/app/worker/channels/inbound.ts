@@ -166,6 +166,12 @@ async function route(env: Env, e: Envelope, meta: Meta, lastTry = false): Promis
     await onMenu(who.role, reply);
     return true;
   }
+  // A student typing a menu button's exact label means that button; anything longer still goes to the classifier.
+  if (e.kind === "text" && e.chat.type === "private" && who?.role === "student") {
+    const said = e.text?.trim().toLowerCase().replace(/’/g, "'");
+    const button = menuButtons("student").find((b) => b.label.toLowerCase() === said);
+    if (button) { e.text = `/${button.id.slice("p:menu:".length)}`; e.kind = "command"; }
+  }
   const [cmd, ...args] = e.kind === "command" ? (e.text ?? "").trim().split(/\s+/) : [];
   if (cmd === "/start" && e.chat.type === "private") { await onStart(env, e, who, args[0], reply); return true; }
   if (cmd === "/menu" && who && (e.chat.type === "private" || ixToken)) { await onMenu(who.role, reply); return true; }

@@ -290,6 +290,14 @@ describe("extraction checks", () => {
     expect(dueCheck("2026-02-31", school)).toBe("bad");
     expect(dueCheck("2026-12-08T09:00:00+05:30", school)).toBe("past");
   });
+  it("keeps only the document's own text from a converted PDF", async () => {
+    const wrap = (pages: string) => `# doc_1.pdf\n## Metadata\n- PDFFormatVersion=1.4\n- Creator=HeadlessChrome\n\n\n## Contents\n${pages}`;
+    const read = (data: string) => toText({ run: async () => ({}), toMarkdown: async () => ({ format: "markdown", data }) }, { name: "doc_1", mime: "application/pdf", bytes: new ArrayBuffer(2) }, { correlationId: "c1" });
+    expect(await read(wrap("### Page 1\nFractions worksheet\n\n"))).toBe("Fractions worksheet");
+    expect(await read(wrap("### Page 1\nOne\n\n### Page 2\nTwo\n"))).toBe("### Page 1\nOne\n\n### Page 2\nTwo");
+    expect(await read("# Notes\n## Metadata\nwritten by the teacher")).toBe("# Notes\n## Metadata\nwritten by the teacher");
+    await expect(read(wrap("### Page 1\n\n### Page 2\n"))).rejects.toThrow(ValidationError);
+  });
   it("asks for another format when a file cannot be read, without retrying", async () => {
     const toMarkdown = vi.fn(async () => ({ format: "error", error: "corrupt" }));
     const rows: RunRow[] = [];

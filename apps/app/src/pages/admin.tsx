@@ -95,11 +95,13 @@ export function plainError(raw: string) {
 }
 
 const deadKey = (d: DeadItem) => `${d.kind}/${d.id}`;
+const FEW = 5; // enough to see what is wrong without pushing the rest of Operations off screen
 
 /** Dead letters from GET /ops/dead. Retry removes the row at once and puts it back if the call fails. */
 function FailedDeliveries() {
   const syncAt = useStore().sync.at;
   const [items, setItems] = useState<DeadItem[] | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [demo, setDemo] = useState(false);
   const [loadError, setLoadError] = useState<ApiProblem | null>(null);
   const [retryError, setRetryError] = useState<ApiProblem | null>(null);
@@ -147,7 +149,7 @@ function FailedDeliveries() {
       {items === null && !loadError && <p className="mt-2 text-ink-2" aria-busy="true">Loading…</p>}
       {items?.length === 0 && <p className="mt-2 text-ink-2">All messages delivered. Nothing is waiting on a retry.</p>}
       <ul className="mt-3 divide-y divide-rule">
-        {items?.map((d) => (
+        {(showAll ? items : items?.slice(0, FEW))?.map((d) => ( // GET /ops/dead is newest first
           <li key={deadKey(d)} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="min-w-0 flex-1">
               <p className="font-semibold">{plainError(d.error)}</p>
@@ -164,6 +166,7 @@ function FailedDeliveries() {
           </li>
         ))}
       </ul>
+      {n > FEW && <Button tone="ghost" className="mt-2" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "Show fewer" : `Show all ${n}`}</Button>}
     </Card>
   );
 }

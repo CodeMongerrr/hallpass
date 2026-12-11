@@ -40,9 +40,12 @@ describe("documents and extracts", () => {
     let calls = 0;
     const convert = async () => { calls++; return MD; };
     const first = await as(db, actors.teacher, { files: env.files }).extractDocument(docId, convert);
-    expect(first).toMatchObject({ cached: false, extractorVersion: "md-v1", sections: [{ id: 0, heading: "Introduction" }, { id: 1, heading: "Section A" }, { id: 2, heading: "Section B" }] });
+    expect(first).toMatchObject({ cached: false, extractorVersion: "md-v2", sections: [{ id: 0, heading: "Introduction" }, { id: 1, heading: "Section A" }, { id: 2, heading: "Section B" }] });
     expect((await as(db, actors.admin, { files: env.files }).extractDocument(docId, convert)).cached).toBe(true);
     expect(calls).toBe(1);
+    await db.update(t.documentExtracts).set({ extractorVersion: "md-v1" }).where(eq(t.documentExtracts.documentId, docId));
+    expect((await as(db, actors.teacher, { files: env.files }).extractDocument(docId, convert)).cached).toBe(false);
+    expect(calls).toBe(2);
     const some = await as(db, actors.teacher, { files: env.files }).extractSections(docId, [2]);
     expect(some.sections).toEqual([{ id: 2, heading: "Section B", text: "Q2. Explain equivalent fractions." }]);
     expect((await db.select().from(t.documentExtracts).where(eq(t.documentExtracts.documentId, docId)))).toHaveLength(1);
