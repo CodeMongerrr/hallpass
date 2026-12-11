@@ -16,6 +16,13 @@ export function localParts(at: Date, tz: string) {
   return { date: `${p.year}-${p.month}-${p.day}`, weekday, hhmm: `${p.hour}:${p.minute}` };
 }
 
+// A deadline with a date and no time means the end of that day at the school, not midnight UTC.
+export function endOfDay(due: string, tz: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return due;
+  const t = Date.parse(`${due}T23:59:00Z`), p = localParts(new Date(t), tz);
+  return new Date(2 * t - Date.parse(`${p.date}T${p.hhmm}:00Z`)).toISOString();
+}
+
 // 1 = Monday for a YYYY-MM-DD date.
 export const weekdayOf = (date: string) => ((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
 
