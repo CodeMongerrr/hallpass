@@ -188,6 +188,18 @@ export async function toText(ai: WorkersAI, file: { name: string; mime: string; 
     const res = await ai.toMarkdown({ name: file.name, blob: new Blob([file.bytes], { type: file.mime }) });
     // an unreadable file is permanent: the caller asks the user for another format instead of retrying
     if (res.format === "error" || !res.data?.trim()) throw new ValidationError("unreadable_file", { mime: file.mime });
-    return res.data;
+    const text = documentText(res.data);
+    if (!text.replace(/^### Page \d+$/gm, "").trim()) throw new ValidationError("unreadable_file", { mime: file.mime });
+    return text;
   });
+}
+
+// toMarkdown wraps a PDF in the file name, a metadata block and a "Contents" heading: none of it is the document's.
+function documentText(md: string): string {
+  const wrapper = /^\s*# [^\n]*\n+## Metadata\n[\s\S]*?\n## Contents[ \t]*(?:\n|$)/.exec(md);
+  if (!wrapper?.[0].includes("PDFFormatVersion")) return md;
+  const body = md.slice(wrapper[0].length);
+  // A lone page heading says nothing; with several, they name the sections a teacher picks from.
+  const pages = body.match(/^### Page \d+$/gm)?.length ?? 0;
+  return (pages > 1 ? body : body.replace(/^### Page \d+$/m, "")).trim();
 }
