@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { NavLink, Navigate, Outlet, useNavigate } from "react-router";
+import { NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
+import { StaffSearch } from "./Search";
 import { actions, useStore } from "../lib/store";
 import { DEMO } from "../lib/api";
 import { signIn } from "../lib/remote";
@@ -131,18 +132,20 @@ function RoleSwitch() {
 
 /** The one layout for every signed-in page; each route checks its own roles with <Allow>. */
 export function Shell() {
-  const s = useStore(), me = s.me;
+  const s = useStore(), me = s.me, loc = useLocation();
   const [signingOut, setSigningOut] = useState(false);
   const doSignOut = async () => { if (signingOut) return; setSigningOut(true); try { await actions.signOut(); } finally { setSigningOut(false); } };
   useLive(me?.schoolId);
   useEffect(() => { void actions.boot(); }, []);
   useEffect(() => { if (me?.userId) void actions.load(); }, [me?.userId]);
   if (me === undefined) return s.sync.status === "error" && s.sync.error ? <div className="p-8"><ProblemNotice problem={s.sync.error} onRetry={() => location.reload()} /></div> : <div className="p-8"><Skeleton /></div>;
-  if (!me) return <Navigate to="/login" replace />;
+  // Signed out: come back to this exact page after signing in (a link from chat, a bookmark).
+  if (!me) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />;
   const nav = NAV[me.role];
   const link = ({ isActive }: { isActive: boolean }) => cx("flex items-center gap-3 rounded-md px-3 py-2 font-semibold whitespace-nowrap", isActive ? "bg-ink text-bus" : "hover:bg-ink/10");
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[232px_1fr]">
+      <ScrollRestoration />
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:bg-bus focus:p-2">Skip to content</a>
       <aside className="border-b-2 border-ink bg-bus lg:sticky lg:top-0 lg:h-dvh lg:border-r-2 lg:border-b-0">
         <div className="flex items-center justify-between gap-3 px-4 py-3 lg:block lg:px-5 lg:py-6">
@@ -166,6 +169,7 @@ export function Shell() {
           <div className="hidden lg:block"><LiveDot /></div>
           {s.school.agentPaused && <p className="rounded bg-pen px-2 py-0.5 text-xs font-bold text-white">Agent paused: nothing is sent until a coordinator resumes it</p>}
           <div className="ml-auto flex items-center gap-3">
+            {(me.role === "admin" || me.role === "teacher" || me.role === "coordinator") && <StaffSearch />}
             {DEMO ? <><Tag tone="bus">demo data</Tag><RoleSwitch /></> : null}
             <button className="min-h-11 text-sm underline disabled:opacity-50 lg:hidden" disabled={signingOut} aria-busy={signingOut || undefined} onClick={() => void doSignOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
           </div>

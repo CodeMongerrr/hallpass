@@ -795,6 +795,30 @@ export function repo(db: DB, actor: Actor, ctx: RepoCtx) {
       return { id: g.id, name: g.name };
     },
 
+    async search(q: string): Promise<T.SearchResult[]> {
+      if (actor.role !== "admin" && actor.role !== "teacher" && actor.role !== "coordinator") { await audit("search", "school", S, "denied", { reason: "role_lacks_action" }); throw new ForbiddenError("role_lacks_action"); }
+      const term = q.trim().toLowerCase();
+      if (term.length < 2) return [];
+      const like = `%${term.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+      const scope = actor.role === "admin" ? null : actor.classIds ?? [];
+      if (scope && !scope.length) return [];
+      const inScope = (col: Parameters<typeof inArray>[0]) => (scope ? inArray(col, scope) : undefined);
+      const has = (col: Parameters<typeof eq>[0]) => sql`lower(${col}) LIKE ${like} ESCAPE '\\'`;
+      const classNames = new Map((await db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(eq(t.classes.schoolId, S))).map((c) => [c.id, c.name]));
+      const [students, classes, assignments, teachers] = await Promise.all([
+        db.select({ id: t.students.id, name: t.students.name, classId: t.students.classId }).from(t.students).where(and(eq(t.students.schoolId, S), inScope(t.students.classId), has(t.students.name))).orderBy(asc(t.students.name)).limit(5),
+        db.select({ id: t.classes.id, name: t.classes.name }).from(t.classes).where(and(eq(t.classes.schoolId, S), inScope(t.classes.id), has(t.classes.name))).orderBy(asc(t.classes.name)).limit(5),
+        db.select({ id: t.assignments.id, title: t.assignments.title, subject: t.assignments.subject, classId: t.assignments.classId }).from(t.assignments)
+          .where(and(eq(t.assignments.schoolId, S), inScope(t.assignments.classId), inArray(t.assignments.state, ["pending_approval", "published"]), has(t.assignments.title))).orderBy(desc(t.assignments.dueAt)).limit(5),
+        actor.role === "teacher" ? Promise.resolve([]) : db.select({ id: t.users.id, name: t.users.name }).from(t.users).where(and(eq(t.users.schoolId, S), eq(t.users.role, "teacher"), has(t.users.name))).orderBy(asc(t.users.name)).limit(5),
+      ]);
+      return [
+        ...classes.map((c) => ({ kind: "class" as const, id: c.id, title: c.name, detail: null, classId: c.id })),
+        ...students.map((x) => ({ kind: "student" as const, id: x.id, title: x.name, detail: classNames.get(x.classId) ?? null, classId: x.classId })),
+        ...assignments.map((a) => ({ kind: "assignment" as const, id: a.id, title: a.title, detail: [classNames.get(a.classId), a.subject].filter(Boolean).join(" · ") || null, classId: a.classId })),
+        ...teachers.map((x) => ({ kind: "teacher" as const, id: x.id, title: x.name, detail: null, classId: null })),
+      ];
+    },
     async listClasses(): Promise<T.ClassSummary[]> {
       let visible: string[] | null = null; // null = all classes in school
       if (actor.role === "student") visible = actor.studentId ? [(await getStudent(actor.studentId, "class.list")).classId] : [];

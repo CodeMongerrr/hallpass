@@ -797,3 +797,14 @@ describe("hand-ins and attempts", { timeout: 45_000 }, () => {
     expect((await call("/work/wi_riya_fr/submissions", { headers: { cookie: await signIn("das@hallpass.test") } })).status).toBe(403);
   });
 });
+
+describe("staff search", { timeout: 45_000 }, () => {
+  const find = async (email: string, q: string) => { const r = await call(`/search?q=${encodeURIComponent(q)}`, { headers: { cookie: await signIn(email) } }); return { status: r.status, body: r.status === 200 ? ((await r.json()) as { kind: string; title: string }[]) : [] }; };
+  it("finds only what the person can already open", async () => {
+    expect((await find("rao@hallpass.test", "riy")).body).toEqual([expect.objectContaining({ kind: "student", title: "Riya Sharma" })]);
+    expect((await find("rao@hallpass.test", "meer")).body).toEqual([]); // 8-A is not Ms. Rao's class
+    expect((await find("admin@hallpass.test", "meer")).body.map((x) => x.title)).toContain("Meera Sharma");
+    expect((await find("rao@hallpass.test", "%")).body).toEqual([]); // too short, and % is a letter here
+    expect((await find("riya@hallpass.test", "riy")).status).toBe(403);
+  });
+});
